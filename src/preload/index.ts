@@ -99,6 +99,21 @@ const api: AppAPI = {
     removeHotspot: (id) => ipcRenderer.invoke('hover-video:remove-hotspot', id),
     onState: (callback) => subscribe('hover-video:state', callback)
   },
+  wallpaper: {
+    getState: () => ipcRenderer.invoke('wallpaper:get-state'),
+    scan: (customWorkshopPath) => ipcRenderer.invoke('wallpaper:scan', customWorkshopPath),
+    selectWorkshopDir: () => ipcRenderer.invoke('wallpaper:select-workshop-dir'),
+    setActive: (id) => ipcRenderer.invoke('wallpaper:set-active', id),
+    toggleFavorite: (id) => ipcRenderer.invoke('wallpaper:toggle-favorite', id),
+    updatePlayback: (patch) => ipcRenderer.invoke('wallpaper:update-playback', patch),
+    setUserProperty: (wallpaperId, key, value) =>
+      ipcRenderer.invoke('wallpaper:set-user-property', wallpaperId, key, value),
+    launchScene: (id) => ipcRenderer.invoke('wallpaper:launch-scene', id),
+    stopScene: () => ipcRenderer.invoke('wallpaper:stop-scene'),
+    getWebPreloadPath: () => ipcRenderer.invoke('wallpaper:get-web-preload-path'),
+    onStateChanged: (callback) => subscribe('wallpaper:state-changed', callback),
+    onPlaybackCommand: (callback) => subscribe('wallpaper:playback-command', callback)
+  },
   onToggleBoss: (callback) => subscribe('moyu:toggle-boss', callback),
   onToggleSearch: (callback) => subscribe('global:toggle-search', callback)
 }

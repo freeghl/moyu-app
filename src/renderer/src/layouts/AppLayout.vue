@@ -7,29 +7,28 @@ import TabBar from '../components/TabBar.vue'
 import WorkArea from '../components/WorkArea.vue'
 import StatusBar from '../components/StatusBar.vue'
 import SearchPalette from '../components/SearchPalette.vue'
-import { useMoyuStore, useNavStore, useSettingsStore, useTabStore } from '../stores'
+import WallpaperBackdrop from '../components/WallpaperBackdrop.vue'
+import { useMoyuStore, useNavStore, useSettingsStore, useTabStore, useWallpaperStore } from '../stores'
 
 const tabStore = useTabStore()
 const navStore = useNavStore()
 const moyuStore = useMoyuStore()
 const settingsStore = useSettingsStore()
+const wallpaperStore = useWallpaperStore()
 const disguised = computed(() =>
   moyuStore.bossMode &&
   tabStore.activeTab?.toolId === 'moyu-resources' &&
   !navStore.isSettings
 )
 
-const wallpaperStyle = computed(() => ({
-  backgroundImage: `url("${settingsStore.appliedImageUrl}")`,
-  backgroundPosition: 'center',
-  backgroundSize: 'cover',
-  opacity: settingsStore.appliedOpacity / 100,
-  filter: `blur(${settingsStore.appliedBlur}px)`,
-  transform: `scale(${1 + settingsStore.appliedBlur / 500})`
-}))
+const hasActiveBackground = computed(
+  () =>
+    wallpaperStore.hasWorkshopBackground ||
+    (wallpaperStore.sourceMode === 'image' && settingsStore.hasBackground)
+)
 
 watch(
-  () => settingsStore.hasBackground,
+  hasActiveBackground,
   (hasBg) => {
     if (hasBg) {
       document.documentElement.setAttribute('data-has-background', 'true')
@@ -75,9 +74,11 @@ function handleKeydown(event: KeyboardEvent): void {
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
   void settingsStore.init()
+  void wallpaperStore.init()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
+  wallpaperStore.dispose()
   document.documentElement.removeAttribute('data-has-background')
 })
 </script>
@@ -87,9 +88,7 @@ onBeforeUnmount(() => {
     class="relative h-screen w-screen overflow-hidden select-none"
     style="background: var(--app-backdrop)"
   >
-    <div v-if="settingsStore.hasBackground" class="absolute inset-0 overflow-hidden" aria-hidden="true">
-      <div class="absolute -inset-8 bg-cover bg-center" :style="wallpaperStyle"></div>
-    </div>
+    <WallpaperBackdrop />
 
     <div class="relative z-10 flex h-full flex-col">
       <TitleBar />

@@ -3,9 +3,18 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { AppSettings } from '@shared/preferences'
 import { usePrefsStore } from '../stores/prefsStore'
 import { useSettingsStore } from '../stores/settingsStore'
+import { useWallpaperStore } from '../stores/wallpaperStore'
+import WorkshopWallpaperSettings from './WorkshopWallpaperSettings.vue'
 
 const prefs = usePrefsStore()
 const backgroundSettings = useSettingsStore()
+const wallpaperStore = useWallpaperStore()
+
+const isWallpaperActive = computed(() =>
+  wallpaperStore.sourceMode === 'workshop'
+    ? wallpaperStore.hasWorkshopBackground
+    : backgroundSettings.hasBackground
+)
 
 type ShortcutField = 'bossKey' | 'hideKey' | 'summonKey' | 'videoPreviousKey' | 'videoNextKey'
 
@@ -151,15 +160,49 @@ function hideToTray(): void {
           </div>
           <div class="min-w-0 flex-1">
             <h2 id="background-heading" class="text-xs font-semibold" style="color: var(--color-text-primary)">应用背景</h2>
-            <p class="mt-1 text-[11px]" style="color: var(--color-text-tertiary)">选择本地图片，调整透明度与虚化，预览后应用到整个应用。</p>
+            <p class="mt-1 text-[11px]" style="color: var(--color-text-tertiary)">支持本地静态图片，或兼容 Steam Wallpaper Engine（小红车）创意工坊壁纸。</p>
           </div>
           <span class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px]" style="background: var(--control-bg); border-color: var(--panel-border); color: var(--color-text-secondary)">
-            <span class="h-1.5 w-1.5 rounded-full" :style="{ background: backgroundSettings.hasBackground ? 'var(--color-success)' : 'var(--color-text-disabled)' }"></span>
-            {{ backgroundSettings.hasBackground ? '背景已启用' : '默认背景' }}
+            <span class="h-1.5 w-1.5 rounded-full" :style="{ background: isWallpaperActive ? 'var(--color-success)' : 'var(--color-text-disabled)' }"></span>
+            {{
+              wallpaperStore.sourceMode === 'workshop'
+                ? (wallpaperStore.hasWorkshopBackground ? '小红车壁纸已启用' : '未选择小红车壁纸')
+                : (backgroundSettings.hasBackground ? '背景已启用' : '默认背景')
+            }}
           </span>
         </div>
 
-        <div class="grid gap-4 p-4 lg:grid-cols-[220px_minmax(0,1fr)]">
+        <div class="flex items-center gap-2 border-b px-4 py-2.5" style="border-color: var(--panel-border)">
+          <span class="text-[11px]" style="color: var(--color-text-tertiary)">壁纸来源：</span>
+          <button
+            type="button"
+            class="cursor-pointer rounded-md border px-2.5 py-1 text-[11px] font-medium transition"
+            :style="
+              wallpaperStore.sourceMode === 'image'
+                ? { background: 'var(--color-accent)', borderColor: 'var(--color-accent)', color: '#fff' }
+                : { background: 'var(--control-bg)', borderColor: 'var(--panel-border)', color: 'var(--color-text-secondary)' }
+            "
+            @click="wallpaperStore.setSourceMode('image')"
+          >
+            本地图片
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-md border px-2.5 py-1 text-[11px] font-medium transition"
+            :style="
+              wallpaperStore.sourceMode === 'workshop'
+                ? { background: 'var(--color-accent)', borderColor: 'var(--color-accent)', color: '#fff' }
+                : { background: 'var(--control-bg)', borderColor: 'var(--panel-border)', color: 'var(--color-text-secondary)' }
+            "
+            @click="wallpaperStore.setSourceMode('workshop')"
+          >
+            小红车壁纸 (Wallpaper Engine)
+          </button>
+        </div>
+
+        <WorkshopWallpaperSettings v-if="wallpaperStore.sourceMode === 'workshop'" />
+
+        <div v-else class="grid gap-4 p-4 lg:grid-cols-[220px_minmax(0,1fr)]">
           <div class="relative aspect-[16/10] overflow-hidden rounded-xl border" style="background: var(--color-bg-base); border-color: var(--panel-border)">
             <template v-if="backgroundSettings.hasDraftBackground">
               <div class="absolute inset-0" :style="backgroundPreviewStyle">

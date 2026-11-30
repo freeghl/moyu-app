@@ -11,13 +11,23 @@ import { lifecycle } from './services/lifecycle'
 import { resourcePath } from './services/assetPath'
 import { activityTrackerService } from './services/time-coach/activityTrackerService'
 import { hoverVideoService } from './services/hoverVideoService'
+import { wallpaperManager } from './services/wallpaper/wallpaperManager'
+import { wallpaperStore } from './services/wallpaper/wallpaperStore'
+import {
+  registerWallpaperProtocolHandler,
+  registerWallpaperProtocolScheme
+} from './services/wallpaper/wallpaperProtocol'
+
+registerWallpaperProtocolScheme()
 
 let preferences: AppPreferences
 let resizing: ReturnType<typeof setTimeout> | undefined
 
 function allowsAppNavigation(value: string): boolean {
   try {
-    return ['http:', 'https:', 'file:', 'about:', 'data:', 'blob:'].includes(new URL(value).protocol)
+    return ['http:', 'https:', 'file:', 'about:', 'data:', 'blob:', 'moyu-wallpaper:'].includes(
+      new URL(value).protocol
+    )
   } catch {
     return false
   }
@@ -166,6 +176,7 @@ function createWindow(state: WindowState): void {
 
   windowService.setMainWindow(mainWindow)
   hoverVideoService.attach(mainWindow)
+  wallpaperManager.attachWindow(mainWindow)
   setupWindowEvents(mainWindow)
   setupSitePreview(mainWindow)
   setupTimeCoachEvents(mainWindow)
@@ -219,6 +230,8 @@ if (!locked) {
     preferences = await preferenceStore.get()
 
     registerAllIpc()
+    registerWallpaperProtocolHandler((id) => wallpaperStore.resolveItemDir(id))
+    await wallpaperManager.init()
     await activityTrackerService.init()
     shortcutService.setHandlers({
       toggleBoss,
@@ -262,6 +275,7 @@ app.on('before-quit', () => {
   lifecycle.markQuitting()
   activityTrackerService.disposeSync()
   hoverVideoService.dispose()
+  wallpaperManager.dispose()
   shortcutService.dispose()
   destroyTray()
 })

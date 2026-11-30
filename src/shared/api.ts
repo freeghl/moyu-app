@@ -13,6 +13,7 @@ import type {
   AiTestResult
 } from './ai'
 import type { HoverVideoAPI } from './hoverVideo'
+import type { WallpaperAPI } from './wallpaper'
 
 export interface WindowAPI {
   minimize: () => Promise<void>
@@ -74,6 +75,7 @@ export interface AppAPI {
   ai: AiAPI
   timeCoach: TimeCoachAPI
   hoverVideo: HoverVideoAPI
+  wallpaper: WallpaperAPI
   onToggleBoss: (callback: () => void) => () => void
   onToggleSearch: (callback: () => void) => () => void
 }
