@@ -41,7 +41,9 @@ onBeforeUnmount(() => {
       height: 'var(--statusbar-height)',
       background: disguise ? '#007acc' : 'var(--shell-bg)',
       borderColor: disguise ? 'transparent' : 'var(--color-border-muted)',
-      color: disguise ? '#ffffff' : 'var(--color-text-tertiary)'
+      color: disguise ? '#ffffff' : 'var(--color-text-tertiary)',
+      backdropFilter: disguise ? undefined : 'blur(14px)',
+      WebkitBackdropFilter: disguise ? undefined : 'blur(14px)'
     }"
   >
     <template v-if="disguise">

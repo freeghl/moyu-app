@@ -32,5 +32,5 @@ onMounted(async () => {
 
 <template>
   <AppLayout v-if="ready" />
-  <div v-else class="h-screen w-screen" style="background: var(--color-bg-base)"></div>
+  <div v-else class="h-screen w-screen" style="background: var(--app-backdrop)"></div>
 </template>

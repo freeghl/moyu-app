@@ -149,8 +149,8 @@ onBeforeUnmount(() => window.removeEventListener('pointerdown', closeMenu))
     <Teleport to="body">
       <div
         v-if="menu"
-        class="fixed z-[60] w-[132px] rounded-lg border p-1 text-xs shadow-2xl"
-        style="background: var(--color-bg-surface); border-color: var(--color-border-default)"
+        class="fixed z-[60] w-[132px] rounded-lg border p-1 text-xs shadow-2xl backdrop-blur-md"
+        style="background: var(--panel-strong-bg); border-color: var(--panel-border)"
         @pointerdown.stop
         @contextmenu.prevent
       >

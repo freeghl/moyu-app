@@ -312,7 +312,7 @@ onBeforeUnmount(() => {
 
           <div class="relative shrink-0">
             <button class="rounded px-2 py-1 hover:bg-(--color-bg-overlay)" title="打开站点" @click="sitePickerOpen = !sitePickerOpen">＋ 站点</button>
-            <ul v-if="sitePickerOpen" class="absolute right-0 top-full z-30 mt-1 max-h-72 w-60 overflow-auto rounded-md border border-(--color-border-default) bg-(--color-bg-surface) p-1 shadow-xl">
+            <ul v-if="sitePickerOpen" class="absolute right-0 top-full z-30 mt-1 max-h-72 w-60 overflow-auto rounded-md border border-(--panel-border) bg-(--panel-strong-bg) p-1 shadow-xl backdrop-blur-md">
               <li v-for="site in sites" :key="site.id">
                 <button class="w-full cursor-pointer rounded px-3 py-2 text-left text-xs hover:bg-(--color-bg-overlay)" @click="openSite(site.id)">{{ site.name }}</button>
               </li>
@@ -377,7 +377,7 @@ onBeforeUnmount(() => {
                 @pointerleave="cancelHover"
                 @click="sitePickerOpen = !sitePickerOpen"
               >⋯</button>
-              <ul v-if="sitePickerOpen" class="absolute bottom-full left-1 z-20 max-h-72 w-60 overflow-auto rounded-md border border-(--color-border-default) bg-(--color-bg-surface) p-1 font-sans text-xs shadow-xl">
+              <ul v-if="sitePickerOpen" class="absolute bottom-full left-1 z-20 max-h-72 w-60 overflow-auto rounded-md border border-(--panel-border) bg-(--panel-strong-bg) p-1 font-sans text-xs shadow-xl backdrop-blur-md">
                 <li v-for="site in sites" :key="site.id">
                   <button
                     class="w-full cursor-pointer rounded px-3 py-2 text-left hover:bg-(--color-bg-overlay)"
@@ -416,14 +416,14 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div v-if="preview.phase === 'loading'" class="absolute inset-x-0 bottom-0 z-10 flex flex-col gap-2 overflow-hidden bg-(--color-bg-base) px-4 py-4" :style="{ top: `${CHROME_HEIGHT}px` }" aria-hidden="true">
+            <div v-if="preview.phase === 'loading'" class="absolute inset-x-0 bottom-0 z-10 flex flex-col gap-2 overflow-hidden bg-(--panel-strong-bg) px-4 py-4 backdrop-blur-md" :style="{ top: `${CHROME_HEIGHT}px` }" aria-hidden="true">
               <div class="skeleton h-3 w-1/3 rounded" />
               <div class="skeleton h-3 w-2/3 rounded" />
               <div class="skeleton h-3 w-1/2 rounded" />
               <div class="skeleton mt-2 h-24 w-full rounded" />
             </div>
 
-            <div v-if="previewError || preview.phase === 'error'" class="absolute inset-x-0 bottom-0 z-10 bg-(--color-bg-base) px-4 py-4 text-xs" :style="{ top: `${CHROME_HEIGHT}px` }">
+            <div v-if="previewError || preview.phase === 'error'" class="absolute inset-x-0 bottom-0 z-10 bg-(--panel-strong-bg) px-4 py-4 text-xs backdrop-blur-md" :style="{ top: `${CHROME_HEIGHT}px` }">
               <p role="alert" class="text-(--color-error)">{{ previewError || '站点加载失败，请检查网络后重试' }}</p>
               <button class="mt-2 text-(--color-accent-hover) hover:underline" @click="showPreview('pinned')">重试</button>
             </div>

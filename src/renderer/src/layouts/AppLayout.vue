@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import TitleBar from '../components/TitleBar.vue'
 import Sidebar from '../components/Sidebar.vue'
 import CodeSidebar from '../components/CodeSidebar.vue'
@@ -28,15 +28,17 @@ const wallpaperStyle = computed(() => ({
   transform: `scale(${1 + settingsStore.appliedBlur / 500})`
 }))
 
-const shellStyle = computed(() => settingsStore.hasBackground ? {
-  '--shell-bg': 'rgba(17, 18, 23, 0.66)',
-  '--workarea-bg': 'rgba(9, 10, 13, 0.24)',
-  '--tab-active-bg': 'rgba(9, 10, 13, 0.42)',
-  '--panel-bg': 'rgba(17, 18, 23, 0.58)',
-  '--panel-strong-bg': 'rgba(17, 18, 23, 0.78)',
-  '--control-bg': 'rgba(9, 10, 13, 0.34)',
-  '--panel-border': 'rgba(255, 255, 255, 0.12)'
-} : {})
+watch(
+  () => settingsStore.hasBackground,
+  (hasBg) => {
+    if (hasBg) {
+      document.documentElement.setAttribute('data-has-background', 'true')
+    } else {
+      document.documentElement.removeAttribute('data-has-background')
+    }
+  },
+  { immediate: true }
+)
 
 function isPaletteOpen(): boolean {
   return Boolean(document.querySelector('[data-search-palette]'))
@@ -74,14 +76,16 @@ onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
   void settingsStore.init()
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown)
+  document.documentElement.removeAttribute('data-has-background')
+})
 </script>
 
 <template>
   <div
     class="relative h-screen w-screen overflow-hidden select-none"
-    style="background: var(--color-bg-base)"
-    :style="shellStyle"
+    style="background: var(--app-backdrop)"
   >
     <div v-if="settingsStore.hasBackground" class="absolute inset-0 overflow-hidden" aria-hidden="true">
       <div class="absolute -inset-8 bg-cover bg-center" :style="wallpaperStyle"></div>
