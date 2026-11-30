@@ -238,11 +238,7 @@ function handleBlurInput(event: Event): void {
           {{ discovery.workshopPath }}
         </p>
         <p class="mt-0.5 text-[10px]" style="color: var(--color-text-tertiary)">
-          {{
-            discovery.wallpaperEngineExe
-              ? '已检测到本机 Wallpaper Engine，支持 Scene 场景壁纸联动启动；Steam 原始目录保持只读。'
-              : '未检测到本机 Wallpaper Engine，Video / Web 壁纸由应用直接渲染，Scene 壁纸将降级为预览图。'
-          }}
+          Video / Web 壁纸由应用内直接渲染；Scene 壁纸当前仅在应用内显示静态预览（不会改动你的桌面壁纸）；Steam 原始目录保持只读。
         </p>
       </div>
 

@@ -1,7 +1,4 @@
-import { execFile } from 'child_process'
 import { dialog, type BrowserWindow } from 'electron'
-import { join } from 'path'
-import { promisify } from 'util'
 import type {
   SceneLaunchResult,
   WallpaperPlaybackConfig,
@@ -11,11 +8,8 @@ import { discoverWallpaperEnvironment } from './steamDiscovery'
 import { scanWorkshopDirectory } from './wallpaperParser'
 import { wallpaperStore } from './wallpaperStore'
 
-const execFileAsync = promisify(execFile)
-
 class WallpaperManager {
   private mainWindow: BrowserWindow | null = null
-  private sceneRunning = false
 
   async init(): Promise<WallpaperState> {
     const state = await wallpaperStore.load()
@@ -98,10 +92,6 @@ class WallpaperManager {
       }
     }
 
-    if (this.sceneRunning) {
-      await this.stopScene()
-    }
-
     const next = await wallpaperStore.update((draft) => {
       draft.activeId = id
       draft.playback.paused = false
@@ -173,52 +163,22 @@ class WallpaperManager {
   }
 
   async launchScene(id: string): Promise<SceneLaunchResult> {
-    const state = await wallpaperStore.load()
+    await wallpaperStore.load()
     const item = wallpaperStore.findItem(id)
     if (!item || item.type !== 'scene') {
       return { ok: false, mode: 'preview', error: '不是有效的 Scene 场景壁纸' }
     }
 
-    const exe = state.discovery.wallpaperEngineExe
-    if (!exe) {
-      return {
-        ok: true,
-        mode: 'preview',
-        error: '未检测到本机 Wallpaper Engine，已降级为静态预览背景'
-      }
-    }
-
-    try {
-      const projectJson = join(item.dirPath, 'project.json')
-      await execFileAsync(exe, ['-control', 'openWallpaper', '-file', projectJson], {
-        windowsHide: true,
-        timeout: 5000
-      })
-      this.sceneRunning = true
-      return { ok: true, mode: 'we' }
-    } catch {
-      return {
-        ok: true,
-        mode: 'preview',
-        error: '调用本机 Wallpaper Engine 失败，已降级为静态预览背景'
-      }
+    // 在独立播放窗口与生命周期隔离验证完成前，Scene 默认仅在应用内显示静态预览，避免影响桌面壁纸
+    return {
+      ok: true,
+      mode: 'preview',
+      error: 'Scene 壁纸当前仅在应用内显示静态预览（不会改动或关闭你的桌面壁纸）'
     }
   }
 
   async stopScene(): Promise<void> {
-    if (!this.sceneRunning) return
-    this.sceneRunning = false
-    const exe = wallpaperStore.getState().discovery.wallpaperEngineExe
-    if (!exe) return
-
-    try {
-      await execFileAsync(exe, ['-control', 'stop'], {
-        windowsHide: true,
-        timeout: 3000
-      })
-    } catch {
-      // 忽略停止时的非致命错误
-    }
+    // 保留接口供后续独立窗口验证后接入
   }
 
   dispose(): void {
