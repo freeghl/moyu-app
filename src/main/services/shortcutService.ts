@@ -1,10 +1,13 @@
 import { globalShortcut } from 'electron'
 import type { AppSettings } from '@shared/preferences'
+import { isMouseShortcut } from '@shared/shortcuts'
+import { mouseShortcutService } from './mouseShortcutService'
 
 export interface ShortcutHandlers {
   toggleBoss: () => void
   toggleHide: () => void
   summon: () => void
+  toggleVideo: () => void
   previousVideo: () => void
   nextVideo: () => void
 }
@@ -12,15 +15,17 @@ export interface ShortcutHandlers {
 export interface ShortcutApplyResult {
   ok: boolean
   error?: string
+  saved?: boolean
 }
 
-type ShortcutKeys = Pick<AppSettings, 'bossKey' | 'hideKey' | 'summonKey' | 'videoPreviousKey' | 'videoNextKey'>
+type ShortcutKeys = Pick<AppSettings, 'bossKey' | 'hideKey' | 'summonKey' | 'videoSummonKey' | 'videoPreviousKey' | 'videoNextKey'>
 
 class ShortcutService {
   private keys: ShortcutKeys = {
     bossKey: '',
     hideKey: '',
     summonKey: '',
+    videoSummonKey: '',
     videoPreviousKey: '',
     videoNextKey: ''
   }
@@ -48,39 +53,34 @@ class ShortcutService {
       bossKey: keys.bossKey.trim(),
       hideKey: keys.hideKey.trim(),
       summonKey: keys.summonKey.trim(),
+      videoSummonKey: keys.videoSummonKey.trim(),
       videoPreviousKey: keys.videoPreviousKey.trim(),
       videoNextKey: keys.videoNextKey.trim()
     }
     const values = Object.values(wanted).filter(Boolean)
     if (new Set(values).size !== values.length) {
-      return { ok: false, error: '快捷键不能使用同一个组合' }
+      return { ok: false, error: '快捷键不能使用同一个组合', saved: false }
     }
 
-    const previous = this.keys
     this.unregisterAll()
     this.keys = wanted
 
     const definitions: { key: keyof ShortcutKeys; label: string; run: () => void }[] = [
       { key: 'bossKey', label: '老板键', run: () => this.handlers?.toggleBoss() },
       { key: 'hideKey', label: '快速隐藏', run: () => this.handlers?.toggleHide() },
-      { key: 'summonKey', label: '全局唤出', run: () => this.handlers?.summon() }
+      { key: 'summonKey', label: '全局唤出', run: () => this.handlers?.summon() },
+      { key: 'videoSummonKey', label: '视频播放', run: () => this.handlers?.toggleVideo() }
     ]
-    let failure = definitions
+    const failures = definitions
       .map((definition) => this.tryRegister(wanted[definition.key], definition.run, definition.label))
-      .find((result): result is string => Boolean(result))
-    if (!failure && this.hoverVideoActive) failure = this.registerVideoShortcuts()
-
-    if (failure) {
-      this.unregisterAll()
-      this.keys = previous
-      for (const definition of definitions) {
-        this.tryRegister(previous[definition.key], definition.run, definition.label)
-      }
-      if (this.hoverVideoActive) this.registerVideoShortcuts()
-      return { ok: false, error: failure }
+      .filter((result): result is string => Boolean(result))
+    if (this.hoverVideoActive) {
+      const videoFailure = this.registerVideoShortcuts()
+      if (videoFailure) failures.push(videoFailure)
     }
 
-    return { ok: true }
+    if (failures.length) return { ok: false, error: failures.join('；'), saved: true }
+    return { ok: true, saved: true }
   }
 
   dispose(): void {
@@ -90,6 +90,7 @@ class ShortcutService {
       bossKey: '',
       hideKey: '',
       summonKey: '',
+      videoSummonKey: '',
       videoPreviousKey: '',
       videoNextKey: ''
     }
@@ -114,13 +115,17 @@ class ShortcutService {
   }
 
   private unregisterVideoShortcuts(): void {
-    if (this.keys.videoPreviousKey) globalShortcut.unregister(this.keys.videoPreviousKey)
-    if (this.keys.videoNextKey) globalShortcut.unregister(this.keys.videoNextKey)
+    this.unregisterAccelerator(this.keys.videoPreviousKey)
+    this.unregisterAccelerator(this.keys.videoNextKey)
     this.videoShortcutsRegistered = false
   }
 
   private tryRegister(accelerator: string | undefined, callback: () => void, label: string): string | undefined {
     if (!accelerator) return
+    if (isMouseShortcut(accelerator)) {
+      const error = mouseShortcutService.register(accelerator, callback)
+      return error ? `${label}「${accelerator}」${error}` : undefined
+    }
     try {
       const ok = globalShortcut.register(accelerator, callback)
       return ok ? undefined : `${label}「${accelerator}」已被其他程序占用`
@@ -129,8 +134,15 @@ class ShortcutService {
     }
   }
 
+  private unregisterAccelerator(accelerator: string): void {
+    if (!accelerator) return
+    if (isMouseShortcut(accelerator)) mouseShortcutService.unregister(accelerator)
+    else globalShortcut.unregister(accelerator)
+  }
+
   private unregisterAll(): void {
     this.unregisterVideoShortcuts()
+    mouseShortcutService.unregisterAll()
     globalShortcut.unregisterAll()
   }
 }

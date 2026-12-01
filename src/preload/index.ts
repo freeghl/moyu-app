@@ -39,11 +39,12 @@ const api: AppAPI = {
     quit: () => ipcRenderer.invoke('app:quit')
   },
   shortcuts: {
-    apply: (bossKey, hideKey, summonKey, videoPreviousKey, videoNextKey) => ipcRenderer.invoke(
+    apply: (bossKey, hideKey, summonKey, videoSummonKey, videoPreviousKey, videoNextKey) => ipcRenderer.invoke(
       'shortcuts:apply',
       bossKey,
       hideKey,
       summonKey,
+      videoSummonKey,
       videoPreviousKey,
       videoNextKey
     )
@@ -95,8 +96,6 @@ const api: AppAPI = {
   hoverVideo: {
     openLogin: (source) => ipcRenderer.invoke('hover-video:open-login', source),
     finishLogin: (source) => ipcRenderer.invoke('hover-video:finish-login', source),
-    captureHotspot: () => ipcRenderer.invoke('hover-video:capture-hotspot'),
-    removeHotspot: (id) => ipcRenderer.invoke('hover-video:remove-hotspot', id),
     onState: (callback) => subscribe('hover-video:state', callback)
   },
   wallpaper: {

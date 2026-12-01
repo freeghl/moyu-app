@@ -37,6 +37,7 @@ export function registerPreferencesIpc(): void {
     bossKey: unknown,
     hideKey: unknown,
     summonKey: unknown,
+    videoSummonKey: unknown,
     videoPreviousKey: unknown,
     videoNextKey: unknown
   ) => {
@@ -45,11 +46,12 @@ export function registerPreferencesIpc(): void {
       bossKey: typeof bossKey === 'string' ? bossKey : '',
       hideKey: typeof hideKey === 'string' ? hideKey : '',
       summonKey: typeof summonKey === 'string' ? summonKey : '',
+      videoSummonKey: typeof videoSummonKey === 'string' ? videoSummonKey : '',
       videoPreviousKey: typeof videoPreviousKey === 'string' ? videoPreviousKey : '',
       videoNextKey: typeof videoNextKey === 'string' ? videoNextKey : ''
     }
     const result = shortcutService.apply(keys)
-    if (result.ok) await preferenceStore.patch({ settings: keys })
+    if (result.saved ?? result.ok) await preferenceStore.patch({ settings: keys })
     return result
   })
 }

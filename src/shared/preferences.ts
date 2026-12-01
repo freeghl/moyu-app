@@ -1,5 +1,5 @@
 import { CATEGORY_IDS } from './categories'
-import { HOVER_VIDEO_SOURCE_IDS, type HoverVideoHotspot, type HoverVideoPreferences, type HoverVideoSourceId } from './hoverVideo'
+import { HOVER_VIDEO_SOURCE_IDS, type HoverVideoPreferences, type HoverVideoSourceId } from './hoverVideo'
 import type { ToolCategory, WorkspaceItem } from './types'
 
 /** 全局快捷键与启动行为 */
@@ -14,6 +14,8 @@ export interface AppSettings {
   hideKey: string
   /** 全局唤出（显示窗口并打开命令面板） */
   summonKey: string
+  /** 在当前鼠标位置播放 / 隐藏悬浮视频，空字符串表示不启用 */
+  videoSummonKey: string
   /** 悬浮视频上一条，空字符串表示不启用 */
   videoPreviousKey: string
   /** 悬浮视频下一条，空字符串表示不启用 */
@@ -74,6 +76,7 @@ export function createDefaultPreferences(): AppPreferences {
       bossKey: 'Alt+Q',
       hideKey: 'Alt+H',
       summonKey: 'CommandOrControl+Shift+K',
+      videoSummonKey: 'CommandOrControl+Alt+V',
       videoPreviousKey: 'CommandOrControl+Up',
       videoNextKey: 'CommandOrControl+Down'
     },
@@ -92,8 +95,7 @@ export function createDefaultPreferences(): AppPreferences {
     hoverVideo: {
       enabled: false,
       muted: true,
-      sources: [...HOVER_VIDEO_SOURCE_IDS],
-      hotspots: []
+      sources: [...HOVER_VIDEO_SOURCE_IDS]
     }
   }
 }
@@ -167,25 +169,7 @@ function readTools(value: unknown): Record<string, ToolState> {
 }
 
 function readHoverVideo(value: unknown, fallback: HoverVideoPreferences): HoverVideoPreferences {
-  if (!isRecord(value)) return { ...fallback, hotspots: [] }
-
-  const hotspots: HoverVideoHotspot[] = []
-  if (Array.isArray(value.hotspots)) {
-    for (const item of value.hotspots) {
-      if (!isRecord(item) || typeof item.id !== 'string' || !item.id || item.id.length > 128) continue
-      if (hotspots.some((hotspot) => hotspot.id === item.id)) continue
-      hotspots.push({
-        id: item.id,
-        name: readText(item.name, '桌面热区', 64),
-        x: readNumber(item.x, 0, -20000, 20000),
-        y: readNumber(item.y, 0, -20000, 20000),
-        width: readNumber(item.width, 84, 24, 400),
-        height: readNumber(item.height, 84, 24, 400),
-        displayId: readNumber(item.displayId, 0, -100, 10000)
-      })
-      if (hotspots.length >= 100) break
-    }
-  }
+  if (!isRecord(value)) return { ...fallback }
 
   const sources: HoverVideoSourceId[] = []
   if (Array.isArray(value.sources)) {
@@ -199,8 +183,7 @@ function readHoverVideo(value: unknown, fallback: HoverVideoPreferences): HoverV
   return {
     enabled: readBoolean(value.enabled, fallback.enabled),
     muted: readBoolean(value.muted, fallback.muted),
-    sources: sources.length ? sources : [...fallback.sources],
-    hotspots
+    sources: sources.length ? sources : [...fallback.sources]
   }
 }
 
@@ -218,6 +201,7 @@ export function normalizePreferences(raw: unknown): AppPreferences {
       bossKey: legacyBossKeyWasHide ? defaults.settings.bossKey : readText(settings.bossKey, defaults.settings.bossKey),
       hideKey: readText(settings.hideKey, defaults.settings.hideKey),
       summonKey: readText(settings.summonKey, defaults.settings.summonKey),
+      videoSummonKey: readText(settings.videoSummonKey, defaults.settings.videoSummonKey),
       videoPreviousKey: readText(settings.videoPreviousKey, defaults.settings.videoPreviousKey),
       videoNextKey: readText(settings.videoNextKey, defaults.settings.videoNextKey)
     },

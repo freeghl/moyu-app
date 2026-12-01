@@ -1,27 +1,20 @@
 import { BrowserWindow, powerMonitor, screen, session } from 'electron'
 import type { Session, WebContents } from 'electron'
-import { randomInt, randomUUID } from 'node:crypto'
+import { randomInt } from 'node:crypto'
 import {
   HOVER_VIDEO_HEIGHT,
-  HOVER_VIDEO_HOTSPOT_SIZE,
   HOVER_VIDEO_SOURCE_IDS,
   HOVER_VIDEO_WIDTH,
   isHoverVideoSourceId,
-  type HoverVideoHotspot,
   type HoverVideoPreferences,
   type HoverVideoSourceId,
   type HoverVideoState,
   type HoverVideoStatus
 } from '@shared/hoverVideo'
 import { createDefaultPreferences } from '@shared/preferences'
-import { isCursorOnDesktop } from './desktopWindow'
 import { HOVER_VIDEO_SOURCES } from './hoverVideoSources'
 import { shortcutService } from './shortcutService'
 
-const CURSOR_INTERVAL = 32
-const ENTER_DELAY = 220
-const LEAVE_DELAY = 140
-const CAPTURE_DELAY = 1400
 const PRELOAD_DELAY = 2500
 const OVERLAY_STATE_CHANNEL = 'hover-video:state'
 
@@ -40,13 +33,6 @@ interface PreloadedVideo {
   sourceId: HoverVideoSourceId
   direction: -1 | 1
   url: string
-}
-
-function contains(hotspot: HoverVideoHotspot, point: Electron.Point): boolean {
-  return point.x >= hotspot.x
-    && point.x <= hotspot.x + hotspot.width
-    && point.y >= hotspot.y
-    && point.y <= hotspot.y + hotspot.height
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -68,13 +54,9 @@ class HoverVideoService {
   private preloadToken = 0
   private switching = false
   private lastSource?: HoverVideoSourceId
-  private cursorTimer: ReturnType<typeof setInterval> | undefined
-  private enterTimer: ReturnType<typeof setTimeout> | undefined
-  private leaveTimer: ReturnType<typeof setTimeout> | undefined
-  private activeHotspotId?: string
+  private activeCursor?: Electron.Point
   private activationId = 0
   private status: HoverVideoStatus = 'hidden'
-  private capturing = false
   private loginStates: Record<HoverVideoSourceId, boolean> = {
     tiktok: false,
     douyin: false,
@@ -99,7 +81,6 @@ class HoverVideoService {
   }
 
   detach(): void {
-    this.stopPolling()
     this.hide()
     this.mainWindow = null
     screen.off('display-metrics-changed', this.handleDisplayChange)
@@ -121,15 +102,11 @@ class HoverVideoService {
     const previous = this.preferences
     this.preferences = next
 
-    if (!next.enabled || !next.hotspots.length || !next.sources.length) {
+    if (!next.enabled || !next.sources.length) {
       this.hide()
-      this.stopPolling()
       return
     }
 
-    if (this.activeHotspotId && !next.hotspots.some((hotspot) => hotspot.id === this.activeHotspotId)) {
-      this.hide()
-    }
     if (this.activeSource && !next.sources.includes(this.activeSource)) this.hide()
 
     if (previous.muted !== next.muted) {
@@ -142,7 +119,6 @@ class HoverVideoService {
       }
     }
 
-    this.syncPolling()
     this.prewarmSources(next.sources)
   }
 
@@ -172,7 +148,6 @@ class HoverVideoService {
       status: this.status,
       activeSource: this.activeSource,
       loginStates: { ...this.loginStates },
-      capturing: this.capturing,
       notice: this.notice
     }
   }
@@ -256,53 +231,13 @@ class HoverVideoService {
     this.emitState()
   }
 
-  async captureHotspot(): Promise<HoverVideoHotspot> {
-    const mainWindow = this.mainWindow
-    if (!mainWindow || mainWindow.isDestroyed()) throw new Error('应用窗口不可用，无法记录热区。')
-    if (this.capturing) throw new Error('正在记录热区，请稍候。')
-
-    this.hide()
-    this.capturing = true
-    this.notice = '设置窗口即将最小化，请把鼠标移到要触发的桌面图标上。'
-    this.emitState()
-    mainWindow.minimize()
-
-    try {
-      await new Promise<void>((resolve) => setTimeout(resolve, CAPTURE_DELAY))
-      const cursor = screen.getCursorScreenPoint()
-      const display = screen.getDisplayNearestPoint(cursor)
-      const area = display.workArea
-      const size = HOVER_VIDEO_HOTSPOT_SIZE
-      const x = clamp(Math.round(cursor.x - size / 2), area.x + 4, Math.max(area.x + 4, area.x + area.width - size - 4))
-      const y = clamp(Math.round(cursor.y - size / 2), area.y + 4, Math.max(area.y + 4, area.y + area.height - size - 4))
-      const hotspot: HoverVideoHotspot = {
-        id: randomUUID(),
-        name: `桌面热区 ${this.preferences.hotspots.length + 1}`,
-        x,
-        y,
-        width: size,
-        height: size,
-        displayId: display.id
-      }
-      this.notice = `已记录${hotspot.name}，回到应用后可继续添加。`
-      return hotspot
-    } catch (error) {
-      this.notice = error instanceof Error ? error.message : '记录热区失败，请重试。'
-      throw error
-    } finally {
-      this.capturing = false
-      if (!mainWindow.isDestroyed()) {
-        if (mainWindow.isMinimized()) mainWindow.restore()
-        mainWindow.show()
-        mainWindow.focus()
-      }
-      this.emitState()
-      this.syncPolling()
+  toggleAtCursor(): void {
+    if (!this.preferences.enabled || !this.preferences.sources.length) return
+    if (this.status === 'playing' || this.status === 'loading') {
+      this.hide()
+      return
     }
-  }
-
-  removeHotspot(id: string): void {
-    if (this.activeHotspotId === id) this.hide()
+    void this.activate(screen.getCursorScreenPoint())
   }
 
   async switchVideo(direction: -1 | 1): Promise<void> {
@@ -339,7 +274,6 @@ class HoverVideoService {
     const sourceId = preloaded.sourceId
     const activationId = this.activationId
     const previousUrl = previousOverlay.webContents.getURL()
-    const hotspot = this.preferences.hotspots.find((item) => item.id === this.activeHotspotId)
     const obsolete = direction < 0 ? this.preloadedNext : this.preloadedPrevious
     this.preloadToken++
     if (direction < 0) {
@@ -365,7 +299,7 @@ class HoverVideoService {
       this.preloadedPrevious = { overlay: previousOverlay, sourceId, direction: -1, url: previousUrl }
     }
 
-    if (hotspot) this.positionOverlay(preloaded.overlay, hotspot)
+    if (this.activeCursor) this.positionOverlay(preloaded.overlay, this.activeCursor)
     preloaded.overlay.setIgnoreMouseEvents(true, { forward: true })
     preloaded.overlay.showInactive()
     shortcutService.setHoverVideoActive(false)
@@ -472,8 +406,7 @@ class HoverVideoService {
 
   hide(): void {
     this.activationId++
-    this.clearHoverTimers()
-    this.activeHotspotId = undefined
+    this.activeCursor = undefined
     this.status = 'hidden'
     shortcutService.setHoverVideoActive(false)
     this.clearPreloaded()
@@ -515,91 +448,6 @@ class HoverVideoService {
     this.emitState()
   }
 
-  private canPoll(): boolean {
-    return Boolean(
-      this.mainWindow
-      && !this.mainWindow.isDestroyed()
-      && !this.capturing
-      && this.preferences.enabled
-      && this.preferences.hotspots.length
-      && this.preferences.sources.length
-    )
-  }
-
-  private syncPolling(): void {
-    if (!this.canPoll()) {
-      this.stopPolling()
-      return
-    }
-    if (this.cursorTimer) return
-    this.cursorTimer = setInterval(() => this.pollCursor(), CURSOR_INTERVAL)
-    this.cursorTimer.unref()
-  }
-
-  private stopPolling(): void {
-    if (this.cursorTimer) clearInterval(this.cursorTimer)
-    this.cursorTimer = undefined
-    this.clearHoverTimers()
-  }
-
-  private clearHoverTimers(): void {
-    if (this.enterTimer) clearTimeout(this.enterTimer)
-    if (this.leaveTimer) clearTimeout(this.leaveTimer)
-    this.enterTimer = undefined
-    this.leaveTimer = undefined
-  }
-
-  private pollCursor(): void {
-    if (!this.canPoll()) {
-      this.stopPolling()
-      return
-    }
-    if (this.mainWindow?.isFocused()) {
-      if (this.activeHotspotId || this.activeOverlay || this.status !== 'hidden') this.hide()
-      return
-    }
-
-    const cursor = screen.getCursorScreenPoint()
-    if (this.activeOverlay && !this.activeOverlay.isDestroyed()) {
-      const bounds = this.activeOverlay.getBounds()
-      if (cursor.x >= bounds.x && cursor.x <= bounds.x + bounds.width
-        && cursor.y >= bounds.y && cursor.y <= bounds.y + bounds.height) {
-        if (this.leaveTimer) clearTimeout(this.leaveTimer)
-        this.leaveTimer = undefined
-        return
-      }
-    }
-    const hotspot = this.preferences.hotspots.find((item) => contains(item, cursor))
-    const targeted = Boolean(hotspot && isCursorOnDesktop(cursor))
-
-    if (hotspot && targeted) {
-      if (this.activeHotspotId === hotspot.id) return
-      if (this.enterTimer) return
-      if (this.leaveTimer) clearTimeout(this.leaveTimer)
-      this.leaveTimer = undefined
-      this.enterTimer = setTimeout(() => {
-        this.enterTimer = undefined
-        if (!this.isHotspotStillTargeted(hotspot)) return
-        void this.activate(hotspot)
-      }, ENTER_DELAY)
-      return
-    }
-
-    if (this.enterTimer) clearTimeout(this.enterTimer)
-    this.enterTimer = undefined
-    if (!this.activeHotspotId || this.leaveTimer) return
-    this.leaveTimer = setTimeout(() => {
-      this.leaveTimer = undefined
-      this.hide()
-    }, LEAVE_DELAY)
-  }
-
-  private isHotspotStillTargeted(hotspot: HoverVideoHotspot): boolean {
-    if (!this.canPoll() || this.mainWindow?.isFocused()) return false
-    const cursor = screen.getCursorScreenPoint()
-    return contains(hotspot, cursor) && isCursorOnDesktop(cursor)
-  }
-
   private chooseSource(): HoverVideoSourceId {
     const sources = this.preferences.sources
     if (!sources.length) throw new Error('请至少启用一个视频来源。')
@@ -608,9 +456,9 @@ class HoverVideoService {
     return pool[randomInt(pool.length)]
   }
 
-  private async activate(hotspot: HoverVideoHotspot): Promise<void> {
+  private async activate(cursor: Electron.Point): Promise<void> {
     const activationId = ++this.activationId
-    this.activeHotspotId = hotspot.id
+    this.activeCursor = { ...cursor }
     this.status = 'loading'
     this.notice = undefined
 
@@ -622,7 +470,7 @@ class HoverVideoService {
       const overlay = await this.ensureOverlay(sourceId)
       if (activationId !== this.activationId) return
       this.activateOverlay(overlay)
-      this.positionOverlay(overlay, hotspot)
+      this.positionOverlay(overlay, cursor)
       overlay.hide()
       await this.installPlayer(overlay, sourceId)
       if (activationId !== this.activationId) return
@@ -675,7 +523,7 @@ class HoverVideoService {
   }
 
   private async resumeAfterNavigation(overlay: BrowserWindow, sourceId: HoverVideoSourceId): Promise<void> {
-    if (this.activeOverlay !== overlay || !this.activeHotspotId || overlay.isDestroyed()) return
+    if (this.activeOverlay !== overlay || overlay.isDestroyed()) return
     const activationId = this.activationId
     try {
       await this.installPlayer(overlay, sourceId)
@@ -787,7 +635,7 @@ class HoverVideoService {
       if (this.activeOverlay === overlay) {
         shortcutService.setHoverVideoActive(false)
         this.activeOverlay = null
-        this.activeHotspotId = undefined
+        this.activeCursor = undefined
         this.activeSource = undefined
         this.status = 'error'
         this.notice = `${definition.name} 播放窗口已关闭。`
@@ -815,21 +663,14 @@ class HoverVideoService {
     }
   }
 
-  private positionOverlay(overlay: BrowserWindow, hotspot: HoverVideoHotspot): void {
+  private positionOverlay(overlay: BrowserWindow, cursor: Electron.Point): void {
     if (overlay.isDestroyed()) return
-    const center = {
-      x: hotspot.x + hotspot.width / 2,
-      y: hotspot.y + hotspot.height / 2
-    }
-    const area = screen.getDisplayNearestPoint(center).workArea
+    const area = screen.getDisplayNearestPoint(cursor).workArea
     const height = Math.min(HOVER_VIDEO_HEIGHT, area.height)
     const width = Math.min(HOVER_VIDEO_WIDTH, Math.round(height * 9 / 16))
-    const gap = 12
-    let x = hotspot.x + hotspot.width + gap
-    if (x + width > area.x + area.width) x = hotspot.x - gap - width
-    x = clamp(x, area.x, Math.max(area.x, area.x + area.width - width))
-    const y = clamp(Math.round(center.y - height / 2), area.y, Math.max(area.y, area.y + area.height - height))
-    overlay.setBounds({ x: Math.round(x), y, width, height })
+    const x = clamp(Math.round(cursor.x - width / 2), area.x, Math.max(area.x, area.x + area.width - width))
+    const y = clamp(Math.round(cursor.y - height / 2), area.y, Math.max(area.y, area.y + area.height - height))
+    overlay.setBounds({ x, y, width, height })
   }
 
   private emitState(): void {

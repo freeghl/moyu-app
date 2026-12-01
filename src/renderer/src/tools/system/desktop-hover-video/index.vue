@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { usePrefsStore } from '../../../stores/prefsStore'
+import { formatShortcut } from '@shared/shortcuts'
 import {
   HOVER_VIDEO_SOURCE_IDS,
   HOVER_VIDEO_SOURCE_NAMES,
@@ -17,13 +18,16 @@ const errorMessage = ref('')
 let unsubscribe: (() => void) | undefined
 
 const apiAvailable = computed(() => Boolean(window.api?.hoverVideo))
-const canStart = computed(() => preferences.value.hotspots.length > 0 && preferences.value.sources.length > 0)
+const canStart = computed(() => preferences.value.sources.length > 0)
+const summonKeyText = computed(() => formatShortcut(prefsStore.state.settings.videoSummonKey))
+const previousKeyText = computed(() => formatShortcut(prefsStore.state.settings.videoPreviousKey))
+const nextKeyText = computed(() => formatShortcut(prefsStore.state.settings.videoNextKey))
 const statusText = computed(() => {
   if (!preferences.value.enabled) return '未开启'
-  if (!canStart.value) return '等待配置来源和热区'
+  if (!canStart.value) return '等待配置视频来源'
   const activeSource = serviceState.value?.activeSource
   return {
-    hidden: '后台监听中',
+    hidden: '快捷键待命',
     loading: activeSource ? `正在加载${HOVER_VIDEO_SOURCE_NAMES[activeSource]}` : '正在加载推荐流',
     playing: activeSource ? `正在播放 ${HOVER_VIDEO_SOURCE_NAMES[activeSource]}` : '正在播放推荐视频',
     error: '加载失败'
@@ -87,41 +91,6 @@ async function finishLogin(source: HoverVideoSourceId): Promise<void> {
   }
 }
 
-async function captureHotspot(): Promise<void> {
-  const api = window.api?.hoverVideo
-  if (!api || busy.value) return
-  busy.value = true
-  errorMessage.value = ''
-  try {
-    const hotspot = await api.captureHotspot()
-    patch({ hoverVideo: { ...preferences.value, hotspots: [...preferences.value.hotspots, hotspot] } })
-  } catch (captureError) {
-    errorMessage.value = captureError instanceof Error ? captureError.message : '记录热区失败，请重试。'
-  } finally {
-    busy.value = false
-  }
-}
-
-async function removeHotspot(id: string): Promise<void> {
-  const api = window.api?.hoverVideo
-  if (!api || busy.value) return
-  busy.value = true
-  errorMessage.value = ''
-  try {
-    await api.removeHotspot(id)
-    patch({
-      hoverVideo: {
-        ...preferences.value,
-        hotspots: preferences.value.hotspots.filter((hotspot) => hotspot.id !== id)
-      }
-    })
-  } catch (removeError) {
-    errorMessage.value = removeError instanceof Error ? removeError.message : '删除热区失败，请重试。'
-  } finally {
-    busy.value = false
-  }
-}
-
 onMounted(() => {
   unsubscribe = window.api?.hoverVideo?.onState((state) => {
     serviceState.value = state
@@ -140,14 +109,14 @@ onBeforeUnmount(() => unsubscribe?.())
             VID
           </div>
           <div>
-            <h1 class="text-lg font-semibold">桌面悬停视频</h1>
+            <h1 class="text-lg font-semibold">桌面悬浮视频</h1>
             <p class="mt-1 text-xs text-[var(--color-text-secondary)]">TikTok · 抖音 · 哔哩哔哩随机推荐 · 270 × 480 小浮层</p>
           </div>
         </div>
         <div class="flex items-center gap-4">
           <div class="text-right">
             <div class="text-sm font-medium">{{ statusText }}</div>
-            <div class="mt-1 text-[11px] text-[var(--color-text-tertiary)]">仅桌面图标热区触发</div>
+            <div class="mt-1 text-[11px] text-[var(--color-text-tertiary)]">{{ summonKeyText }} 在鼠标位置唤起</div>
           </div>
           <button
             type="button"
@@ -167,7 +136,7 @@ onBeforeUnmount(() => unsubscribe?.())
       </section>
 
       <section class="rounded-2xl border border-[var(--panel-border)] bg-[var(--color-accent-subtle)] px-5 py-4 text-xs leading-6 text-[var(--color-text-secondary)]">
-        视频直接从已启用平台的公开推荐流随机获取，无需导入文件。鼠标停留约 0.2 秒开始播放，离开后自动隐藏；播放时可在设置中自定义快捷键切换上一条 / 下一条。
+        视频直接从已启用平台的公开推荐流随机获取，无需导入文件。把鼠标移到任意位置，按下 {{ summonKeyText }} 即可在鼠标附近播放，再次按下隐藏；播放时可用 {{ previousKeyText }} / {{ nextKeyText }} 切换上一条 / 下一条。触发键可在“设置 → 全局快捷键”中录制为键盘组合或键盘 + 鼠标组合。
       </section>
 
       <div v-if="errorMessage || serviceState?.notice" class="rounded-xl border border-[var(--panel-border)] bg-[var(--color-bg-elevated)] px-4 py-3 text-xs leading-5 text-[var(--color-text-secondary)]">
@@ -241,50 +210,38 @@ onBeforeUnmount(() => unsubscribe?.())
         </section>
 
         <section class="glass-panel rounded-2xl border border-[var(--panel-border)] bg-[var(--panel-bg)] p-5">
-          <div class="flex items-start justify-between gap-3">
-            <div>
-              <h2 class="text-sm font-semibold">2. 桌面热区</h2>
-              <p class="mt-1 text-[11px] text-[var(--color-text-tertiary)]">记录光标所在位置，共 {{ preferences.hotspots.length }} 个</p>
-            </div>
-            <button
-              type="button"
-              :disabled="busy || !apiAvailable"
-              class="rounded-lg border border-[var(--panel-border)] bg-[var(--color-bg-muted)] px-3 py-2 text-xs font-medium transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent-hover)] disabled:cursor-not-allowed disabled:opacity-40"
-              @click="captureHotspot"
-            >
-              记录当前位置
-            </button>
+          <div>
+            <h2 class="text-sm font-semibold">2. 使用方式</h2>
+            <p class="mt-1 text-[11px] text-[var(--color-text-tertiary)]">不再需要记录桌面热区</p>
           </div>
 
-          <div v-if="preferences.hotspots.length" class="mt-4 space-y-2">
-            <div
-              v-for="hotspot in preferences.hotspots"
-              :key="hotspot.id"
-              class="flex items-center gap-3 rounded-xl border border-[var(--panel-border)] bg-[var(--color-bg-elevated)] px-3 py-3"
-            >
-              <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--color-accent)] bg-[var(--color-accent-subtle)] text-[10px] font-semibold text-[var(--color-accent-hover)]">
-                {{ hotspot.width }}×{{ hotspot.height }}
+          <div class="mt-4 rounded-xl border border-[var(--color-accent)] bg-[var(--color-accent-subtle)] p-4">
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <div class="text-xs font-medium">播放 / 隐藏视频</div>
+                <div class="mt-1 text-[10px] text-[var(--color-text-tertiary)]">全局生效，位置取按键时光标所在处</div>
               </div>
-              <div class="min-w-0 flex-1">
-                <div class="truncate text-xs font-medium">{{ hotspot.name }}</div>
-                <div class="mt-1 text-[10px] text-[var(--color-text-tertiary)]">X {{ hotspot.x }} · Y {{ hotspot.y }}</div>
-              </div>
-              <button
-                type="button"
-                :disabled="busy"
-                class="rounded-md px-2 py-1 text-[11px] text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-muted)] hover:text-[var(--color-error)] disabled:opacity-40"
-                @click="removeHotspot(hotspot.id)"
-              >
-                删除
-              </button>
+              <kbd class="rounded-lg border border-[var(--panel-border)] bg-[var(--color-bg-elevated)] px-3 py-2 font-mono text-xs text-[var(--color-accent-hover)]">{{ summonKeyText }}</kbd>
             </div>
           </div>
-          <div v-else class="mt-4 flex h-32 items-center justify-center rounded-xl border border-dashed border-[var(--panel-border)] text-center text-xs leading-6 text-[var(--color-text-tertiary)]">
-            还没有热区<br />点击记录后，把鼠标移到桌面图标上
-          </div>
+
+          <ol class="mt-4 space-y-3 text-xs leading-5 text-[var(--color-text-secondary)]">
+            <li class="flex gap-3">
+              <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--color-accent-muted)] text-[10px] text-[var(--color-accent-hover)]">1</span>
+              <span>把鼠标移到想播放的位置，可以是桌面、浏览器或其他窗口上方。</span>
+            </li>
+            <li class="flex gap-3">
+              <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--color-accent-muted)] text-[10px] text-[var(--color-accent-hover)]">2</span>
+              <span>按下 {{ summonKeyText }}，视频窗口会在鼠标附近出现并自动播放。</span>
+            </li>
+            <li class="flex gap-3">
+              <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--color-accent-muted)] text-[10px] text-[var(--color-accent-hover)]">3</span>
+              <span>再次按下隐藏；播放时用 {{ previousKeyText }} / {{ nextKeyText }} 切换视频。</span>
+            </li>
+          </ol>
 
           <div class="mt-4 rounded-xl border border-[var(--panel-border)] bg-[var(--color-bg-elevated)] px-3 py-3 text-[11px] leading-5 text-[var(--color-text-tertiary)]">
-            记录时应用会最小化约 1.4 秒，然后自动回到设置页。热区保存的是桌面坐标，移动显示器或图标后需要重新记录。
+            浮窗不会拦截鼠标，也不会随鼠标移动；换位置时先隐藏，再移动鼠标并重新按下快捷键。快捷键可在“设置 → 全局快捷键”中修改。
           </div>
         </section>
       </div>

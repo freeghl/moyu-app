@@ -10,6 +10,17 @@
     "postinstall": "electron-builder install-app-deps",
     "type-check": "vue-tsc --noEmit"
   },
+  "build": {
+    "win": {
+      "icon": "resources/icon.png"
+    },
+    "extraResources": [
+      {
+        "from": "resources/icon.png",
+        "to": "icon.png"
+      }
+    ]
+  },
   "keywords": [
     "moyu",
     "browser",

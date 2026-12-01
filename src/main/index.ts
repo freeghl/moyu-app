@@ -237,6 +237,7 @@ if (!locked) {
       toggleBoss,
       toggleHide,
       summon,
+      toggleVideo: () => hoverVideoService.toggleAtCursor(),
       previousVideo: () => { void hoverVideoService.switchVideo(-1) },
       nextVideo: () => { void hoverVideoService.switchVideo(1) }
     })

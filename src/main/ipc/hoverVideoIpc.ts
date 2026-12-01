@@ -24,14 +24,4 @@ export function registerHoverVideoIpc(): void {
     if (!isMainWindowSender(event)) throw new Error('无权确认视频平台登录。')
     return hoverVideoService.finishLogin(readSource(source))
   })
-
-  ipcMain.handle('hover-video:capture-hotspot', (event) => {
-    if (!isMainWindowSender(event)) throw new Error('无权记录热区。')
-    return hoverVideoService.captureHotspot()
-  })
-
-  ipcMain.handle('hover-video:remove-hotspot', (event, id: unknown) => {
-    if (!isMainWindowSender(event) || typeof id !== 'string') throw new Error('无权删除热区。')
-    hoverVideoService.removeHotspot(id)
-  })
 }

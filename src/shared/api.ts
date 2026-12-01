@@ -27,6 +27,8 @@ export interface WindowAPI {
 export interface ShortcutApplyResult {
   ok: boolean
   error?: string
+  /** 注册存在冲突时仍保留已成功的快捷键与设置 */
+  saved?: boolean
 }
 
 export interface PreferencesAPI {
@@ -47,6 +49,7 @@ export interface ShortcutsAPI {
     bossKey: string,
     hideKey: string,
     summonKey: string,
+    videoSummonKey: string,
     videoPreviousKey: string,
     videoNextKey: string
   ) => Promise<ShortcutApplyResult>

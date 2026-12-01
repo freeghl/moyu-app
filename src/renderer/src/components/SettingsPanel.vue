@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { AppSettings } from '@shared/preferences'
+import { formatShortcut } from '@shared/shortcuts'
 import { usePrefsStore } from '../stores/prefsStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useWallpaperStore } from '../stores/wallpaperStore'
@@ -16,7 +17,7 @@ const isWallpaperActive = computed(() =>
     : backgroundSettings.hasBackground
 )
 
-type ShortcutField = 'bossKey' | 'hideKey' | 'summonKey' | 'videoPreviousKey' | 'videoNextKey'
+type ShortcutField = 'bossKey' | 'hideKey' | 'summonKey' | 'videoSummonKey' | 'videoPreviousKey' | 'videoNextKey'
 
 const version = ref('')
 const dataDir = ref('')
@@ -48,17 +49,16 @@ onMounted(async () => {
   version.value = (await window.api?.app.version()) ?? ''
   dataDir.value = (await window.api?.app.dataDir()) ?? ''
   window.addEventListener('keydown', handleRecordKey, true)
+  window.addEventListener('mousedown', handleRecordMouse, true)
 })
 
-onBeforeUnmount(() => window.removeEventListener('keydown', handleRecordKey, true))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleRecordKey, true)
+  window.removeEventListener('mousedown', handleRecordMouse, true)
+})
 
 function toggle(key: 'closeToTray' | 'restoreSession'): void {
   prefs.patch({ settings: { [key]: !settings.value[key] } })
-}
-
-function formatAccelerator(accelerator: string): string {
-  if (!accelerator) return '未设置'
-  return accelerator.replace(/CommandOrControl/gi, 'Ctrl').replace(/\+/g, ' + ')
 }
 
 function toAccelerator(event: KeyboardEvent): string | null {
@@ -101,6 +101,29 @@ async function handleRecordKey(event: KeyboardEvent): Promise<void> {
   await apply({ [field]: accelerator })
 }
 
+function toMouseAccelerator(event: MouseEvent): string | null {
+  const buttons: Record<number, string> = { 0: 'MouseLeft', 1: 'MouseMiddle', 2: 'MouseRight', 3: 'MouseX1', 4: 'MouseX2' }
+  const button = buttons[event.button]
+  if (!button) return null
+  const modifiers: string[] = []
+  if (event.ctrlKey) modifiers.push('CommandOrControl')
+  if (event.altKey) modifiers.push('Alt')
+  if (event.shiftKey) modifiers.push('Shift')
+  if (event.metaKey) modifiers.push('Meta')
+  if (!modifiers.length) return null
+  return [...modifiers, button].join('+')
+}
+
+async function handleRecordMouse(event: MouseEvent): Promise<void> {
+  if (recordField.value !== 'videoSummonKey') return
+  const accelerator = toMouseAccelerator(event)
+  if (!accelerator) return
+  event.preventDefault()
+  event.stopPropagation()
+  recordField.value = null
+  await apply({ videoSummonKey: accelerator })
+}
+
 async function apply(patch: Partial<Pick<AppSettings, ShortcutField>>): Promise<void> {
   const api = window.api?.shortcuts
   if (!api) return
@@ -113,13 +136,12 @@ async function apply(patch: Partial<Pick<AppSettings, ShortcutField>>): Promise<
       next.bossKey,
       next.hideKey,
       next.summonKey,
+      next.videoSummonKey,
       next.videoPreviousKey,
       next.videoNextKey
     )
-    if (!result.ok) {
-      shortcutError.value = result.error ?? '快捷键注册失败'
-      return
-    }
+    if (!result.ok) shortcutError.value = result.error ?? '快捷键注册失败'
+    if (result.saved === false) return
     prefs.patch({ settings: patch })
   } catch {
     shortcutError.value = '快捷键注册失败，请重试'
@@ -337,8 +359,9 @@ function hideToTray(): void {
               { field: 'bossKey' as const, title: '老板键', desc: '全局生效，切换假代码界面 / 摸鱼界面' },
               { field: 'hideKey' as const, title: '快速隐藏', desc: '全局生效，按下立即隐藏窗口，再按一次恢复' },
               { field: 'summonKey' as const, title: '全局唤起', desc: '在任何程序里唤起窗口并打开命令面板' },
-              { field: 'videoPreviousKey' as const, title: '视频上一条', desc: '桌面悬停视频播放时生效，切换到上一条视频' },
-              { field: 'videoNextKey' as const, title: '视频下一条', desc: '桌面悬停视频播放时生效，切换到下一条视频' }
+              { field: 'videoSummonKey' as const, title: '视频播放 / 隐藏', desc: '在鼠标当前位置播放悬浮视频，支持键盘或键盘 + 鼠标组合' },
+              { field: 'videoPreviousKey' as const, title: '视频上一条', desc: '悬浮视频播放时生效，切换到上一条视频' },
+              { field: 'videoNextKey' as const, title: '视频下一条', desc: '悬浮视频播放时生效，切换到下一条视频' }
             ]"
             :key="item.field"
             class="flex items-center justify-between gap-6"
@@ -359,7 +382,7 @@ function hideToTray(): void {
                 :disabled="shortcutSaving"
                 @click="recordField = recordField === item.field ? null : item.field"
               >
-                {{ recordField === item.field ? '请按下组合键…' : formatAccelerator(settings[item.field]) }}
+                {{ recordField === item.field ? (item.field === 'videoSummonKey' ? '按下键盘修饰键 + 鼠标按键…' : '请按下组合键…') : formatShortcut(settings[item.field]) }}
               </button>
               <button
                 v-if="settings[item.field]"
@@ -377,7 +400,7 @@ function hideToTray(): void {
             {{ shortcutError }}
           </p>
           <p class="text-[11px]" style="color: var(--color-text-tertiary)">
-            提示：组合键至少包含 Ctrl / Alt / Shift 之一，Esc 可取消录制。
+            提示：键盘组合键至少包含 Ctrl / Alt / Shift 之一；“视频播放 / 隐藏”还可录制 Ctrl / Alt / Shift / Win + 鼠标左键 / 右键 / 中键 / 侧键，Esc 取消录制。
           </p>
         </div>
       </div>
