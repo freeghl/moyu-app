@@ -114,6 +114,15 @@ const api: AppAPI = {
     onStateChanged: (callback) => subscribe('wallpaper:state-changed', callback),
     onPlaybackCommand: (callback) => subscribe('wallpaper:playback-command', callback)
   },
+  cookieSync: {
+    detectBrowsers: () => ipcRenderer.invoke('cookie-sync:detect-browsers'),
+    selectProfileDir: () => ipcRenderer.invoke('cookie-sync:select-profile-dir'),
+    readBrowserCookies: (request) => ipcRenderer.invoke('cookie-sync:read-browser-cookies', request),
+    parseCookieText: (text, urlOrDomain) => ipcRenderer.invoke('cookie-sync:parse-cookie-text', text, urlOrDomain),
+    injectCookies: (request) => ipcRenderer.invoke('cookie-sync:inject-cookies', request),
+    listInjectedCookies: (url, partition) => ipcRenderer.invoke('cookie-sync:list-injected-cookies', url, partition),
+    clearSiteCookies: (url) => ipcRenderer.invoke('cookie-sync:clear-site-cookies', url)
+  },
   onToggleBoss: (callback) => subscribe('moyu:toggle-boss', callback),
   onToggleSearch: (callback) => subscribe('global:toggle-search', callback)
 }

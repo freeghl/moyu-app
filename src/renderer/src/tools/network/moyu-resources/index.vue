@@ -253,13 +253,43 @@ function handleEditorKeydown(event: KeyboardEvent): void {
   }
 }
 
+function openCookieSync(): void {
+  moyu.cookieTargetUrl = activeSite.value?.url ?? ''
+  tabStore.openTool('cookie-sync')
+}
+
+async function consumePendingSite(): Promise<void> {
+  const targetId = moyu.pendingOpenSiteId
+  if (!targetId) return
+  moyu.pendingOpenSiteId = null
+  await loadSites()
+  if (!sites.value?.some((site) => site.id === targetId)) return
+  openSite(targetId)
+  void nextTick(() => {
+    const view = root.value?.querySelector(`#moyu-site-${CSS.escape(targetId)}`) as
+      | (HTMLElement & { reload?: () => void })
+      | null
+    try {
+      view?.reload?.()
+    } catch {
+      // webview 尚未 ready 时会在首次加载自动携带已注入的 cookie
+    }
+  })
+}
+
 watch(active, (isActive) => {
   if (!isActive) {
     managerOpen.value = false
     sitePickerOpen.value = false
     hidePreview()
+  } else {
+    void consumePendingSite()
   }
 }, { flush: 'sync' })
+
+watch(() => moyu.pendingOpenSiteId, (id) => {
+  if (id && active.value) void consumePendingSite()
+})
 
 watch(() => moyu.bossMode, (bossMode) => {
   if (!bossMode) hidePreview()
@@ -274,6 +304,7 @@ onMounted(async () => {
     if (next.phase === 'ready' || next.phase === 'hidden') previewError.value = ''
   })
   await loadSites()
+  await consumePendingSite()
   updateAudio()
 })
 
@@ -321,6 +352,7 @@ onBeforeUnmount(() => {
               </li>
             </ul>
           </div>
+          <button class="shrink-0 rounded px-2 py-1 hover:bg-(--color-bg-overlay)" title="导入/同步当前站点 Cookie" @click="openCookieSync">🍪 Cookie</button>
           <button class="shrink-0 rounded px-2 py-1 hover:bg-(--color-bg-overlay)" @click="openManager">管理网站</button>
           <button class="shrink-0 rounded px-2 py-1 text-(--color-accent-hover) hover:bg-(--color-bg-overlay)" @click="moyu.bossMode = true">老板模式</button>
         </template>
