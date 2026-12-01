@@ -1,0 +1,22 @@
+import { ipcMain } from 'electron'
+import { updateService } from '../services/updateService'
+import { isTrustedSender } from './guard'
+
+export function registerUpdateIpc(): void {
+  ipcMain.handle('update:get-state', () => updateService.getState())
+
+  ipcMain.handle('update:check', async (event) => {
+    if (!isTrustedSender(event)) return updateService.getState()
+    return updateService.check()
+  })
+
+  ipcMain.handle('update:download', async (event) => {
+    if (!isTrustedSender(event)) return updateService.getState()
+    return updateService.download()
+  })
+
+  ipcMain.handle('update:install', (event) => {
+    if (!isTrustedSender(event)) return { ok: false, error: '来源不可信' }
+    return updateService.install()
+  })
+}

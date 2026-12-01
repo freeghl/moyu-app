@@ -8,12 +8,34 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "postinstall": "electron-builder install-app-deps",
-    "type-check": "vue-tsc --noEmit"
+    "type-check": "vue-tsc --noEmit",
+    "dist:win": "electron-vite build && electron-builder --win --publish never"
   },
   "build": {
     "win": {
-      "icon": "resources/icon.png"
+      "icon": "resources/icon.png",
+      "target": [
+        "nsis"
+      ]
     },
+    "files": [
+      "!dist/**",
+      "!dist-*/**",
+      "!src/**",
+      "!docs/**",
+      "!scripts/**",
+      "!.workbuddy/**",
+      "!.taste-skill/**",
+      "!.idea/**",
+      "!dev-app-update.yml",
+      "!*.log"
+    ],
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://updates.example.com/devbox/win"
+      }
+    ],
     "extraResources": [
       {
         "from": "resources/icon.png",
@@ -46,6 +68,7 @@
     "vue-tsc": "^2.1.0"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "koffi": "^3.3.8",
     "pinia": "^2.2.0",
     "sql.js": "^1.17.0",

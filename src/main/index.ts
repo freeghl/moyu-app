@@ -13,6 +13,7 @@ import { activityTrackerService } from './services/time-coach/activityTrackerSer
 import { hoverVideoService } from './services/hoverVideoService'
 import { wallpaperManager } from './services/wallpaper/wallpaperManager'
 import { wallpaperStore } from './services/wallpaper/wallpaperStore'
+import { updateService } from './services/updateService'
 import {
   registerWallpaperProtocolHandler,
   registerWallpaperProtocolScheme
@@ -258,6 +259,7 @@ if (!locked) {
 
     hoverVideoService.applyPreferences(preferences.hoverVideo)
     createWindow(preferences.window)
+    updateService.init()
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow(preferences.window)
@@ -274,6 +276,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   lifecycle.markQuitting()
+  updateService.dispose()
   activityTrackerService.disposeSync()
   hoverVideoService.dispose()
   wallpaperManager.dispose()

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useTabStore } from '../stores'
+import { useNavStore, useTabStore, useUpdateStore } from '../stores'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { TimeCoachStatus } from '@shared/timeCoach'
 import { formatDuration } from '../tools/system/time-coach/constants'
@@ -7,6 +7,8 @@ import { formatDuration } from '../tools/system/time-coach/constants'
 defineProps<{ disguise: boolean }>()
 
 const tabStore = useTabStore()
+const navStore = useNavStore()
+const updateStore = useUpdateStore()
 const timeCoachStatus = ref<TimeCoachStatus | null>(null)
 let unsubscribeTimeCoach: (() => void) | null = null
 
@@ -14,8 +16,19 @@ const currentToolName = computed(() => {
   return tabStore.activeTab?.name ?? null
 })
 
+const updateHint = computed(() => {
+  const phase = updateStore.state.phase
+  if (phase === 'downloaded') return '更新待安装'
+  if (phase === 'available' || phase === 'downloading') return '发现新版本'
+  return ''
+})
+
 function openTimeCoach(): void {
   tabStore.openTool('time-coach')
+}
+
+function openSettings(): void {
+  navStore.setWorkspace('settings')
 }
 
 onMounted(() => {
@@ -125,7 +138,18 @@ onBeforeUnmount(() => {
         <span v-if="timeCoachStatus && timeCoachStatus.state !== 'stopped'" class="text-zinc-700">|</span>
         <span>已打开标签: {{ tabStore.tabs.length }}</span>
         <span class="text-zinc-700">|</span>
-        <span>v1.0.0</span>
+        <button
+          v-if="updateHint"
+          type="button"
+          class="flex items-center gap-1.5 cursor-pointer rounded px-1.5 py-0.5 transition hover:bg-white/10"
+          title="点击打开设置查看更新"
+          @click="openSettings"
+        >
+          <span class="h-1.5 w-1.5 rounded-full" style="background: var(--color-accent)"></span>
+          <span>{{ updateHint }}</span>
+        </button>
+        <span v-if="updateHint" class="text-zinc-700">|</span>
+        <span>v{{ updateStore.state.currentVersion || '1.0.0' }}</span>
       </div>
     </template>
   </footer>

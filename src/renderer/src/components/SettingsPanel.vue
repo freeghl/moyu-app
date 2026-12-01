@@ -4,6 +4,7 @@ import type { AppSettings } from '@shared/preferences'
 import { formatShortcut } from '@shared/shortcuts'
 import { usePrefsStore } from '../stores/prefsStore'
 import { useSettingsStore } from '../stores/settingsStore'
+import { useUpdateStore } from '../stores/updateStore'
 import { useWallpaperStore } from '../stores/wallpaperStore'
 import WorkshopWallpaperSettings from './WorkshopWallpaperSettings.vue'
 
@@ -24,6 +25,87 @@ const dataDir = ref('')
 const recordField = ref<ShortcutField | null>(null)
 const shortcutError = ref('')
 const shortcutSaving = ref(false)
+
+const update = useUpdateStore()
+const installing = ref(false)
+
+function formatBytes(value: number): string {
+  if (!value || value < 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  const index = Math.min(units.length - 1, Math.floor(Math.log(value) / Math.log(1024)))
+  return `${(value / 1024 ** index).toFixed(index > 1 ? 1 : 0)} ${units[index]}`
+}
+
+const publishedVersion = computed(() => {
+  const latest = update.state.latestVersion
+  if (!latest || update.state.phase === 'up-to-date') return ''
+  return latest === update.state.currentVersion ? '' : latest
+})
+
+const statusText = computed(() => {
+  const state = update.state
+  switch (state.phase) {
+    case 'disabled':
+      return state.message ?? '当前版本不支持在线更新'
+    case 'checking':
+      return '正在检查更新…'
+    case 'available':
+      return `发现新版本 v${state.latestVersion ?? ''}，正在后台下载`
+    case 'downloading':
+      return `正在下载 ${update.downloadPercent}%`
+    case 'downloaded':
+      return '下载及完整性校验完成，等待手动确认安装'
+    case 'installing':
+      return '正在退出并安装…'
+    case 'up-to-date':
+      return '已是最新版本'
+    case 'error':
+      return state.message ?? '检查更新失败'
+    default:
+      return '尚未检查'
+  }
+})
+
+const statusColor = computed(() => {
+  const phase = update.state.phase
+  if (phase === 'error') return 'var(--color-error)'
+  if (phase === 'downloaded' || phase === 'up-to-date') return 'var(--color-success)'
+  if (phase === 'available' || phase === 'downloading') return 'var(--color-accent-hover)'
+  return 'var(--color-text-secondary)'
+})
+
+const progressDetail = computed(() => {
+  const state = update.state
+  if (state.phase !== 'downloading' || !state.total) return ''
+  return `${formatBytes(state.transferred)} / ${formatBytes(state.total)} · ${formatBytes(state.bytesPerSecond)}/s`
+})
+
+const checkedAtLabel = computed(() => {
+  const value = update.state.checkedAt
+  if (!value) return ''
+  const time = new Date(value)
+  return `${String(time.getHours()).padStart(2, '0')}:${String(time.getMinutes()).padStart(2, '0')}`
+})
+
+const canCheck = computed(
+  () =>
+    !update.disabled &&
+    !update.busy &&
+    !['available', 'downloaded', 'installing'].includes(update.state.phase)
+)
+
+const canInstall = computed(() => update.state.phase === 'downloaded' && !installing.value)
+
+function checkUpdate(): void {
+  void update.check()
+}
+
+async function installUpdate(): Promise<void> {
+  if (installing.value) return
+  installing.value = true
+  const result = await update.install()
+  if (!result.ok) installing.value = false
+}
 
 const settings = computed(() => prefs.state.settings)
 const canAdjustBackground = computed(() => backgroundSettings.hasDraftBackground && !backgroundSettings.isLoading)
@@ -401,6 +483,77 @@ function hideToTray(): void {
           </p>
           <p class="text-[11px]" style="color: var(--color-text-tertiary)">
             提示：键盘组合键至少包含 Ctrl / Alt / Shift 之一；“视频播放 / 隐藏”还可录制 Ctrl / Alt / Shift / Win + 鼠标左键 / 右键 / 中键 / 侧键，Esc 取消录制。
+          </p>
+        </div>
+      </div>
+
+      <!-- 客户端更新 -->
+      <div class="glass-panel rounded-xl border" style="background: var(--panel-bg); border-color: var(--panel-border)">
+        <h2 class="border-b px-4 py-2.5 text-xs font-semibold" style="border-color: var(--color-border-muted); color: var(--color-text-secondary)">
+          客户端更新
+        </h2>
+        <div class="space-y-3 px-4 py-4 text-xs">
+          <div class="flex items-center justify-between gap-4">
+            <span style="color: var(--color-text-tertiary)">当前版本</span>
+            <span class="text-right font-mono text-[11px]" style="color: var(--color-text-secondary)">
+              v{{ update.state.currentVersion || version || '—' }}
+              <span v-if="publishedVersion" style="color: var(--color-text-tertiary)"> · 发布版本 v{{ publishedVersion }}</span>
+            </span>
+          </div>
+
+          <div class="flex items-center justify-between gap-4">
+            <span style="color: var(--color-text-tertiary)">更新状态</span>
+            <span class="text-right text-[11px]" :style="{ color: statusColor }">{{ statusText }}</span>
+          </div>
+
+          <div v-if="update.state.phase === 'downloading'">
+            <div class="h-1.5 w-full overflow-hidden rounded-full" style="background: var(--color-bg-muted)">
+              <div
+                class="h-full rounded-full transition-all"
+                :style="{ width: `${update.downloadPercent}%`, background: 'var(--color-accent)' }"
+              ></div>
+            </div>
+            <p class="mt-1 text-[10px]" style="color: var(--color-text-tertiary)">{{ progressDetail }}</p>
+          </div>
+
+          <div
+            v-if="update.state.releaseNotes && update.hasUpdate"
+            class="rounded-lg border px-3 py-2"
+            style="border-color: var(--panel-border); background: var(--control-bg)"
+          >
+            <p class="text-[11px] font-medium" style="color: var(--color-text-secondary)">更新说明</p>
+            <pre
+              class="mt-1 max-h-28 overflow-y-auto font-sans text-[11px] leading-relaxed whitespace-pre-wrap break-words"
+              style="color: var(--color-text-tertiary)"
+            >{{ update.state.releaseNotes }}</pre>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              class="cursor-pointer rounded-md border px-3 py-1.5 text-[11px] transition-colors hover:bg-white/[0.04] disabled:cursor-not-allowed disabled:opacity-45"
+              style="border-color: var(--color-border-default); color: var(--color-text-secondary)"
+              :disabled="!canCheck"
+              @click="checkUpdate()"
+            >
+              检查更新
+            </button>
+            <button
+              v-if="canInstall"
+              type="button"
+              class="cursor-pointer rounded-md px-3 py-1.5 text-[11px] font-medium text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+              style="background: var(--color-accent)"
+              @click="installUpdate()"
+            >
+              收尾后安装并重启
+            </button>
+            <span v-if="checkedAtLabel" class="text-[10px]" style="color: var(--color-text-tertiary)">
+              上次检查 {{ checkedAtLabel }}
+            </span>
+          </div>
+
+          <p class="text-[10px] leading-relaxed" style="color: var(--color-text-tertiary)">
+            新版本在后台下载并做完整性校验，不会打断当前操作；点“收尾后安装并重启”才会退出应用完成替换。
           </p>
         </div>
       </div>

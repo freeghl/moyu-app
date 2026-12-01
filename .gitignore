@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-build/
 dist-out/
+dist-verify*/
 out/
 .idea/
 clean/

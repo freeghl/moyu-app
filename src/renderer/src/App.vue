@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import AppLayout from './layouts/AppLayout.vue'
-import { useAiStore, useMoyuStore, useNavStore, usePrefsStore, useTabStore } from './stores'
+import { useAiStore, useMoyuStore, useNavStore, usePrefsStore, useTabStore, useUpdateStore } from './stores'
 
 const prefsStore = usePrefsStore()
 const aiStore = useAiStore()
+const updateStore = useUpdateStore()
 const tabStore = useTabStore()
 const navStore = useNavStore()
 const moyuStore = useMoyuStore()
@@ -16,7 +17,7 @@ function openMoyuBrowser(): void {
 }
 
 onMounted(async () => {
-  await Promise.all([prefsStore.init(), aiStore.init()])
+  await Promise.all([prefsStore.init(), aiStore.init(), updateStore.init()])
   tabStore.restore()
   ready.value = true
 

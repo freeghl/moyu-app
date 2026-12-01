@@ -122,6 +122,13 @@ const api: AppAPI = {
     listInjectedCookies: (url, partition) => ipcRenderer.invoke('cookie-sync:list-injected-cookies', url, partition),
     clearSiteCookies: (url) => ipcRenderer.invoke('cookie-sync:clear-site-cookies', url)
   },
+  update: {
+    getState: () => ipcRenderer.invoke('update:get-state'),
+    check: () => ipcRenderer.invoke('update:check'),
+    download: () => ipcRenderer.invoke('update:download'),
+    install: () => ipcRenderer.invoke('update:install'),
+    onState: (callback) => subscribe('update:state', callback)
+  },
   onToggleBoss: (callback) => subscribe('moyu:toggle-boss', callback),
   onToggleSearch: (callback) => subscribe('global:toggle-search', callback)
 }
