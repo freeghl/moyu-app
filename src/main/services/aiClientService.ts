@@ -325,11 +325,19 @@ export const aiClientService = {
         0,
         controller.signal
       )
+      const trimmedReply = reply.trim()
+      if (!trimmedReply) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - started,
+          message: '接口已连通但模型未返回任何可见文本内容，请检查模型名称或接口格式'
+        }
+      }
       return {
         ok: true,
         latencyMs: Date.now() - started,
         message: '连接成功，模型响应正常',
-        replyPreview: reply.trim().slice(0, 60)
+        replyPreview: trimmedReply.slice(0, 60)
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
@@ -391,17 +399,21 @@ export const aiClientService = {
         const contentType = response.headers.get('content-type') ?? ''
         if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
           const text = extractAnthropicContent(await response.json())
-          if (text) emit({ requestId: request.requestId, delta: text, done: false })
-          emit({ requestId: request.requestId, done: true })
+          if (text.trim()) emit({ requestId: request.requestId, delta: text, done: false })
+          emit({
+            requestId: request.requestId,
+            done: true,
+            ...(text.trim() ? {} : { error: '接口未返回任何可见内容，请检查模型名称或 Base URL' })
+          })
           return
         }
 
-        let emitted = false
+        let hasVisibleContent = false
         await parseSseLines(response.body, (data) => {
           try {
             const parsed = JSON.parse(data) as { type?: string; delta?: { text?: string } }
             if (parsed.type === 'content_block_delta' && parsed.delta?.text) {
-              emitted = true
+              if (parsed.delta.text.trim()) hasVisibleContent = true
               emit({ requestId: request.requestId, delta: parsed.delta.text, done: false })
             }
           } catch {
@@ -411,7 +423,7 @@ export const aiClientService = {
         emit({
           requestId: request.requestId,
           done: true,
-          ...(emitted ? {} : { error: '接口未返回任何内容，请检查模型名称或 Base URL' })
+          ...(hasVisibleContent ? {} : { error: '接口未返回任何可见内容，请检查模型名称或 Base URL' })
         })
         return
       }
@@ -433,16 +445,16 @@ export const aiClientService = {
       const contentType = response.headers.get('content-type') ?? ''
       if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
         const text = extractOpenAiContent(await response.json())
-        if (text) emit({ requestId: request.requestId, delta: text, done: false })
+        if (text.trim()) emit({ requestId: request.requestId, delta: text, done: false })
         emit({
           requestId: request.requestId,
           done: true,
-          ...(text ? {} : { error: '接口未返回任何内容，请检查模型名称或 Base URL' })
+          ...(text.trim() ? {} : { error: '接口未返回任何可见内容，请检查模型名称或 Base URL' })
         })
         return
       }
 
-      let emitted = false
+      let hasVisibleContent = false
       await parseSseLines(response.body, (data) => {
         if (data === '[DONE]') return
         try {
@@ -452,7 +464,7 @@ export const aiClientService = {
           const choice = parsed.choices?.[0]
           const delta = choice?.delta?.content ?? choice?.delta?.reasoning_content ?? choice?.message?.content
           if (typeof delta === 'string' && delta) {
-            emitted = true
+            if (delta.trim()) hasVisibleContent = true
             emit({ requestId: request.requestId, delta, done: false })
           }
         } catch {
@@ -462,7 +474,7 @@ export const aiClientService = {
       emit({
         requestId: request.requestId,
         done: true,
-        ...(emitted ? {} : { error: '接口未返回任何流式内容，请检查 Base URL 或模型是否支持对话' })
+        ...(hasVisibleContent ? {} : { error: '接口未返回任何可见流式内容，请检查 Base URL 或模型是否支持对话' })
       })
     } catch (error) {
       const aborted = controller.signal.aborted

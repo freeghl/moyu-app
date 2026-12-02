@@ -49,7 +49,7 @@ onBeforeUnmount(() => {
 
 <template>
   <footer
-    class="flex items-center justify-between shrink-0 border-t select-none text-[11px]"
+    class="flex items-center justify-between gap-4 px-3 shrink-0 border-t select-none text-[11px] whitespace-nowrap overflow-hidden"
     :style="{
       height: 'var(--statusbar-height)',
       background: disguise ? '#007acc' : 'var(--shell-bg)',
@@ -60,7 +60,7 @@ onBeforeUnmount(() => {
     }"
   >
     <template v-if="disguise">
-      <div class="flex items-center gap-3">
+      <div class="flex items-center gap-3 shrink-0">
         <span class="flex items-center gap-1.5">
           <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
             <circle cx="6" cy="6" r="2" /><circle cx="6" cy="18" r="2" /><circle cx="18" cy="8" r="2" /><path d="M6 8v8m0-2c0-4 12-2 12-7" />
@@ -75,7 +75,7 @@ onBeforeUnmount(() => {
         <span>⊗ 0</span>
         <span>△ 0</span>
       </div>
-      <div class="flex items-center gap-3">
+      <div class="flex items-center gap-3 shrink-0">
         <span>Ln 1, Col 1</span>
         <span>Spaces: 2</span>
         <span>UTF-8</span>
@@ -91,8 +91,8 @@ onBeforeUnmount(() => {
     </template>
 
     <template v-else>
-      <div class="flex items-center gap-3">
-        <div class="flex items-center gap-2">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="flex items-center gap-2 shrink-0">
           <span class="relative flex h-2 w-2">
             <span class="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75" style="background: var(--color-success)"></span>
             <span class="relative inline-flex rounded-full h-2 w-2" style="background: var(--color-success)"></span>
@@ -100,21 +100,21 @@ onBeforeUnmount(() => {
           <span class="font-medium" style="color: var(--color-text-secondary)">就绪</span>
         </div>
 
-        <span v-if="currentToolName" class="text-zinc-600">/</span>
+        <span v-if="currentToolName" class="text-zinc-600 shrink-0">/</span>
 
-        <span v-if="currentToolName" class="font-medium truncate max-w-[200px]" style="color: var(--color-accent-hover)">
+        <span v-if="currentToolName" class="font-medium truncate min-w-0 max-w-[200px]" style="color: var(--color-accent-hover)">
           {{ currentToolName }}
         </span>
       </div>
 
-      <div class="hidden md:flex items-center gap-1.5 opacity-60 hover:opacity-100 transition-opacity">
+      <div class="hidden lg:flex items-center gap-1.5 shrink-0 opacity-60 hover:opacity-100 transition-opacity">
         <span>按下</span>
         <span class="kbd-badge">Ctrl</span>
         <span class="kbd-badge">K</span>
         <span>呼出全局命令面板</span>
       </div>
 
-      <div class="flex items-center gap-3 font-mono">
+      <div class="flex items-center gap-2.5 font-mono shrink-0">
         <button
           v-if="timeCoachStatus && timeCoachStatus.state !== 'stopped'"
           type="button"

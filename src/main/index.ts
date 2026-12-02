@@ -1,6 +1,7 @@
 import { app, BrowserWindow, screen, shell } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import * as koffi from 'koffi'
 import type { AppPreferences, WindowState } from '@shared/preferences'
 import { windowService } from './services/windowService'
 import { hideSitePreview, registerAllIpc, setupSitePreview, setupTimeCoachEvents, setupWindowEvents } from './ipc'
@@ -19,6 +20,24 @@ import {
   registerWallpaperProtocolScheme
 } from './services/wallpaper/wallpaperProtocol'
 
+/**
+ * Switch Windows console code pages to UTF-8 (65001) so Electron/Node UTF-8 logs
+ * do not render as GBK mojibake in cmd/PowerShell/IDE terminals.
+ */
+function enableWindowsUtf8Console(): void {
+  if (process.platform !== 'win32') return
+  try {
+    const kernel32 = koffi.load('kernel32.dll')
+    const setConsoleOutputCP = kernel32.func('__stdcall', 'SetConsoleOutputCP', 'bool', ['uint32'])
+    const setConsoleCP = kernel32.func('__stdcall', 'SetConsoleCP', 'bool', ['uint32'])
+    setConsoleOutputCP(65001)
+    setConsoleCP(65001)
+  } catch {
+    // Ignore when no console is attached or kernel32 call is unavailable
+  }
+}
+
+enableWindowsUtf8Console()
 registerWallpaperProtocolScheme()
 
 let preferences: AppPreferences

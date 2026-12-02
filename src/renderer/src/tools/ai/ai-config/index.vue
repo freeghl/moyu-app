@@ -285,6 +285,11 @@ async function handleQuickChat(): Promise<void> {
       { profileId: selectedProfile.value.id }
     )
     quickLatencyMs.value = Date.now() - started
+    if (!quickReply.value.trim()) {
+      quickStatus.value = 'error'
+      quickError.value = '模型未返回任何可见文本内容，请检查模型配置或接口兼容性'
+      return
+    }
     quickStatus.value = 'success'
   } catch (err) {
     quickLatencyMs.value = Date.now() - started
@@ -707,7 +712,11 @@ onMounted(async () => {
               <span v-if="saveError" style="color: var(--color-error)">{{ saveError }}</span>
               <span v-else-if="saveNotice" style="color: var(--color-success)">✓ {{ saveNotice }}</span>
               <span v-else-if="testResult" :style="{ color: testResult.ok ? 'var(--color-success)' : 'var(--color-error)' }">
-                {{ testResult.ok ? `✓ ${testResult.message} (${testResult.latencyMs}ms)` : `✕ ${testResult.message}` }}
+                {{
+                  testResult.ok
+                    ? `✓ ${testResult.message} (${testResult.latencyMs}ms)${testResult.replyPreview ? ` · 回复: ${testResult.replyPreview}` : ''}`
+                    : `✕ ${testResult.message}`
+                }}
               </span>
             </div>
 
@@ -800,7 +809,7 @@ onMounted(async () => {
                   quickStatus === 'loading'
                     ? '⏳ 正在请求模型响应…'
                     : quickStatus === 'success'
-                      ? `✓ 对话成功 (${quickLatencyMs}ms)`
+                      ? `✓ 对话成功 (${quickLatencyMs}ms · ${quickReply.length} 字符)`
                       : '✕ 请求失败'
                 }}
               </span>
