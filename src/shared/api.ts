@@ -16,6 +16,7 @@ import type { HoverVideoAPI } from './hoverVideo'
 import type { WallpaperAPI } from './wallpaper'
 import type { CookieSyncAPI } from './cookieSync'
 import type { UpdateAPI } from './update'
+import type { CleanerAPI } from './cleaner'
 
 export interface WindowAPI {
   minimize: () => Promise<void>
@@ -83,6 +84,7 @@ export interface AppAPI {
   wallpaper: WallpaperAPI
   cookieSync: CookieSyncAPI
   update: UpdateAPI
+  cleaner: CleanerAPI
   onToggleBoss: (callback: () => void) => () => void
   onToggleSearch: (callback: () => void) => () => void
 }

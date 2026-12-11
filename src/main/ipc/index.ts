@@ -9,6 +9,7 @@ import { registerHoverVideoIpc } from './hoverVideoIpc'
 import { registerWallpaperIpc } from './wallpaperIpc'
 import { registerCookieSyncIpc } from './cookieSyncIpc'
 import { registerUpdateIpc } from './updateIpc'
+import { registerCleanerIpc } from './cleanerIpc'
 
 export function registerAllIpc(): void {
   registerWindowIpc()
@@ -20,6 +21,7 @@ export function registerAllIpc(): void {
   registerWallpaperIpc()
   registerCookieSyncIpc()
   registerUpdateIpc()
+  registerCleanerIpc()
   registerAiIpc()
   registerTimeCoachIpc()
 }

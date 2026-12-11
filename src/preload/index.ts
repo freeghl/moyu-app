@@ -129,6 +129,14 @@ const api: AppAPI = {
     install: () => ipcRenderer.invoke('update:install'),
     onState: (callback) => subscribe('update:state', callback)
   },
+  cleaner: {
+    scan: (options) => ipcRenderer.invoke('cleaner:scan', options),
+    abortScan: () => ipcRenderer.invoke('cleaner:abort-scan'),
+    clean: (request) => ipcRenderer.invoke('cleaner:clean', request),
+    selectDir: () => ipcRenderer.invoke('cleaner:select-dir'),
+    openPath: (targetPath) => ipcRenderer.invoke('cleaner:open-path', targetPath),
+    onProgress: (callback) => subscribe('cleaner:progress', callback)
+  },
   onToggleBoss: (callback) => subscribe('moyu:toggle-boss', callback),
   onToggleSearch: (callback) => subscribe('global:toggle-search', callback)
 }
