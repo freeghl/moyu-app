@@ -1,0 +1,128 @@
+import { contact, levels, roster, ultimates, type Fight } from '@shared/pixelDuel'
+import { loadFighters, colors } from './fighters'
+import { effects } from './effects'
+import roof from './roof.png'
+import arenas from './arenas.png'
+
+export async function createStage(canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext('2d')!
+  const scenes = [roof, arenas].map(src => {
+    const image = new Image()
+    image.src = src
+    return image
+  })
+  const [paintFighter] = await Promise.all([loadFighters(), ...scenes.map(image => image.decode())])
+  let zoom = 1
+  let center = 240
+  let last = 0
+  ctx.setTransform(canvas.width / 480, 0, 0, canvas.height / 240, 0, 0)
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  const shade = ctx.createLinearGradient(0, 0, 0, 65)
+  shade.addColorStop(0, '#100e2acc')
+  shade.addColorStop(1, '#100e2a00')
+
+  function label(x: number, y: number, text: string, color: string) {
+    ctx.textAlign = 'center'
+    ctx.font = 'italic bold 9px "Microsoft YaHei", sans-serif'
+    ctx.fillStyle = '#110e28df'
+    ctx.beginPath()
+    ctx.roundRect(x - 25, y - 10, 50, 14, 4)
+    ctx.fill()
+    ctx.fillStyle = color
+    ctx.fillText(text, x, y)
+  }
+
+  return (fight: Fight, t: number) => {
+    const [a,b] = fight.players
+    const dt = Math.min(60, t - last)
+    last = t
+    const ko = fight.ending && (!a.hp || !b.hp)
+    const target = ko ? 1.38 : 1 + .21 * Math.max(0, 1 - Math.abs(a.x - b.x) / 260)
+    zoom += (target - zoom) * (1 - Math.exp(-dt / 115))
+    center += ((a.x + b.x) / 2 - center) * (1 - Math.exp(-dt / 80))
+    const scroll = Math.max(0, Math.min(480 * (zoom - 1), center * zoom - 240))
+    const shake = ko ? Math.max(0, fight.ending - 103) * .18 : fight.freeze && fight.players.some(p => p.spark && p.impact < 3) ? fight.freeze * .42 : 0
+    ctx.save()
+    ctx.translate(shake * Math.sin(t), shake * Math.cos(t))
+    ctx.translate(-scroll, (1 - zoom) * 171)
+    ctx.scale(zoom, zoom)
+    if (fight.stage === 0) ctx.drawImage(scenes[0], -6, -3, 492, 246)
+    else ctx.drawImage(scenes[1], 0, (fight.stage - 1) * 512 + 2, 1024, 506, -6, -3, 492, 246)
+    ctx.fillStyle = shade
+    ctx.fillRect(0, 0, 480, 65)
+    for (let i = 0; i < [23, 100, 46, 85][fight.stage]; i++) {
+      const wet = fight.stage === 1
+      const cold = fight.stage === 3
+      const x = (i * 79 + t / (wet ? 14 : 52)) % 490
+      const y = (i * 33 + t / (wet ? 2.9 : 85)) % 240 + Math.sin(i + t / 550) * 6
+      if (wet) {
+        ctx.fillStyle = '#a8eaff72'
+        ctx.beginPath()
+        ctx.ellipse(x, y, 6, .28, 1.36, 0, Math.PI * 2)
+        ctx.fill()
+        if (i % 6 === 0) ctx.fillRect(x, 198 + i % 34, 5, .5)
+        continue
+      }
+      ctx.beginPath()
+      ctx.ellipse(x, y, cold ? 1 : 1.9, .7, i + t / 720, 0, Math.PI * 2)
+      ctx.fillStyle = cold ? "#ffffffdc" : i % 2 ? '#ffbacec0' : '#ffefd7a0'
+      ctx.fill()
+    }
+    if (fight.players.some(p => p.move === 3 && p.attack > 6)) {
+      ctx.fillStyle = '#110b325e'
+      ctx.fillRect(0, 0, 480, 240)
+    }
+    for (const p of fight.players) {
+      ctx.save()
+      ctx.translate(p.x, 207)
+      ctx.scale(p.dir, 1)
+      ctx.beginPath()
+      ctx.ellipse(0, 0, 23 - Math.min(11, p.y / 8), 3.4, 0, 0, Math.PI * 2)
+      ctx.fillStyle = '#110e29a8'
+      ctx.fill()
+      ctx.translate(0, -p.y)
+      if (p.blink) {
+        ctx.save()
+        ctx.globalAlpha = p.blink / 16
+        ctx.translate((p.origin - p.x) * p.dir, 0)
+        ctx.filter = p.hero === 3 ? 'brightness(.5) hue-rotate(30deg)' : 'brightness(2)'
+        paintFighter(ctx, p, t)
+        ctx.restore()
+      }
+      if (p.dash) {
+        for (const n of [3, 2, 1]) {
+          ctx.save()
+          ctx.globalAlpha = .41 - n * .1
+          ctx.translate(-n * p.vx * p.dir * 1.6, 0)
+          paintFighter(ctx, p, t)
+          ctx.restore()
+        }
+      }
+      paintFighter(ctx, p, t, fight.ending || (fight.result ? 1 : 0))
+      ctx.restore()
+    }
+    fight.players.forEach((p, i) => {
+      const x = p.x, y = 207 - p.y
+      ctx.save()
+      ctx.translate(x, y)
+      ctx.scale(p.dir, 1)
+      effects(ctx, p)
+      ctx.restore()
+      if (p.hp) {
+        const lx = Math.max(32, Math.min(448, x - 18 * p.dir))
+        const ly = Math.max(58, y - 86)
+        if (p.counter) label(lx, ly, '精准 · 反击', '#ffed7f')
+        else if (p.ice) label(lx, ly, '冻结', '#98efff')
+        else if (p.spark && p.impact >= 2) {
+          label(lx, ly, ['', '', '防御失误', '格挡', '精准格挡'][p.impact], ['','','#ff946b','#71ffff','#fff980'][p.impact])
+        } else if (p.attack > contact && p.level) {
+          label(lx, ly, levels[p.level] + (p.level === 1 ? ' ↑' : ' ↓'), p.level === 1 ? '#ffbb70' : '#6febff')
+        }
+        if (p.move === 3 && p.attack) label(((i ? 427 : 53) + scroll) / zoom, 171 + 59 / zoom, p.super ? ultimates[p.hero] : roster[p.hero].skill, colors[p.hero][2])
+        if (fight.players[0].hero === fight.players[1].hero) label(Math.min(454, Math.max(26, x)), 219, (i + 1) + 'P', i ? '#71ffff' : '#ff9969')
+      }
+    })
+    ctx.restore()
+  }
+}

@@ -11,6 +11,15 @@ function subscribe<T>(channel: string, callback: (payload: T) => void): () => vo
 }
 
 const api: AppAPI = {
+  duel: {
+    addresses: () => ipcRenderer.invoke('duel:addresses'),
+    host: (address, hero) => ipcRenderer.send('duel:host', address, hero),
+    join: (code, hero) => ipcRenderer.send('duel:join', code, hero),
+    input: (mask) => ipcRenderer.send('duel:input', mask),
+    choose: (hero, stage, ready) => ipcRenderer.send('duel:choose', hero, stage, ready),
+    leave: () => ipcRenderer.send('duel:leave'),
+    onEvent: (callback) => subscribe('duel:event', callback)
+  },
   window: {
     minimize: () => ipcRenderer.invoke('window:minimize'),
     maximize: () => ipcRenderer.invoke('window:maximize'),

@@ -71,6 +71,15 @@ export interface AiAPI {
 }
 
 export interface AppAPI {
+  duel: {
+    addresses: () => Promise<{ name: string; address: string }[]>
+    host: (address: string, hero: number) => void
+    join: (code: string, hero: number) => void
+    input: (mask: number) => void
+    choose: (hero: number, stage: number, ready: boolean) => void
+    leave: () => void
+    onEvent: (callback: (event: import('./pixelDuel').DuelEvent) => void) => () => void
+  }
   window: WindowAPI
   sitePreview: SitePreviewAPI
   prefs: PreferencesAPI

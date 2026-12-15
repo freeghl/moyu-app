@@ -1,0 +1,219 @@
+import { contact, technique, type Player } from '@shared/pixelDuel'
+import { colors } from './fighters'
+
+const tau = Math.PI * 2
+const white = '#fffbe7'
+
+export function effects(c: CanvasRenderingContext2D, p: Player) {
+  const [main, , bright] = colors[p.hero]
+  const move = technique(p)
+  const age = contact - p.attack
+  const phase = Math.max(0, Math.min(1, (age + 5) / 6))
+  const h = p.level === 2 ? -8 : -34
+  const reach = move.reach * phase
+
+  function line(x: number, y: number, x2: number, y2: number, width: number, color: string) {
+    c.strokeStyle = color
+    c.lineWidth = width
+    c.beginPath()
+    c.moveTo(x, y)
+    c.lineTo(x2, y2)
+    c.stroke()
+  }
+  function arc(x: number, y: number, radius: number, start: number, end: number, width: number, color: string) {
+    c.strokeStyle = color
+    c.lineWidth = width
+    c.beginPath()
+    c.arc(x, y, radius, start, end)
+    c.stroke()
+  }
+  function shard(x: number, y: number, angle: number, length: number, width: number, color: string) {
+    c.save()
+    c.translate(x, y)
+    c.rotate(angle)
+    c.beginPath()
+    c.moveTo(0, -width)
+    c.lineTo(length, 0)
+    c.lineTo(0, width)
+    c.lineTo(-length / 4, 0)
+    c.fillStyle = color
+    c.fill()
+    c.restore()
+  }
+  function glow(x: number, y: number, r: number, color: string) {
+    const gradient = c.createRadialGradient(x, y, 0, x, y, r)
+    gradient.addColorStop(0, color)
+    gradient.addColorStop(1, color + '00')
+    c.fillStyle = gradient
+    c.fillRect(x - r, y - r, r * 2, r * 2)
+  }
+
+  c.save()
+  c.globalCompositeOperation = 'lighter'
+  if (p.wall) {
+    const x = (p.wallX - p.x) * p.dir
+    c.save()
+    c.globalAlpha = Math.min(1, p.wall / 12)
+    for (let i = -2; i <= 2; i++) {
+      shard(x + i * 3, 0, -1.57 + i * .09, 50 - Math.abs(i) * 9, 6, '#3689df')
+      shard(x + i * 3, 0, -1.57 + i * .09, 45 - Math.abs(i) * 8, 1, '#bfffff')
+    }
+    c.restore()
+  }
+  if (p.ice) {
+    glow(0, -28, 36, '#349ae1')
+    for (let i = 0; i < 6; i++) shard(i * 7 - 17, -6, -1.65, 23 + i * 17 % 33, 3, '#7dfaff')
+  }
+  if (p.burn) {
+    for (let i = 0; i < 13; i++) {
+      const y = (i * 17 + p.burn) % 53 - 60
+      glow(Math.sin(i * 32 + y * .1) * 13, y, 4, i % 2 ? '#ff3617' : '#ff8911')
+    }
+  }
+  if (p.counter) {
+    const r = 24 + (19 - p.counter) * 3
+    c.save()
+    c.globalAlpha = p.counter / 19
+    arc(4,-36,r,0,tau,2,'#ffd768')
+    arc(4,-36,r + 5,0,tau,.5,white)
+    for (let i = 0; i < 28; i++) {
+      const a = i * tau / 28
+      shard(4 + Math.cos(a) * r, -36 + Math.sin(a) * r, a, 10 + i % 4 * 4, 1, '#ffbd35')
+    }
+    c.restore()
+  }
+  if (p.dash) {
+    for (let i = 0; i < 9; i++) {
+      const x = (p.vx * p.dir < 0 ? 1 : -1) * (22 + (i * 13 + p.dash * 6) % 40)
+      shard(x, -4 - i * 5, 0, 23, 1, bright)
+    }
+  }
+  if (p.guard) {
+    const y = p.guard === 2 ? -13 : -39
+    arc(1, y, 23, -1, 1, 4, '#236dc6')
+    arc(1, y, 24, -1, 1, 1, '#abffff')
+    if (p.guardAge <= 5) glow(22, y, 21, '#53bfff')
+  }
+  if (p.attack && p.move !== 3 && age >= -3 && age < 6) {
+    c.globalAlpha = Math.min(1, (6 - age) / 6)
+    if (p.move === 0) shard(29, -37, 0, 22, 4, bright)
+    else {
+      const y = p.move === 1 ? -29 : -24
+      const angle = p.move === 1 ? 0 : .6
+      arc(8, y, 44, angle - .5, angle + .65, 6, main)
+      arc(8, y, 46, angle - .5, angle + .58, 2, white)
+    }
+  }
+  if (p.attack && p.move === 3) {
+    if (p.super) {
+      const radius = age < 0 ? 42 + age : 40 + age * 4
+      c.save()
+      c.globalAlpha = Math.min(1, p.attack / 9)
+      for (let i = 0; i < 44; i++) {
+        const a = i * tau / 44 + age * .04
+        const x = (age < 0 ? 0 : reach * .57) + Math.cos(a) * radius
+        const y = -37 + Math.sin(a) * radius
+        shard(x,y,a,12 + i * 29 % 49, i % 3 ? .6 : 2, i % 4 ? main : bright)
+      }
+      arc(0,-37,radius,age * .2,age * .2 + 5,1.2,bright)
+      if (age >= 0) {
+        glow(reach * .8, -28, 60, main)
+        line(0,h,reach,h,9,main)
+        line(0,h,reach,h,2,white)
+      }
+      c.restore()
+    }
+    const charge = 1 + age / move.windup
+    if (age < 0) {
+      const r = 11 + 22 * (1 - charge)
+      glow(14, h, 25, main)
+      arc(14, h, r, age * .35, age * .35 + 4.8, 2, bright)
+      for (let i = 0; i < 10; i++) {
+        const angle = i * tau / 10 + charge
+        shard(14 + r * Math.cos(angle), h + r * Math.sin(angle), angle, 7, 1, white)
+      }
+    }
+    if (age > -5) {
+      c.globalAlpha = Math.min(1, p.attack / 10)
+      glow(reach * .6, h, 46, main)
+      if (p.hero === 0) {
+        for (let i = 0; i < 19; i++) {
+          const a = 1.1 - phase * 2.5 * i / 18
+          const x = 24 + Math.cos(a) * 40, y = -50 + Math.sin(a) * 40
+          shard(x, y, a - 1.1, 14 + (i * 17 + age * 3 + 60) % 23, 8, '#da3610')
+          shard(x, y, a - 1.5, 17, 4, '#ffaa23')
+        }
+        arc(24, -50, 38, 1.1 - phase * 2.5, 1.1, 4, white)
+      } else if (p.hero === 1) {
+        for (let i = 0; i < 7; i++) {
+          const x = i * 14 + 16
+          const size = Math.max(0, Math.min(1, (reach + 22 - x) / 23)) * (18 + (i * 19) % 27)
+          if (!size) continue
+          shard(x, -5, -1.3, size, 9, '#2468eb')
+          shard(x - 2, -6, -1.3, size, 4, bright)
+          shard(x + 3, -6, -1.3, size * .8, 1, white)
+        }
+        line(0, -2, reach, -2, 4, bright)
+      } else if (p.hero === 2) {
+        for (let j = 0; j < 3; j++) {
+          let y = -37
+          for (let i = 1; i <= 12; i++) {
+            const end = -37 + Math.sin(i * 43 + age * 7 + j) * (j * 7 + 5)
+            const x = (reach - 16) / 12
+            line(16 + (i - 1) * x, y, 16 + i * x, end, 5, '#ec7420')
+            line(16 + (i - 1) * x, y, 16 + i * x, end, 1, white)
+            y = end
+          }
+        }
+      } else if (p.hero === 3) {
+        const a = phase * 3 - 3.6 + age * .07
+        for (let i = 0; i < 3; i++) {
+          const start = a + i * tau / 3
+          arc(52, -40, 37, start, start + 1.65, 12, '#8225cb')
+          arc(52, -40, 42, start, start + 1.5, 3, bright)
+          arc(52, -40, 43, start + .6, start + 1.4, 1, white)
+        }
+      } else if (p.hero === 4) {
+        c.save()
+        c.scale(1, .26)
+        for (let i = 0; i < 4; i++) {
+          const angle = i * 2 + age * .45
+          arc(30, -33 - i * 13, reach * .68, angle, angle + 4.6, 8, main)
+          arc(30, -35 - i * 13, reach * .68, angle, angle + 3.4, 3, white)
+        }
+        c.restore()
+      } else {
+        for (let i = 0; i < 32; i++) {
+          const a = i * 2.4 + age * .12
+          const x = p.aim * phase * (i + 1) / 33
+          const y = -32 - p.aimY * (i + 1) / 33 + Math.sin(a) * (i + 4) * .85
+          shard(x, y, a, 9, 4, main)
+          shard(x, y, a, 6, 1.5, white)
+        }
+        glow(p.aim * phase, -35 - p.aimY, 21, bright)
+      }
+      for (let i = 0; i < 22; i++) {
+        const x = (i * 37 % 101) / 100 * reach
+        const y = h - ((i * 17 + (age + 5) * 3) % 41) + 9
+        shard(x, y, -1.1, 2 + i % 5, 1, i % 3 ? bright : white)
+      }
+    }
+  }
+  c.restore()
+
+  if (p.spark) {
+    const color = p.impact === 4 ? '#fff696' : p.impact === 3 ? '#72edff' : '#ff8d38'
+    const y = p.impactLevel === 2 ? -9 : -38
+    const radius = 5 + (17 - p.spark) * 2
+    c.save()
+    c.globalCompositeOperation = 'lighter'
+    c.globalAlpha = Math.min(1, p.spark / 12)
+    glow(10, y, 28, color)
+    arc(10, y, radius, 0, tau, p.impact >= 3 ? 3 : 1, color)
+    for (let i = 0; i < 14; i++) {
+      const a = i * 2.4
+      shard(10 + Math.cos(a) * radius, y + Math.sin(a) * radius, a, 4 + i * 7 % 17, 2, i % 2 ? white : color)
+    }
+    c.restore()
+  }
+}

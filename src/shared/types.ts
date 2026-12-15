@@ -9,6 +9,7 @@ export type ToolCategory =
   | 'crypto'
   | 'ai'
   | 'system'
+  | 'game'
 
 /** Navigation workspace items */
 export type WorkspaceItem = 'home' | 'all' | 'favorites' | 'recent' | 'settings'

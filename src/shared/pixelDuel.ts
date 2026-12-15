@@ -1,0 +1,293 @@
+export const keys = { KeyA: 1, KeyD: 2, KeyS: 4, KeyK: 8, KeyJ: 16, KeyU: 32, KeyL: 64, KeyI: 128, KeyO: 256 }
+
+export const roster = [
+  { name: '赤焰', skill: '焚日升龙', level: 1, reach: 74, windup: 21, damage: 25, lift: 7 },
+  { name: '冰岚', skill: '霜棘裂地', level: 2, reach: 111, windup: 25, damage: 20, lift: 4 },
+  { name: '雷驰', skill: '瞬光雷拳', level: 0, reach: 108, windup: 12, damage: 18, lift: 2 },
+  { name: '夜魇', skill: '蚀月轮', level: 1, reach: 96, windup: 24, damage: 22, lift: 5 },
+  { name: '青衡', skill: '回风扫', level: 2, reach: 86, windup: 20, damage: 23, lift: 3 },
+  { name: '绯樱', skill: '千瓣绽', level: 0, reach: 120, windup: 17, damage: 19, lift: 4 }
+]
+export const levels = ['普通', '中段', '下段']
+export const validHero = (id: number) => Number.isInteger(id) && id >= 0 && id < roster.length
+
+export type DuelEvent =
+  | { type: 'room'; code: string }
+  | { type: 'frame'; fight: Fight }
+  | { type: 'closed'; reason: string }
+
+export const stages = ['落日天台', '霓虹雨巷', '樱庭春晓', '雪岭神社']
+export const ultimates = ['烬天龙啸', '极夜冰狱', '九霄雷骤', '千影月蚀', '苍岚破空', '万樱归蝶']
+export const traits = ['灼烧 · 升龙浮空', '冻结 · 冰墙拦截', '瞬移 · 三重雷拳', '影分身 · 绕背突袭', '二段跳 · 回旋连踢', '追踪花瓣 · 连续命中']
+
+function fighter(hero: number, x: number, dir: number) {
+  return {
+    hero, x, dir, y: 0, vy: 0, vx: 0, hp: 100, energy: 40,
+    attack: 0, move: 0, level: 0, stun: 0, guard: 0, guardAge: 0, block: 0,
+    dash: 0, cooldown: 0, moving: false, spark: 0, impact: 0, impactLevel: 0,
+    previous: 0, buffer: 0, ttl: 0, chain: 0, confirmed: false, double: false,
+    hits: 0, total: 0, combo: 0, down: 0, burn: 0, ice: 0, counter: 0,
+    wall: 0, wallX: 0, wallSide: 1, origin: 0, blink: 0, aim: 0, aimY: 0, super: false
+  }
+}
+
+export function newFight(first = 0, second = 1, stage = 0) {
+  return {
+    players: [fighter(first, 115, 1), fighter(second, 365, -1)], stage,
+    time: 3600, countdown: 180, freeze: 0, result: '', wins: [0, 0],
+    round: 1, ending: 0, slow: 0, tick: 0, cut: 0, caster: 0,
+    choosing: false, ready: [false, false], ping: -1
+  }
+}
+
+export type Fight = ReturnType<typeof newFight>
+export type Player = ReturnType<typeof fighter>
+
+export const contact = 14
+const moves = [
+  { level: 0, reach: 49, windup: 5, damage: 5, lift: 0 },
+  { level: 2, reach: 59, windup: 13, damage: 10, lift: 2 },
+  { level: 1, reach: 51, windup: 7, damage: 11, lift: 0 },
+  { level: 0, reach: 54, windup: 5, damage: 6, lift: 0 },
+  { level: 0, reach: 58, windup: 7, damage: 8, lift: 5 }
+]
+export function technique(p: Player) {
+  if (p.move !== 3) return moves[p.chain ? p.chain + 2 : p.move]
+  const base = roster[p.hero]
+  return p.super ? { ...base, reach: base.reach + 46, damage: 36, windup: 16 } : base
+}
+
+function collect(p: Player, input: number) {
+  const tap = input & ~p.previous & (keys.KeyJ | keys.KeyU | keys.KeyO | keys.KeyK | keys.KeyL)
+  p.previous = input
+  if (tap) {
+    p.buffer = tap | (input & keys.KeyS)
+    p.ttl = 9
+  }
+}
+
+function move(p: Player, other: Player, input: number) {
+  for (const key of ['stun','attack','cooldown','dash','spark','block','counter','ice','burn','wall','blink','combo'] as const) {
+    if (p[key]) p[key]--
+  }
+  if (p.burn && p.burn % 30 === 0) p.hp = Math.max(1, p.hp - 1)
+  if (p.down && !p.y && !p.vy) p.down--
+  if (!p.combo) p.hits = p.total = 0
+  p.energy = Math.min(100, p.energy + 0.12)
+  const walk = Number(!!(input & keys.KeyD)) - Number(!!(input & keys.KeyA))
+  const low = !!(input & keys.KeyS)
+  const free = !p.stun && !p.dash && !p.block && !p.down && !p.ice
+  const cancel = p.confirmed && p.attack > 0 && p.attack <= contact - 2 && p.move !== 3
+  const oldGuard = p.guard
+  if (!p.block) p.guard = 0
+  p.moving = false
+  const cmd = p.buffer
+  const jump = !!(cmd & keys.KeyK) && (!p.y || (p.hero === 4 && !p.double))
+  const ultimate = !!(cmd & keys.KeyO) && p.energy >= 100
+  const skill = !p.y && (ultimate || !!(cmd & keys.KeyU) && p.energy >= 40)
+  const follow = cancel && p.move === 0 && p.chain < 2 && !!(cmd & keys.KeyJ)
+  if (free && (!p.attack || (cancel && (skill || follow || jump)))) {
+    if (jump && !skill) {
+      p.double = !!p.y
+      p.vy = p.double ? 5.3 : 7
+      p.attack = 0
+      p.vx = walk * 2
+      p.buffer = 0
+    }
+    const air = p.y > 0 || p.vy > 0
+    if (skill || cmd & keys.KeyJ) {
+      p.move = skill ? 3 : air ? 2 : (cmd & keys.KeyS) ? 1 : 0
+      p.chain = follow && !p.move ? p.chain + 1 : 0
+      p.super = ultimate && skill
+      p.confirmed = false
+      const tech = technique(p)
+      p.level = tech.level
+      p.attack = contact + tech.windup
+      p.buffer = 0
+      p.vx = air ? walk * 2 : p.chain ? p.dir * 2.4 : 0
+      if (skill) {
+        p.energy -= ultimate ? 100 : 40
+        p.aim = Math.min(tech.reach, Math.abs(other.x - p.x))
+        p.aimY = other.y
+      }
+    } else if (!air && (low || input & keys.KeyI)) {
+      p.guard = low ? 2 : 1
+    } else if (cmd & keys.KeyL && !p.cooldown) {
+      p.dash = 8
+      p.cooldown = 36
+      p.vx = (walk || p.dir) * 8
+      p.buffer = 0
+    } else {
+      p.moving = !!walk
+      p.x += walk * 2.5
+    }
+  }
+  if (p.ttl && --p.ttl === 0) p.buffer = 0
+  p.guardAge = p.guard ? (oldGuard === p.guard ? p.guardAge + 1 : 1) : 0
+  p.x += p.vx
+  if (!p.dash) p.vx *= .76
+  p.y = Math.max(0, Math.min(100, p.y + p.vy))
+  p.vy = p.y ? p.vy - .36 : 0
+  if (!p.y) p.double = false
+}
+
+function ability(p: Player, target: Player) {
+  if (p.move !== 3 || !p.attack) return
+  const distance = Math.abs(target.x - p.x)
+  const reach = technique(p).reach
+  if (p.hero === 5) {
+    p.aim += Math.max(-5, Math.min(5, Math.min(reach, distance) - p.aim))
+    p.aimY += Math.max(-4, Math.min(4, target.y - p.aimY))
+  }
+  if (p.attack !== contact + 3) return
+  if (p.hero === 1) {
+    p.wall = 49
+    p.wallSide = p.dir
+    p.wallX = p.x + p.dir * Math.min(52, Math.max(13, distance - 14))
+  }
+  if ((p.hero === 2 || p.hero === 3) && distance <= reach) {
+    p.origin = p.x
+    p.blink = 12
+    p.x = target.x + p.dir * (p.hero === 3 ? 35 : -31)
+  }
+}
+
+function strikes(p: Player) {
+  return p.move === 3 ? (p.super ? 4 : [1, 1, 3, 2, 2, 3][p.hero]) : 1
+}
+
+function strike(p: Player, target: Player) {
+  const age = contact - p.attack
+  if (target.dash >= 5) return false
+  if (age < 0 || age % 3 || age >= strikes(p) * 3 || (target.down && !target.y)) return false
+  const distance = Math.abs(target.x - p.x)
+  if (distance > technique(p).reach) return false
+  if (p.move === 3 && p.hero === 5) return Math.abs(p.aim - distance) <= 21 && Math.abs(target.y - p.aimY) <= 30
+  if (p.level === 2) return target.y < 9
+  if (p.move === 2) return p.y >= target.y - 20 && p.y <= target.y + 50
+  return Math.abs(p.y - target.y) < (p.move === 3 && p.hero === 0 ? 68 : 39)
+}
+
+function hit(p: Player, target: Player, attack: number) {
+  const special = p.move === 3
+  const guarded = target.guard && (!p.level || target.guard === p.level)
+  const perfect = guarded && target.guardAge <= 5 && !target.block
+  target.spark = 17
+  target.impactLevel = p.level
+  target.impact = perfect ? 4 : guarded ? 3 : target.guard ? 2 : 1
+  if (guarded) {
+    target.block = perfect ? 3 : 10
+    target.vx = p.dir * (perfect ? 0 : 2)
+    target.energy = Math.min(100, target.energy + (perfect ? 18 : 4))
+    if (perfect) {
+      target.counter = 19
+      p.stun = 20
+      p.attack = 0
+    }
+    return perfect ? 6 : 3
+  }
+  const { damage, lift } = technique(p)
+  const count = strikes(p)
+  const last = contact - attack === (count - 1) * 3
+  const amount = Math.floor(damage / count) + (last ? damage % count : 0) + (p.counter ? 4 : 0)
+  p.counter = 0
+  p.confirmed = true
+  p.hits++
+  p.total += Math.min(amount, target.hp)
+  p.combo = 36
+  target.hits = target.total = target.combo = 0
+  target.hp = Math.max(0, target.hp - amount)
+  target.energy = Math.min(100, target.energy + amount)
+  if (!special) p.energy = Math.min(100, p.energy + 12)
+  target.guard = target.block = target.dash = target.attack = target.buffer = 0
+  target.vx = p.dir * (last ? special ? 9 : p.move === 0 ? 1 : 4 : .25)
+  target.stun = special ? 21 : 15
+  target.counter = 0
+  target.ice = 0
+  if (last) {
+    if (special && p.hero === 0) target.burn = 121
+    if (special && p.hero === 1) target.ice = 34
+    else if (lift) target.vy = lift
+    if (p.chain === 2 || p.move === 1 || (special && p.hero !== 1)) target.down = 17
+  }
+  return last ? special ? 7 : 3 : 2
+}
+
+function finish(f: Fight) {
+  const [a, b] = f.players
+  const winner = a.hp === b.hp ? -1 : a.hp > b.hp ? 0 : 1
+  if (winner >= 0) f.wins[winner]++
+  f.cut = 0
+  f.ending = 125
+  f.freeze = 0
+}
+
+export function step(f: Fight, inputs: number[], training = false) {
+  if (f.result || f.choosing) return
+  const [a, b] = f.players
+  if (f.ending) {
+    // 终结前半段以三分之一速度播放击飞，随后落地收招。
+    if (f.ending <= 80 || f.ending % 3 === 0) {
+      for (const p of f.players) {
+        p.x = Math.min(462, Math.max(18, p.x + p.vx))
+        p.vx *= .78
+        p.y = Math.max(0, p.y + p.vy)
+        p.vy = p.y ? p.vy - .36 : 0
+        p.attack = Math.max(0, p.attack - 1)
+        p.spark = Math.max(0, p.spark - 1)
+        p.blink = Math.max(0, p.blink - 1)
+        p.dash = p.guard = p.stun = 0
+      }
+    }
+    if (--f.ending) return
+    if (f.wins.includes(2)) f.result = (f.wins[0] === 2 ? '1P' : '2P') + ' 获胜'
+    else Object.assign(f, newFight(a.hero, b.hero, f.stage), { round: f.round + 1, wins: f.wins, ping: f.ping })
+    return
+  }
+  if (f.countdown) {
+    f.countdown--
+    return
+  }
+  collect(a, inputs[0])
+  collect(b, inputs[1])
+  if (f.cut) { f.cut--; return }
+  if (f.freeze) { f.freeze--; return }
+  if (f.slow && --f.slow % 2) return
+  f.tick++
+  move(a, b, inputs[0])
+  move(b, a, inputs[1])
+  for (const [i, p] of f.players.entries()) {
+    const target = f.players[1 - i]
+    if (p.super && p.attack === contact + technique(p).windup) {
+      f.cut = 41
+      f.caster = i
+    }
+    ability(p, target)
+    if (p.wall) {
+      const gap = (target.x - p.wallX) * p.wallSide
+      if (target.y >= 36 || target.blink) p.wallSide = Math.sign(target.x - p.wallX) || p.wallSide
+      else if (gap < 10) target.x = p.wallX + p.wallSide * 10
+    }
+  }
+  const [left, right] = a.x <= b.x ? [a, b] : [b, a]
+  left.x = Math.max(18, Math.min(462, left.x))
+  right.x = Math.max(18, Math.min(462, right.x))
+  if (right.x - left.x < 26 && Math.abs(a.y - b.y) < 38) {
+    left.x = Math.max(18, Math.min(436, (left.x + right.x - 26) / 2))
+    right.x = left.x + 26
+  }
+  left.dir = 1
+  right.dir = -1
+  const first = strike(a, b)
+  const second = strike(b, a)
+  const secondAttack = b.attack
+  if (first) f.freeze = hit(a, b, a.attack)
+  if (second) f.freeze = Math.max(f.freeze, hit(b, a, secondAttack))
+  if (a.counter === 19 || b.counter === 19) f.slow = 24
+  if (training) {
+    for (const p of f.players) {
+      p.energy = 100
+      if (!p.hp || (!p.stun && !p.spark && !p.down && !p.burn)) p.hp = 100
+    }
+  } else if (!--f.time || !a.hp || !b.hp) finish(f)
+}

@@ -7,7 +7,8 @@ export const CATEGORIES: readonly CategoryInfo[] = [
   { id: 'file', name: '文件工具', icon: 'folder' },
   { id: 'crypto', name: '加密工具', icon: 'lock-closed' },
   { id: 'ai', name: 'AI 工具', icon: 'sparkles' },
-  { id: 'system', name: '系统工具', icon: 'computer-desktop' }
+  { id: 'system', name: '系统工具', icon: 'computer-desktop' },
+  { id: 'game', name: '游戏', icon: 'gamepad' }
 ]
 
 export const CATEGORY_IDS: readonly ToolCategory[] = CATEGORIES.map((item) => item.id)
