@@ -13,6 +13,7 @@
   },
   "build": {
     "win": {
+      "artifactName": "moyu-app-Setup-${version}.${ext}",
       "icon": "resources/icon.png",
       "target": [
         "nsis"
@@ -21,6 +22,9 @@
     "files": [
       "!dist/**",
       "!dist-*/**",
+      "!outputs/**",
+      "!.pnpm-store/**",
+      "!.github/**",
       "!src/**",
       "!docs/**",
       "!scripts/**",
@@ -32,8 +36,9 @@
     ],
     "publish": [
       {
-        "provider": "generic",
-        "url": "https://updates.example.com/devbox/win"
+        "provider": "github",
+        "owner": "freeghl",
+        "repo": "moyu-app"
       }
     ],
     "extraResources": [

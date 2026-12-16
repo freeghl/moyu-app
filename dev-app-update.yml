@@ -1,3 +1,4 @@
-provider: generic
-url: https://updates.example.com/devbox/win
+provider: github
+owner: freeghl
+repo: moyu-app
 updaterCacheDirName: moyu-app-updater

@@ -1,6 +1,6 @@
 # 客户端在线更新
 
-基于 `electron-updater` + `electron-builder` 的 `generic` 更新源，支持后台下载、完整性校验、退出时静默安装。
+基于 `electron-updater` + `electron-builder` 的 GitHub Releases 更新源，支持后台下载、完整性校验和用户确认后安装。
 
 ## 目录职责
 
@@ -26,32 +26,20 @@ disabled：开发模式或未配置更新源，不参与更新
 - 安装前 `lifecycle.markQuitting()`，让 `closeToTray` 的关闭拦截放行
 - 启动后 8s 自动检查一次，之后每 4 小时复查
 
-## 配置更新源
+## 发布 Windows 更新
 
-1. 修改 `package.json` 的 `build.publish[0].url` 为真实地址，例如 `https://cdn.example.com/devbox/win`。
-2. 重新打包，`app-update.yml` 会被写入 `resources/` 目录随包分发。
-3. 也可以用环境变量覆盖，便于把同一个包指向测试源：
+正式客户端从 [freeghl/moyu-app 的 Releases](https://github.com/freeghl/moyu-app/releases) 获取更新。打包时由 `package.json` 中的 `build.publish` 生成 `resources/app-update.yml`。使用旧占位地址的客户端需要手动安装一次新版。请确保没有设置覆盖更新源的 `DEVBOX_UPDATE_URL`。
 
-```bash
-DEVBOX_UPDATE_URL=https://cdn.example.com/devbox/win-staging
-```
+1. 在 `develop` 上提交要发布的改动，确保工作区干净，并同步远端。
+2. 首次发布当前 1.0.0 时用 `git tag -a v1.0.0 -m "v1.0.0"` 创建标签。之后发补丁版本用 `npm version patch`，它会修改版本号、提交并创建标签。
+3. 执行 `git push origin develop`，再执行 `git push origin v1.0.0`（换成刚创建的标签）。
+4. 在 [Windows release](https://github.com/freeghl/moyu-app/actions/workflows/release.yml) 查看结果。仅推送与版本号相符的正式版本标签才会发布。构建任务校验安装包和清单，发布任务用内置 GitHub Token 上传 `.exe`、`.exe.blockmap` 和 `latest.yml`。不要重复使用已发布的标签。
 
-## 发版流程
+在 Actions 选择 Run workflow 或修改 develop 上的工作流文件会试打包，产物保留 7 天，不创建 Release。首次正式发布前没有可供客户端检查的版本。可先安装 1.0.0，再发布 1.0.1 验证自动下载和重启安装。
 
-```bash
-# 1. 改版本号（不要手改，用 npm 语义化版本命令）
-npm version patch --no-git-tag-version
+## 本地验证
 
-# 2. 打包
-npm run dist:win
-
-# 3. 产物在 dist/ 下，把下面三个文件一起上传到更新源根目录
-#    moyu-app Setup <version>.exe
-#    moyu-app Setup <version>.exe.blockmap   ← 差分更新索引
-#    latest.yml                              ← 清单，客户端靠它判断版本
-```
-
-`generic` 源只做静态文件托管，`electron-builder --publish always` 不会真的上传，需要自己传。
+使用 Node.js 24、pnpm 11.21.0，运行 `pnpm install --frozen-lockfile --node-linker=hoisted` 和 `npm run dist:win`。本地构建只生成 dist 产物，不上传。测试静态更新源时，可将环境变量 `DEVBOX_UPDATE_URL` 设为包含 latest.yml 的 HTTPS 目录。
 
 ## 注意事项
 
