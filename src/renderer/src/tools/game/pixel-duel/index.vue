@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { dashCooldown, keys, levels, newFight, roster, step, stages } from '@shared/pixelDuel'
+import { dashCooldown, keys, levels, newFight, roster, starSpirit, step, stages, technique, whalePup } from '@shared/pixelDuel'
 import { useTabStore } from '@/stores'
 import { createStage } from './draw'
 import { colors } from './fighters'
@@ -22,6 +22,27 @@ const controls = [['A D', '移动'], ['J', '出拳'], ['K', '跳跃'], ['L', '�
 const selected = ref(0)
 const hero = computed(() => roster[selected.value])
 const defense = ['站防或蹲防', 'I 站防', 'S 蹲防']
+const previewKeys = ['J', 'U', 'O'] as const
+type PreviewKey = typeof previewKeys[number]
+const previewKey = ref<PreviewKey>('U')
+const stats = computed(() => {
+  const player = newFight(selected.value).players[0]
+  const jab = technique(player)
+  const skill = hero.value
+  const ultimate = technique({ ...player, move: 3, super: true })
+  const whale = skill.id === 'deepseek'
+  const assist = whale ? whalePup : skill.id === 'claude' ? starSpirit : null
+  return {
+    J: { name: '首拳', damage: jab.damage, level: jab.level, cost: 0,
+      detail: `前摇 ${jab.windup} 帧 · 距离 ${jab.reach}` },
+    U: { name: skill.skill, damage: skill.damage, level: skill.level, cost: 40,
+      detail: `前摇 ${skill.windup} 帧 · 距离 ${skill.reach} · ${skill.strikes} 段` },
+    O: { name: skill.ultimate, damage: whale ? whalePup.launchDamage : ultimate.damage, level: skill.level, cost: 100,
+      detail: assist ? `${whale ? '鲸崽' : '星灵'} ${assist.duration / 60} 秒 · 每击 ${assist.damage} 伤害`
+        : `前摇 ${ultimate.windup} 帧 · 距离 ${ultimate.reach}` }
+  }
+})
+const shownMove = computed(() => stats.value[previewKey.value])
 const stage = ref(0)
 const area = ref<HTMLElement>()
 const fullscreen = ref(false)
@@ -90,23 +111,33 @@ let demoStart = -1
 let demoFrame = 0
 let demoGuard = false
 
+function replay(move: PreviewKey) {
+  previewKey.value = move
+  demoStart = -1
+}
+
 function preview(t: number) {
   const id = selected.value
-  if (demo.stage !== stage.value || demoStart < 0 || demo.players[0].hero !== id || t - demoStart >= 2400) {
-    demoGuard = demoStart >= 0 && demo.players[0].hero === id && !demoGuard
-    demo = newFight(id, (id + 1) % roster.length)
-    demo.stage = stage.value
+  const move = previewKey.value
+  const summon = move === 'O' && (hero.value.id === 'claude' || hero.value.id === 'deepseek')
+  const duration = summon ? 4200 : move === 'J' ? 1500 : 2400
+  if (demo.stage !== stage.value || demoStart < 0 || demo.players[0].hero !== id || t - demoStart >= duration) {
+    demoGuard = move === 'U' && demoStart >= 0 && demo.players[0].hero === id && demo.stage === stage.value && !demoGuard
+    demo = newFight(id, (id + 1) % roster.length, stage.value)
     demo.countdown = 0
-    demo.players[0].x = 195
-    demo.players[1].x = 195 + hero.value.reach - 10
+    demo.players[0].energy = 100
+    const gap = move === 'J' ? 40 : hero.value.reach - 10
+    demo.players[0].x = 240 - gap / 2
+    demo.players[1].x = 240 + gap / 2
     demoStart = t
     demoFrame = 0
   }
-  // 预览与房主使用同一套判定，慢放一次命中和一次正确防御。
+  // U 交替展示命中和格挡。O 跳过对战特写的停帧，保留实际出招和协战。
   const frame = Math.floor((t - demoStart) * .046)
   while (demoFrame < frame) {
     const guard = hero.value.level === 2 ? keys.KeyS : keys.KeyI
-    step(demo, [demoFrame === 15 ? keys.KeyU : 0, demoGuard && demoFrame >= 18 ? guard : 0])
+    step(demo, [demoFrame === 10 ? keys[`Key${move}` as const] : 0, demoGuard && demoFrame >= 12 ? guard : 0])
+    demo.cut = 0
     demoFrame++
   }
   return demo
@@ -164,13 +195,22 @@ const unsubscribe = api.onEvent(event => {
 })
 
 function key(event: KeyboardEvent) {
-  if (!active.value || picking.value || fight.value.result) return
+  if (!active.value || fight.value.result) return
+  if (picking.value && event.type !== 'keydown') return
   const bit = keys[event.code as keyof typeof keys]
   if (!bit) return
   if (event.type === 'keydown') {
     if (event.ctrlKey || event.altKey || event.metaKey || event.repeat ||
         document.querySelector('[data-search-palette]') ||
         (event.target as HTMLElement)?.closest?.('input,textarea,[contenteditable=true]')) return
+    if (picking.value) {
+      const move = previewKeys.find(k => event.code === 'Key' + k)
+      if (move && !(event.target as HTMLElement)?.closest?.('select')) {
+        event.preventDefault()
+        replay(move)
+      }
+      return
+    }
     if (training.value) tapped |= bit
     held |= bit
   } else held &= ~bit
@@ -235,15 +275,14 @@ onBeforeUnmount(() => {
           <canvas ref="canvas" width="1440" height="720" :aria-label="stages[picking ? stage : fight.stage] + '格斗场'"></canvas>
           <div v-if="artwork" class="loading">{{ artwork }}</div>
           <div v-else-if="picking" class="profile" :style="{ '--tint': colors[selected][2] }">
-            <strong>{{ hero.name }}</strong>　{{ hero.skill }}
-            <div>{{ levels[hero.level] }}　/　{{ defense[hero.level] }}　/　伤害 {{ hero.damage }}</div>
-            <div>{{ hero.trait }}　/　必杀 · {{ hero.ultimate }}</div>
+            <strong>{{ hero.name }}</strong>　{{ hero.trait }}
+            <div>{{ previewKey }} · {{ shownMove.name }}　/　{{ levels[shownMove.level] }}　/　{{ defense[shownMove.level] }}</div>
           </div>
           <div v-else class="hud">
             <div v-for="(p, i) in fight.players" :key="i" class="fighter" :class="{ blue: i }">
               <span class="portrait avatar" :style="portrait(p.hero)"></span>
               <strong>{{ i + 1 }}P　{{ roster[p.hero].name }}　{{ '◆'.repeat(fight.wins[i]) }}{{ '◇'.repeat(2 - fight.wins[i]) }}</strong>
-              <small v-if="p.assist" class="pup">鲸崽协战 {{ Math.ceil(p.assist / 60) }}s</small>
+              <small v-if="p.assist" class="pup">{{ roster[p.hero].id === 'claude' ? '星灵' : '鲸崽' }}协战 {{ Math.ceil(p.assist / 60) }}s</small>
               <em v-if="i === side">你</em>
               <div class="bar"><i :style="{ width: p.hp + '%' }"></i></div>
               <div class="meters">
@@ -274,6 +313,14 @@ onBeforeUnmount(() => {
           <div v-if="fight.result" class="banner">{{ fight.result }}　{{ fight.wins.join(' : ') }}</div>
         </div>
       </div>
+      <section v-if="picking" class="stats" :style="{ '--tint': colors[selected][2] }" aria-label="角色数值">
+        <div><b>角色数值</b>　点击卡片或按对应键演示，再按重播<span>直伤不含反击、灼烧和协战</span></div>
+        <button v-for="k in previewKeys" :key="k" :aria-pressed="previewKey === k" @click="replay(k)">
+          <span><kbd>{{ k }}</kbd> {{ stats[k].name }} <small>{{ stats[k].cost }} 气</small></span>
+          <span><b>{{ stats[k].damage }}</b> 直伤</span>
+          <span>{{ stats[k].detail }}</span>
+        </button>
+      </section>
       <div v-if="phase === 'lobby' || phase === 'select'" class="maps row">
         <button v-for="(name, i) in stages" :key="name" :aria-pressed="stage === i"
           :disabled="phase === 'select' && (!host || ready)" @click="stage = i; select(selected)">{{ name }}</button>
@@ -419,6 +466,22 @@ p { color: #b8acc9; font-size: 12px; }
 footer { margin-top: 18px; padding-top: 14px; border-top: 1px solid #3c324e; justify-content: space-between; color: #cdc4df; font-size: 12px; }
 footer span { gap: 5px; }
 kbd { background: #322944; color: white; padding: 2px 7px; border: 1px solid #65577d; border-bottom-width: 3px; border-radius: 4px; }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 16px; color: #bfb5d2; font-size: 12px; }
+.stats > div { grid-column: 1 / -1; }
+.stats > div span { float: right; }
+.stats b { color: var(--tint); font-size: 14px; }
+.stats button { height: auto; text-align: left; padding: 9px 12px; font-weight: 400; color: #cfc5e0; background: #1b152b; }
+.stats button[aria-pressed=true] { border-color: var(--tint); background: linear-gradient(115deg, color-mix(in srgb, var(--tint) 14%, #1b152b), #1b152b); }
+.stats button span { display: flex; align-items: baseline; gap: 6px; font-size: 12px; }
+.stats button span:first-child { color: #fff; font-size: 14px; font-weight: bold; }
+.stats button b { font: bold 24px/1.4 Consolas, monospace; }
+.stats button[aria-pressed=true] kbd { background: var(--tint); border-color: var(--tint); color: #1b152b; }
+@container (max-width: 600px) {
+  .stats { grid-template-columns: 1fr; }
+  .stats button { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 8px; }
+  .stats button span:first-child { flex: 1; min-width: 135px; }
+  .stats button b { font-size: 18px; }
+}
 .maps { margin-top: 20px; }
 .maps button { height: 31px; font-size: 12px; }
 .maps [aria-pressed=true] { color: #ffe5b6; border-color: #ff9969; background: #4f2934; opacity: 1; }

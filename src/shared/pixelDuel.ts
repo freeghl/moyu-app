@@ -203,7 +203,7 @@ function launchPup(p: Player, target: Player) {
   if (guarded && perfectGuard(target)) return rewardParry(target)
   const guarding = !!target.guard
   const before = target.hp
-  const amount = guarded ? 12 : 30
+  const amount = guarded ? 12 : whalePup.launchDamage
   target.hp = Math.max(0, before - amount)
   target.energy = Math.min(100, target.energy + (guarded ? 4 : amount))
   p.hits++
@@ -226,7 +226,8 @@ function launchPup(p: Player, target: Player) {
   }
 }
 
-export const starSpirit = { duration: 480, reach: 200 }
+export const starSpirit = { duration: 480, reach: 200, damage: 5 }
+export const whalePup = { duration: 540, launchDamage: 30, damage: 4 }
 
 function assistAttack(p: Player, target: Player) {
   if (p.assistHit > 0) p.assistHit--
@@ -244,7 +245,7 @@ function assistAttack(p: Player, target: Player) {
   target.impactLevel = 1
   if (guarded && perfectGuard(target)) return rewardParry(target)
   const guarding = !!target.guard
-  const amount = star ? (guarded ? 0 : 5) : (guarded ? 1 : 4)
+  const amount = star ? (guarded ? 0 : starSpirit.damage) : (guarded ? 1 : whalePup.damage)
   target.hp = Math.max(0, target.hp - amount)
   target.energy = Math.min(100, target.energy + (guarded ? 2 : amount))
   p.energy = Math.min(100, p.energy + 2)
@@ -403,7 +404,7 @@ export function step(f: Fight, inputs: number[], training = false) {
         p.pupX = p.x + p.dir * 22
         p.pupDir = p.dir
         p.pupHit = false
-        p.assist = 540
+        p.assist = whalePup.duration
         p.assistCd = 48
         p.assistHit = 0
       }
