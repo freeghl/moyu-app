@@ -1,18 +1,21 @@
-import { contact, technique, type Player } from '@shared/pixelDuel'
+import { contact, technique, roster, type HeroId, type Player } from '@shared/pixelDuel'
 import { frames, motions } from './frames'
 
-export const colors = [
-  ['#eb3036', '#811939', '#ffaf30'],
-  ['#3381ed', '#203177', '#6ffaff'],
-  ['#ffa817', '#a14a16', '#fff37e'],
-  ['#8534d1', '#421771', '#ff67ff'],
-  ['#18ad84', '#095654', '#98ffbd'],
-  ['#ef3887', '#881450', '#ffabd7']
-]
+const palette: Record<HeroId, [string, string, string]> = {
+  chiyan: ['#eb3036', '#811939', '#ffaf30'],
+  binglan: ['#3381ed', '#203177', '#6ffaff'],
+  leichi: ['#ffa817', '#a14a16', '#fff37e'],
+  yeyan: ['#8534d1', '#421771', '#ff67ff'],
+  qingheng: ['#18ad84', '#095654', '#98ffbd'],
+  feiying: ['#ef3887', '#881450', '#ffabd7'],
+  claude: ['#f97839', '#883521', '#ffdb91']
+}
+export const colors = roster.map(hero => palette[hero.id])
 
 // 扩展图按跑步、拳击、升龙、旋踢、倒地起身排列，每组 6 帧。
 function pose(p: Player, t: number, ending: number) {
-  const prone = motions[p.hero][27][4] < motions[p.hero][26][4] ? 39 : 38
+  const id = roster[p.hero].id
+  const prone = motions[id][27][4] < motions[id][26][4] ? 39 : 38
   if (!p.hp) return ending > 114 ? 36 : ending > 98 || p.y ? 37 : prone
   if (p.down) {
     if (p.y || p.vy) return p.vy > 0 ? 36 : 37
@@ -30,9 +33,10 @@ function pose(p: Player, t: number, ending: number) {
     }
     if (p.move === 1) return [4, 9, 24, 6, 6, 25][part]
     if (p.move === 2) return age === 0 ? 7 : [30, 31, 32, 33, 34, 35][part]
-    if (p.hero === 4) return [24, 30, 31, 10, 33, 34][part]
-    if (p.hero === 0) return [24, 25, 26, 10, 28, 29][part]
-    if (p.hero === 2 && age >= 0 && age < 9) return [10, 21, 22][Math.floor(age / 3)]
+    if (id === 'claude') return age >= 0 ? 10 : [9, 24, 27][part]
+    if (id === 'qingheng') return [24, 30, 31, 10, 33, 34][part]
+    if (id === 'chiyan') return [24, 25, 26, 10, 28, 29][part]
+    if (id === 'leichi' && age >= 0 && age < 9) return [10, 21, 22][Math.floor(age / 3)]
     return [4, 18, 19, 10, 10, 23][part]
   }
   if (ending) return 41
@@ -43,7 +47,7 @@ function pose(p: Player, t: number, ending: number) {
 }
 
 export async function loadFighters() {
-  const sources = import.meta.glob(['./hero*.png', './motion*.png'], { eager: true, import: 'default' }) as Record<string, string>
+  const sources = import.meta.glob(['./hero-*.png', './motion-*.png'], { eager: true, import: 'default' }) as Record<string, string>
   const images = await Promise.all(Object.entries(sources).map(async ([path, url]) => {
     const image = new Image()
     image.src = url
@@ -55,8 +59,9 @@ export async function loadFighters() {
   return (ctx: CanvasRenderingContext2D, p: Player, t: number, ending = 0) => {
     const frame = pose(p, t, ending)
     const extra = frame >= 12
-    const image = atlas['./' + (extra ? 'motion' : 'hero') + p.hero + '.png']
-    const [x, y, w, h, height, pivot] = extra ? motions[p.hero][frame - 12] : frames[p.hero][frame]
+    const id = roster[p.hero].id
+    const image = atlas['./' + (extra ? 'motion' : 'hero') + '-' + id + '.png']
+    const [x, y, w, h, height, pivot] = extra ? motions[id][frame - 12] : frames[id][frame]
     const width = w * height / h
     const advance = p.attack ? Math.max(0, Math.min(1, (contact + 3 - p.attack) / 3, (p.attack - 4) / 5)) : 0
     const offset = [6, 5, 5, 7][p.move] * advance

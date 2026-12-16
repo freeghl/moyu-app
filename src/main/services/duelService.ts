@@ -1,8 +1,11 @@
 import { randomInt } from 'node:crypto'
 import { createServer, Socket, type Server } from 'node:net'
 import { networkInterfaces } from 'node:os'
-import { newFight, step, stages, contact, technique, validHero, type DuelEvent, type Fight } from '@shared/pixelDuel'
+import { newFight, roster, step, stages, contact, technique, validHero, type DuelEvent, type Fight } from '@shared/pixelDuel'
 
+// 联机使用稳定 ID，双方的本地选人顺序可以不同。
+const heroIndex = (id: string) => roster.findIndex(hero => hero.id === id)
+const heroList = roster.map(hero => hero.id).sort().join(',')
 const port = 43990
 const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
 
@@ -132,8 +135,11 @@ export class DuelRoom {
       if (this.closed || this.peer || addressIndex(socket.remoteAddress ?? '') < 0) return socket.destroy()
       this.listen(socket, line => {
         if (socket !== this.peer) {
-          const guest = Number(line.slice(-1))
-          if (this.peer || !validHero(guest) || line !== 'MOYU3 ' + code + ' ' + guest) return void socket.destroy()
+          const [version, room, id, list] = line.split(' ')
+          if (this.peer || version !== 'MOYU4' || room !== code) return void socket.destroy()
+          if (list !== heroList) return void socket.end('roster-mismatch\n')
+          const guest = heroIndex(id)
+          if (!validHero(guest)) return void socket.destroy()
           this.fight = newFight(hero, guest)
           this.fight.choosing = true
           this.peer = socket
@@ -144,8 +150,11 @@ export class DuelRoom {
           })
         } else if (line === 'pong') {
           this.fight.ping = Math.round(performance.now() - pingStart)
-        } else if (/^pick [0-5] [01]$/.test(line)) {
-          this.pick(1, Number(line[5]), this.fight.stage, line[7] === '1')
+        } else if (line.startsWith('pick ')) {
+          const [, id, ready] = line.split(' ')
+          const index = heroIndex(id)
+          if (!validHero(index) || (ready !== '0' && ready !== '1')) return void socket.destroy()
+          this.pick(1, index, this.fight.stage, ready === '1')
         } else if (/^\d{1,3}$/.test(line) && Number(line) <= 511) {
           this.setInput(1, Number(line))
         } else socket.destroy()
@@ -169,12 +178,13 @@ export class DuelRoom {
         socket.write('pong\n')
         return
       }
-      const fight: Fight = JSON.parse(line)
+      if (line === 'roster-mismatch') return this.close('双方英雄名单不同，请同步游戏版本')
+      const fight: Fight = JSON.parse(line, (key, value) => key === 'hero' ? heroIndex(value) : value)
       if (!validFrame(fight)) return void socket.destroy()
       this.emit({ type: 'frame', fight })
       this.timer ??= setInterval(() => socket.write(this.inputs[0] + '\n'), 1000)
     })
-    socket.connect(port, address, () => socket.write('MOYU3 ' + code + ' ' + hero + '\n'))
+    socket.connect(port, address, () => socket.write('MOYU4 ' + code + ' ' + roster[hero].id + ' ' + heroList + '\n'))
   }
 
   private setInput(side: number, mask: number) {
@@ -191,7 +201,7 @@ export class DuelRoom {
   choose(hero: number, stage: number, ready: boolean) {
     if (!validHero(hero) || typeof ready !== 'boolean' || !Number.isInteger(stage) || !stages[stage]) return
     if (this.server) this.pick(0, hero, stage, ready)
-    else this.peer?.write('pick ' + hero + ' ' + Number(ready) + '\n')
+    else this.peer?.write('pick ' + roster[hero].id + ' ' + Number(ready) + '\n')
   }
 
   private pick(side: number, hero: number, stage: number, ready: boolean) {
@@ -235,7 +245,7 @@ export class DuelRoom {
       finished = !!this.fight.result
       sent = now
       this.emit({ type: 'frame', fight: this.fight })
-      if (this.peer && !this.peer.writableNeedDrain) this.peer.write(JSON.stringify(this.fight) + '\n')
+      if (this.peer && !this.peer.writableNeedDrain) this.peer.write(JSON.stringify(this.fight, (key, value) => key === 'hero' ? roster[value].id : value) + '\n')
     }, 16)
   }
 
