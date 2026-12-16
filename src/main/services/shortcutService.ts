@@ -10,6 +10,7 @@ export interface ShortcutHandlers {
   toggleVideo: () => void
   previousVideo: () => void
   nextVideo: () => void
+  toggleIdea: () => void
 }
 
 export interface ShortcutApplyResult {
@@ -18,7 +19,7 @@ export interface ShortcutApplyResult {
   saved?: boolean
 }
 
-type ShortcutKeys = Pick<AppSettings, 'bossKey' | 'hideKey' | 'summonKey' | 'videoSummonKey' | 'videoPreviousKey' | 'videoNextKey'>
+type ShortcutKeys = Pick<AppSettings, 'bossKey' | 'hideKey' | 'summonKey' | 'videoSummonKey' | 'videoPreviousKey' | 'videoNextKey' | 'ideaKey'>
 
 class ShortcutService {
   private keys: ShortcutKeys = {
@@ -27,7 +28,8 @@ class ShortcutService {
     summonKey: '',
     videoSummonKey: '',
     videoPreviousKey: '',
-    videoNextKey: ''
+    videoNextKey: '',
+    ideaKey: ''
   }
   private handlers?: ShortcutHandlers
   private hoverVideoActive = false
@@ -55,7 +57,8 @@ class ShortcutService {
       summonKey: keys.summonKey.trim(),
       videoSummonKey: keys.videoSummonKey.trim(),
       videoPreviousKey: keys.videoPreviousKey.trim(),
-      videoNextKey: keys.videoNextKey.trim()
+      videoNextKey: keys.videoNextKey.trim(),
+      ideaKey: keys.ideaKey.trim()
     }
     const values = Object.values(wanted).filter(Boolean)
     if (new Set(values).size !== values.length) {
@@ -69,7 +72,8 @@ class ShortcutService {
       { key: 'bossKey', label: '老板键', run: () => this.handlers?.toggleBoss() },
       { key: 'hideKey', label: '快速隐藏', run: () => this.handlers?.toggleHide() },
       { key: 'summonKey', label: '全局唤出', run: () => this.handlers?.summon() },
-      { key: 'videoSummonKey', label: '视频播放', run: () => this.handlers?.toggleVideo() }
+      { key: 'videoSummonKey', label: '视频播放', run: () => this.handlers?.toggleVideo() },
+      { key: 'ideaKey', label: '全局灵感快记', run: () => this.handlers?.toggleIdea() }
     ]
     const failures = definitions
       .map((definition) => this.tryRegister(wanted[definition.key], definition.run, definition.label))
@@ -92,7 +96,8 @@ class ShortcutService {
       summonKey: '',
       videoSummonKey: '',
       videoPreviousKey: '',
-      videoNextKey: ''
+      videoNextKey: '',
+      ideaKey: ''
     }
   }
 

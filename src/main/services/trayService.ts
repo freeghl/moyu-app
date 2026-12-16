@@ -6,6 +6,8 @@ let tray: Tray | null = null
 export interface TrayHandlers {
   show: () => void
   hide: () => void
+  openIdea: () => void
+  toggleIdeaDock: () => void
   quit: () => void
 }
 
@@ -13,7 +15,9 @@ export interface TrayState {
   bossKey: string
   hideKey: string
   summonKey: string
+  ideaKey: string
   windowVisible: boolean
+  ideaDockVisible: boolean
 }
 
 function acceleratorLabel(accelerator: string): string {
@@ -29,10 +33,19 @@ function buildMenu(state: TrayState, handlers: TrayHandlers): Menu {
       label: state.windowVisible ? '隐藏主窗口' : '显示主窗口',
       click: () => (state.windowVisible ? handlers.hide() : handlers.show())
     },
+    {
+      label: '展开灵感快记',
+      click: handlers.openIdea
+    },
+    {
+      label: state.ideaDockVisible ? '隐藏桌面灵感胶囊' : '显示桌面灵感胶囊',
+      click: handlers.toggleIdeaDock
+    },
     { type: 'separator' },
     { label: `老板键：${acceleratorLabel(state.bossKey)}`, enabled: false },
     { label: `快速隐藏：${acceleratorLabel(state.hideKey)}`, enabled: false },
     { label: `全局唤起：${acceleratorLabel(state.summonKey)}`, enabled: false },
+    { label: `灵感快记：${acceleratorLabel(state.ideaKey)}`, enabled: false },
     { type: 'separator' },
     { label: '退出', click: handlers.quit }
   ])

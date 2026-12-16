@@ -17,6 +17,7 @@ import type { WallpaperAPI } from './wallpaper'
 import type { CookieSyncAPI } from './cookieSync'
 import type { UpdateAPI } from './update'
 import type { CleanerAPI } from './cleaner'
+import type { IdeaAPI } from './idea'
 
 export interface WindowAPI {
   minimize: () => Promise<void>
@@ -53,7 +54,8 @@ export interface ShortcutsAPI {
     summonKey: string,
     videoSummonKey: string,
     videoPreviousKey: string,
-    videoNextKey: string
+    videoNextKey: string,
+    ideaKey: string
   ) => Promise<ShortcutApplyResult>
 }
 
@@ -94,6 +96,7 @@ export interface AppAPI {
   cookieSync: CookieSyncAPI
   update: UpdateAPI
   cleaner: CleanerAPI
+  idea: IdeaAPI
   onToggleBoss: (callback: () => void) => () => void
   onToggleSearch: (callback: () => void) => () => void
 }

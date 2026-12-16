@@ -10,6 +10,7 @@ import { registerWallpaperIpc } from './wallpaperIpc'
 import { registerCookieSyncIpc } from './cookieSyncIpc'
 import { registerUpdateIpc } from './updateIpc'
 import { registerCleanerIpc } from './cleanerIpc'
+import { registerIdeaIpc } from './ideaIpc'
 import { registerDuelIpc } from './duelIpc'
 
 export function registerAllIpc(): void {
@@ -26,6 +27,7 @@ export function registerAllIpc(): void {
   registerCleanerIpc()
   registerAiIpc()
   registerTimeCoachIpc()
+  registerIdeaIpc()
 }
 
 export { setupWindowEvents } from './windowIpc'

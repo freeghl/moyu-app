@@ -48,14 +48,15 @@ const api: AppAPI = {
     quit: () => ipcRenderer.invoke('app:quit')
   },
   shortcuts: {
-    apply: (bossKey, hideKey, summonKey, videoSummonKey, videoPreviousKey, videoNextKey) => ipcRenderer.invoke(
+    apply: (bossKey, hideKey, summonKey, videoSummonKey, videoPreviousKey, videoNextKey, ideaKey) => ipcRenderer.invoke(
       'shortcuts:apply',
       bossKey,
       hideKey,
       summonKey,
       videoSummonKey,
       videoPreviousKey,
-      videoNextKey
+      videoNextKey,
+      ideaKey
     )
   },
   background: {
@@ -145,6 +146,26 @@ const api: AppAPI = {
     selectDir: () => ipcRenderer.invoke('cleaner:select-dir'),
     openPath: (targetPath) => ipcRenderer.invoke('cleaner:open-path', targetPath),
     onProgress: (callback) => subscribe('cleaner:progress', callback)
+  },
+  idea: {
+    list: () => ipcRenderer.invoke('idea:list'),
+    add: (input) => ipcRenderer.invoke('idea:add', input),
+    update: (input) => ipcRenderer.invoke('idea:update', input),
+    delete: (id) => ipcRenderer.invoke('idea:delete', id),
+    openQuickWindow: () => ipcRenderer.invoke('idea:open-quick'),
+    collapseQuickWindow: () => ipcRenderer.invoke('idea:collapse-quick'),
+    setQuickWindowPinned: (pinned) => ipcRenderer.invoke('idea:set-quick-pinned', pinned),
+    getDockState: () => ipcRenderer.invoke('idea:get-dock-state'),
+    moveDock: (x, y) => ipcRenderer.invoke('idea:move-dock', x, y),
+    snapDock: () => ipcRenderer.invoke('idea:snap-dock'),
+    readClipboardText: () => ipcRenderer.invoke('idea:read-clipboard'),
+    exportMarkdown: (markdown, defaultFileName) =>
+      ipcRenderer.invoke('idea:export-markdown', markdown, defaultFileName),
+    openFullVault: () => ipcRenderer.invoke('idea:open-full-vault'),
+    onOpenFullVault: (callback) => subscribe('idea:open-full-vault', callback),
+    onChanged: (callback) => subscribe('idea:changed', callback),
+    onFocusInput: (callback) => subscribe('idea:focus-input', callback),
+    onDockState: (callback) => subscribe('idea:dock-state', callback)
   },
   onToggleBoss: (callback) => subscribe('moyu:toggle-boss', callback),
   onToggleSearch: (callback) => subscribe('global:toggle-search', callback)

@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import appIcon from '../../../../resources/icon.png'
+import IdeaVaultPopover from './IdeaVaultPopover.vue'
+
+defineProps<{ disguise?: boolean }>()
 
 const isMaximized = ref(false)
 
@@ -37,6 +40,10 @@ function close(): void {
     </div>
 
     <div class="flex h-full shrink-0 items-center" style="-webkit-app-region: no-drag">
+      <template v-if="!disguise">
+        <IdeaVaultPopover />
+        <span class="mx-1 h-3.5 w-px bg-white/10" aria-hidden="true" />
+      </template>
       <button class="flex h-full w-11 items-center justify-center text-(--color-text-secondary) hover:bg-white/[0.06]" title="最小化" @click="minimize">
         <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
           <path stroke-linecap="round" d="M5 12h14" />

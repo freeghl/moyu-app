@@ -18,7 +18,7 @@ const isWallpaperActive = computed(() =>
     : backgroundSettings.hasBackground
 )
 
-type ShortcutField = 'bossKey' | 'hideKey' | 'summonKey' | 'videoSummonKey' | 'videoPreviousKey' | 'videoNextKey'
+type ShortcutField = 'bossKey' | 'hideKey' | 'summonKey' | 'videoSummonKey' | 'videoPreviousKey' | 'videoNextKey' | 'ideaKey'
 
 const version = ref('')
 const dataDir = ref('')
@@ -220,7 +220,8 @@ async function apply(patch: Partial<Pick<AppSettings, ShortcutField>>): Promise<
       next.summonKey,
       next.videoSummonKey,
       next.videoPreviousKey,
-      next.videoNextKey
+      next.videoNextKey,
+      next.ideaKey
     )
     if (!result.ok) shortcutError.value = result.error ?? '快捷键注册失败'
     if (result.saved === false) return
@@ -443,7 +444,8 @@ function hideToTray(): void {
               { field: 'summonKey' as const, title: '全局唤起', desc: '在任何程序里唤起窗口并打开命令面板' },
               { field: 'videoSummonKey' as const, title: '视频播放 / 隐藏', desc: '在鼠标当前位置播放悬浮视频，支持键盘或键盘 + 鼠标组合' },
               { field: 'videoPreviousKey' as const, title: '视频上一条', desc: '悬浮视频播放时生效，切换到上一条视频' },
-              { field: 'videoNextKey' as const, title: '视频下一条', desc: '悬浮视频播放时生效，切换到下一条视频' }
+              { field: 'videoNextKey' as const, title: '视频下一条', desc: '悬浮视频播放时生效，切换到下一条视频' },
+              { field: 'ideaKey' as const, title: '全局灵感快记', desc: '在任何程序里呼出独立置顶小窗，不拉起主窗口' }
             ]"
             :key="item.field"
             class="flex items-center justify-between gap-6"

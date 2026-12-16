@@ -39,7 +39,8 @@ export function registerPreferencesIpc(): void {
     summonKey: unknown,
     videoSummonKey: unknown,
     videoPreviousKey: unknown,
-    videoNextKey: unknown
+    videoNextKey: unknown,
+    ideaKey: unknown
   ) => {
     if (!isTrustedSender(event)) return { ok: false, error: '来源不可信' }
     const keys = {
@@ -48,7 +49,8 @@ export function registerPreferencesIpc(): void {
       summonKey: typeof summonKey === 'string' ? summonKey : '',
       videoSummonKey: typeof videoSummonKey === 'string' ? videoSummonKey : '',
       videoPreviousKey: typeof videoPreviousKey === 'string' ? videoPreviousKey : '',
-      videoNextKey: typeof videoNextKey === 'string' ? videoNextKey : ''
+      videoNextKey: typeof videoNextKey === 'string' ? videoNextKey : '',
+      ideaKey: typeof ideaKey === 'string' ? ideaKey : ''
     }
     const result = shortcutService.apply(keys)
     if (result.saved ?? result.ok) await preferenceStore.patch({ settings: keys })

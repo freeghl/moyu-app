@@ -20,6 +20,8 @@ export interface AppSettings {
   videoPreviousKey: string
   /** 悬浮视频下一条，空字符串表示不启用 */
   videoNextKey: string
+  /** 全局唤出独立灵感快记小窗，空字符串表示不启用 */
+  ideaKey: string
 }
 
 /** 主窗口尺寸与位置记忆 */
@@ -78,7 +80,8 @@ export function createDefaultPreferences(): AppPreferences {
       summonKey: 'CommandOrControl+Shift+K',
       videoSummonKey: 'CommandOrControl+Alt+V',
       videoPreviousKey: 'CommandOrControl+Up',
-      videoNextKey: 'CommandOrControl+Down'
+      videoNextKey: 'CommandOrControl+Down',
+      ideaKey: 'Alt+I'
     },
     window: { width: 1400, height: 900, maximized: false },
     session: {
@@ -203,7 +206,8 @@ export function normalizePreferences(raw: unknown): AppPreferences {
       summonKey: readText(settings.summonKey, defaults.settings.summonKey),
       videoSummonKey: readText(settings.videoSummonKey, defaults.settings.videoSummonKey),
       videoPreviousKey: readText(settings.videoPreviousKey, defaults.settings.videoPreviousKey),
-      videoNextKey: readText(settings.videoNextKey, defaults.settings.videoNextKey)
+      videoNextKey: readText(settings.videoNextKey, defaults.settings.videoNextKey),
+      ideaKey: readText(settings.ideaKey, defaults.settings.ideaKey)
     },
     window: readWindow(raw.window, defaults.window),
     session: readSession(raw.session, defaults.session),

@@ -12,6 +12,7 @@ import { lifecycle } from './services/lifecycle'
 import { resourcePath } from './services/assetPath'
 import { activityTrackerService } from './services/time-coach/activityTrackerService'
 import { hoverVideoService } from './services/hoverVideoService'
+import { ideaWindowService } from './services/ideaWindowService'
 import { wallpaperManager } from './services/wallpaper/wallpaperManager'
 import { wallpaperStore } from './services/wallpaper/wallpaperStore'
 import { updateService } from './services/updateService'
@@ -175,6 +176,14 @@ function summon(): void {
 const trayHandlers: TrayHandlers = {
   show: () => showWindow(),
   hide: () => hideWindow(),
+  openIdea: () => {
+    ideaWindowService.expand()
+    syncTray()
+  },
+  toggleIdeaDock: () => {
+    ideaWindowService.toggleDockVisible()
+    syncTray()
+  },
   quit: () => lifecycle.quit()
 }
 
@@ -185,7 +194,9 @@ function syncTray(): void {
       windowVisible: Boolean(window && !window.isDestroyed() && window.isVisible()),
       bossKey: preferences.settings.bossKey,
       hideKey: preferences.settings.hideKey,
-      summonKey: preferences.settings.summonKey
+      summonKey: preferences.settings.summonKey,
+      ideaKey: preferences.settings.ideaKey,
+      ideaDockVisible: ideaWindowService.isDockVisible()
     },
     trayHandlers
   )
@@ -259,7 +270,8 @@ if (!locked) {
       summon,
       toggleVideo: () => hoverVideoService.toggleAtCursor(),
       previousVideo: () => { void hoverVideoService.switchVideo(-1) },
-      nextVideo: () => { void hoverVideoService.switchVideo(1) }
+      nextVideo: () => { void hoverVideoService.switchVideo(1) },
+      toggleIdea: () => ideaWindowService.toggleExpand()
     })
     const shortcutResult = shortcutService.apply(preferences.settings)
     if (!shortcutResult.ok) console.warn('[moyu] 全局快捷键注册失败：', shortcutResult.error)
@@ -273,11 +285,14 @@ if (!locked) {
       windowVisible: false,
       bossKey: preferences.settings.bossKey,
       hideKey: preferences.settings.hideKey,
-      summonKey: preferences.settings.summonKey
+      summonKey: preferences.settings.summonKey,
+      ideaKey: preferences.settings.ideaKey,
+      ideaDockVisible: true
     })
 
     hoverVideoService.applyPreferences(preferences.hoverVideo)
     createWindow(preferences.window)
+    ideaWindowService.init()
     updateService.init()
 
     app.on('activate', () => {
@@ -298,6 +313,7 @@ app.on('before-quit', () => {
   updateService.dispose()
   activityTrackerService.disposeSync()
   hoverVideoService.dispose()
+  ideaWindowService.dispose()
   wallpaperManager.dispose()
   shortcutService.dispose()
   destroyTray()

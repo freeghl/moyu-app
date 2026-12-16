@@ -91,7 +91,7 @@ onBeforeUnmount(() => {
     <WallpaperBackdrop />
 
     <div class="relative z-10 flex h-full flex-col">
-      <TitleBar />
+      <TitleBar :disguise="disguised" />
 
       <div class="flex flex-1 min-h-0">
         <CodeSidebar v-if="disguised" @settings="navStore.setWorkspace('settings')" />
