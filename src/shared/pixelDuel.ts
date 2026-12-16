@@ -26,7 +26,7 @@ const heroes = {
     strikes: 3, ultimate: '万樱归蝶', trait: '追踪花瓣 · 连续命中'
   },
   claude: {
-    name: 'Claude娘', skill: '星轨裁决', level: 1, reach: 112, windup: 18, damage: 21, lift: 6,
+    name: 'Claude娘', skill: '星轨裁决', level: 1, reach: 112, windup: 22, damage: 21, lift: 6,
     strikes: 3, ultimate: '日蚀天坠', trait: '锁定星阵 · 星灵协战'
   },
   deepseek: {
@@ -52,7 +52,7 @@ function fighter(hero: number, x: number, dir: number) {
     attack: 0, move: 0, level: 0, stun: 0, guard: 0, guardAge: 0, block: 0,
     dash: 0, cooldown: 0, moving: false, spark: 0, impact: 0, impactLevel: 0,
     previous: 0, buffer: 0, ttl: 0, chain: 0, confirmed: false, double: false,
-    hits: 0, total: 0, combo: 0, down: 0, burn: 0, ice: 0, counter: 0,
+    hits: 0, total: 0, combo: 0, down: 0, wake: 0, burn: 0, ice: 0, counter: 0,
     wall: 0, wallX: 0, wallSide: 1, origin: 0, blink: 0, aim: 0, aimY: 0, super: false,
     assist: 0, assistCd: 0, assistHit: 0,
     pup: 0, pupX: 0, pupDir: 1, pupHit: false
@@ -79,9 +79,7 @@ const moves = [
   { level: 0, reach: 54, windup: 5, damage: 6, lift: 0 },
   { level: 0, reach: 58, windup: 7, damage: 8, lift: 5 }
 ]
-const claudeJab = { ...moves[0], reach: 52, windup: 4, damage: 6 }
 export function technique(p: Player) {
-  if (p.move === 0 && !p.chain && roster[p.hero].id === 'claude') return claudeJab
   if (p.move !== 3) return moves[p.chain ? p.chain + 2 : p.move]
   const base = roster[p.hero]
   return p.super ? { ...base, reach: base.reach + 46, damage: 36, windup: 16 } : base
@@ -98,6 +96,7 @@ function collect(p: Player, input: number) {
 
 export const dashCooldown = 36
 export const dodging = (p: Player) => p.dash > 2
+const invulnerable = (p: Player) => dodging(p) || p.wake > 0 || (!!p.down && !p.y)
 export const perfectGuard = (p: Player) => !!p.guard && p.guardAge <= 5 && !p.block
 
 function move(p: Player, other: Player, input: number) {
@@ -106,7 +105,8 @@ function move(p: Player, other: Player, input: number) {
     if (p[key]) p[key]--
   }
   if (p.burn && p.burn % 30 === 0) p.hp = Math.max(1, p.hp - 1)
-  if (p.down && !p.y && !p.vy) p.down--
+  if (p.wake) p.wake--
+  if (p.down && !p.y && !p.vy && --p.down === 0) p.wake = 12
   if (!p.combo) p.hits = p.total = 0
   p.energy = Math.min(100, p.energy + 0.12)
   const walk = Number(!!(input & keys.KeyD)) - Number(!!(input & keys.KeyA))
@@ -132,6 +132,7 @@ function move(p: Player, other: Player, input: number) {
     }
     const air = p.y > 0 || p.vy > 0
     if (skill || cmd & keys.KeyJ) {
+      p.wake = 0
       p.move = skill ? 3 : air ? 2 : (cmd & keys.KeyS) ? 1 : 0
       p.chain = follow && !p.move ? p.chain + 1 : 0
       p.super = ultimate && skill
@@ -190,7 +191,7 @@ function launchPup(p: Player, target: Player) {
     return
   }
   if (!target.hp || target.y >= 45 || Math.abs(p.pupX - target.x) > 24) return
-  if (dodging(target)) {
+  if (invulnerable(target)) {
     p.pup = 0
     return
   }
@@ -226,7 +227,7 @@ function launchPup(p: Player, target: Player) {
   }
 }
 
-export const starSpirit = { duration: 480, reach: 200, damage: 5 }
+export const starSpirit = { duration: 480, reach: 160, damage: 4 }
 export const whalePup = { duration: 540, launchDamage: 30, damage: 4 }
 
 function assistAttack(p: Player, target: Player) {
@@ -237,8 +238,8 @@ function assistAttack(p: Player, target: Player) {
   if (p.assistCd || !target.hp) return
   const star = roster[p.hero].id === 'claude'
   // 闪避消耗本轮协战，避免无敌结束后立即补打。
-  p.assistCd = star ? 60 : 64
-  if (dodging(target) || target.down || (star && Math.abs(target.x - p.x) > starSpirit.reach)) return
+  p.assistCd = star ? 72 : 64
+  if (invulnerable(target) || target.down || (star && Math.abs(target.x - p.x) > starSpirit.reach)) return
   p.assistHit = 12
   const guarded = target.guard === 1
   target.spark = 17
@@ -287,8 +288,8 @@ function strikes(p: Player) {
 function strike(p: Player, target: Player) {
   if (p.move === 3 && p.super && roster[p.hero].id === 'deepseek') return false
   const age = contact - p.attack
-  if (dodging(target)) return false
-  if (age < 0 || age % 3 || age >= strikes(p) * 3 || (target.down && !target.y)) return false
+  if (invulnerable(target)) return false
+  if (age < 0 || age % 3 || age >= strikes(p) * 3) return false
   const distance = Math.abs(target.x - p.x)
   if (p.move === 3 && roster[p.hero].id === 'claude') return Math.abs(target.x - p.aim) <= starRadius(p)
   if (distance > technique(p).reach) return false
@@ -333,6 +334,12 @@ function hit(p: Player, target: Player, attack: number) {
   if (!special) p.energy = Math.min(100, p.energy + 12)
   target.guard = target.block = target.dash = target.attack = target.buffer = 0
   target.vx = p.dir * (last ? special ? 9 : p.move === 0 ? 1 : 4 : .25)
+  if (p.move === 0 && p.chain === 2) {
+    target.vx = p.dir * 10
+    // 速度每帧保留 76%，墙边放不下的击退距离转为出拳者后滑。
+    const room = p.dir > 0 ? 462 - target.x : target.x - 18
+    p.vx = -p.dir * Math.max(0, 10 - room * .24)
+  }
   target.stun = special ? 21 : 15
   target.counter = 0
   target.ice = 0
