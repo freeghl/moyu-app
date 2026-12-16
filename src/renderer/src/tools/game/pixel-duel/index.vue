@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { keys, levels, newFight, roster, step, stages, traits, ultimates } from '@shared/pixelDuel'
+import { keys, levels, newFight, roster, step, stages } from '@shared/pixelDuel'
 import { useTabStore } from '@/stores'
 import { createStage } from './draw'
 import { colors } from './fighters'
@@ -77,7 +77,14 @@ async function toggleScreen() {
 }
 
 const picking = computed(() => phase.value !== 'playing' && !training.value)
-const portrait = (id: number) => ({ backgroundPosition: (id % 3) * 50 + '% ' + Math.floor(id / 3) * 100 + '%' })
+const portraits = import.meta.glob<string>('./portrait-*.png', { eager: true, import: 'default' })
+function portrait(index: number) {
+  const id = roster[index].id
+  const backgroundImage = 'url(' + portraits['./portrait-' + id + '.png'] + ')'
+  return id === 'claude'
+    ? { backgroundImage, backgroundSize: '512% auto', backgroundPosition: '11.65% top' }
+    : { backgroundImage }
+}
 let demo = newFight()
 let demoStart = -1
 let demoFrame = 0
@@ -217,7 +224,7 @@ onBeforeUnmount(() => {
       </header>
       <div :class="{ selection: picking }">
         <div v-if="picking" class="roster">
-          <button v-for="(item, id) in roster" :key="item.name" class="card"
+          <button v-for="(item, id) in roster" :key="item.id" class="card" :class="{ compact: item.name.length > 3 }"
             :style="{ '--tint': colors[id][2] }" :aria-pressed="selected === id"
             :disabled="phase !== 'lobby' && (phase !== 'select' || ready)" @click="select(id)">
             <span class="portrait" :style="portrait(id)"></span>
@@ -230,7 +237,7 @@ onBeforeUnmount(() => {
           <div v-else-if="picking" class="profile" :style="{ '--tint': colors[selected][2] }">
             <strong>{{ hero.name }}</strong>　{{ hero.skill }}
             <div>{{ levels[hero.level] }}　/　{{ defense[hero.level] }}　/　伤害 {{ hero.damage }}</div>
-            <div>{{ traits[selected] }}　/　必杀 · {{ ultimates[selected] }}</div>
+            <div>{{ hero.trait }}　/　必杀 · {{ hero.ultimate }}</div>
           </div>
           <div v-else class="hud">
             <div v-for="(p, i) in fight.players" :key="i" class="fighter" :class="{ blue: i }">
@@ -247,7 +254,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="!picking && fight.cut" class="cut" :style="{ '--tint': colors[fight.players[fight.caster].hero][2] }">
             <span class="portrait" :style="portrait(fight.players[fight.caster].hero)"></span>
-            <strong>{{ ultimates[fight.players[fight.caster].hero] }}</strong>
+            <strong>{{ roster[fight.players[fight.caster].hero].ultimate }}</strong>
           </div>
           <div v-if="phase === 'playing' && fight.countdown > 96" class="versus">
             <span v-for="p in fight.players" :key="p.dir" class="portrait" :style="portrait(p.hero)"></span>
@@ -340,14 +347,15 @@ small { margin-left: auto; color: #99e8ff; font-size: 12px; }
 .selection { display: grid; grid-template-columns: 42fr 58fr; gap: 14px; }
 .selection .stage { overflow: hidden; border-color: #554261; }
 .selection canvas { position: absolute; width: 148%; left: -24%; height: 128%; bottom: -6%; object-fit: cover; object-position: 50% bottom; }
-.roster { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.roster { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .roster .card {
   position: relative; width: 100%; height: auto; aspect-ratio: .83; overflow: hidden; padding: 0;
   border: 2px solid #534464; opacity: 1; border-radius: 2px; background: #151020;
 }
-.portrait { display: block; background: url('./roster.png') no-repeat; background-size: 300% 200%; }
+.portrait { display: block; background: center / cover no-repeat; }
 .card .portrait { width: 100%; aspect-ratio: 1; position: absolute; top: 0; transition: transform .16s; }
 .card strong { position: absolute; inset: auto 0 0; background: linear-gradient(transparent,#100b1d 52%); padding: 14% 0 4%; letter-spacing: .18em; }
+.card.compact strong { letter-spacing: 0; font-size: min(13px, 2.15cqw); }
 .card[aria-pressed=true] { border-color: var(--tint); color: var(--tint); box-shadow: 0 0 13px color-mix(in srgb, var(--tint) 40%, transparent); }
 .card[aria-pressed=true]::after { content: '✓'; position: absolute; top: 0; left: 0; background: var(--tint); color: #140d26; padding: 1px 6px; }
 .card:enabled:hover .portrait { transform: scale(1.08); }
@@ -363,7 +371,7 @@ small { margin-left: auto; color: #99e8ff; font-size: 12px; }
 @container (max-width: 580px) {
   .selection { grid-template-columns: 1fr; }
   .selection .stage { aspect-ratio: 2; }
-  .roster { grid-template-columns: repeat(6, 1fr); }
+  .roster { grid-template-columns: repeat(auto-fit, minmax(54px, 1fr)); }
   .card strong { font-size: 11px; }
 }
 canvas { display: block; width: 100%; }

@@ -1,10 +1,11 @@
-import { contact, technique, type Player } from '@shared/pixelDuel'
+import { contact, roster, starRadius, technique, type Player } from '@shared/pixelDuel'
 import { colors } from './fighters'
 
 const tau = Math.PI * 2
 const white = '#fffbe7'
 
 export function effects(c: CanvasRenderingContext2D, p: Player) {
+  const id = roster[p.hero].id
   const [main, , bright] = colors[p.hero]
   const move = technique(p)
   const age = contact - p.attack
@@ -104,7 +105,61 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
       arc(8, y, 46, angle - .5, angle + .58, 2, white)
     }
   }
-  if (p.attack && p.move === 3) {
+  if (p.attack && p.move === 3 && id === 'claude') {
+    const x = (p.aim - p.x) * p.dir
+    const radius = starRadius(p)
+    const charge = Math.min(1, 1 + age / move.windup)
+    const finalHit = p.super ? 9 : 6
+    c.save()
+    c.translate(x, p.y)
+    c.globalAlpha = Math.min(1, p.attack / 5)
+    // 地面圆环标出实际判定范围，空中星盘反向旋转。
+    for (const ground of [true, false]) {
+      c.save()
+      c.translate(0, ground ? -2 : -129)
+      c.scale(1, ground ? .26 : .46)
+      c.rotate(age * (ground ? .09 : -.09))
+      const r = ground ? radius : radius * (1.9 - charge * .65)
+      arc(0, 0, r, 0, tau, 1.6, age < -6 ? main : bright)
+      arc(0, 0, r * .78, 0, tau, 1, main)
+      for (let i = 0; i < 12; i++) {
+        c.rotate(tau / 12)
+        line(r, 0, -r * .5, r * .866, .55, bright)
+        shard(r, 0, 0, i % 3 ? 4 : 9, 1.5, white)
+      }
+      c.restore()
+    }
+    if (age < 0) {
+      for (let i = 0; i < 18; i++) {
+        const a = i * 2.4 + age * .16
+        const y = -((i * 37 + charge * 130) % 130)
+        shard(Math.cos(a) * radius, y, -1.57, 3 + charge * 7, 1, bright)
+      }
+      glow(0, -129, 12 + charge * 31, main)
+      if (age >= -6) line(0, -129, 0, 0, 1, bright)
+    } else {
+      const burst = age >= finalHit
+      const pulse = burst ? 1 : 1 - age % 3 / 3
+      const top = p.super ? -220 : -138
+      const width = radius * (burst ? 1.6 : .45 + pulse * .42)
+      glow(0, -12, radius * (burst ? 3 : 1.6), main)
+      line(0, top, 0, 0, width, '#b33b18')
+      line(0, top, 0, 0, width * .36, bright)
+      for (const side of [-1, 1]) {
+        const dx = side * radius
+        line(dx, top, dx, 0, 1, bright)
+        const offset = burst ? 96 : 36
+        line(side * offset, top, 0, -24, 4 * pulse, main)
+        line(side * offset, top, 0, -24, pulse, white)
+      }
+      for (let i = 0; i < 26; i++) {
+        const a = -Math.PI * (i + .5) / 26
+        const d = (i * 13 % 23) + (burst ? 10 + (age - finalHit) * 7 : age % 3 * 5)
+        shard(d * Math.cos(a), d * Math.sin(a), a, burst ? 23 : 9, 1.6, i % 2 ? bright : main)
+      }
+    }
+    c.restore()
+  } else if (p.attack && p.move === 3) {
     if (p.super) {
       const radius = age < 0 ? 42 + age : 40 + age * 4
       c.save()
@@ -136,7 +191,7 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
     if (age > -5) {
       c.globalAlpha = Math.min(1, p.attack / 10)
       glow(reach * .6, h, 46, main)
-      if (p.hero === 0) {
+      if (id === 'chiyan') {
         for (let i = 0; i < 19; i++) {
           const a = 1.1 - phase * 2.5 * i / 18
           const x = 24 + Math.cos(a) * 40, y = -50 + Math.sin(a) * 40
@@ -144,7 +199,7 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
           shard(x, y, a - 1.5, 17, 4, '#ffaa23')
         }
         arc(24, -50, 38, 1.1 - phase * 2.5, 1.1, 4, white)
-      } else if (p.hero === 1) {
+      } else if (id === 'binglan') {
         for (let i = 0; i < 7; i++) {
           const x = i * 14 + 16
           const size = Math.max(0, Math.min(1, (reach + 22 - x) / 23)) * (18 + (i * 19) % 27)
@@ -154,7 +209,7 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
           shard(x + 3, -6, -1.3, size * .8, 1, white)
         }
         line(0, -2, reach, -2, 4, bright)
-      } else if (p.hero === 2) {
+      } else if (id === 'leichi') {
         for (let j = 0; j < 3; j++) {
           let y = -37
           for (let i = 1; i <= 12; i++) {
@@ -165,7 +220,7 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
             y = end
           }
         }
-      } else if (p.hero === 3) {
+      } else if (id === 'yeyan') {
         const a = phase * 3 - 3.6 + age * .07
         for (let i = 0; i < 3; i++) {
           const start = a + i * tau / 3
@@ -173,7 +228,7 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
           arc(52, -40, 42, start, start + 1.5, 3, bright)
           arc(52, -40, 43, start + .6, start + 1.4, 1, white)
         }
-      } else if (p.hero === 4) {
+      } else if (id === 'qingheng') {
         c.save()
         c.scale(1, .26)
         for (let i = 0; i < 4; i++) {
@@ -182,7 +237,7 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
           arc(30, -35 - i * 13, reach * .68, angle, angle + 3.4, 3, white)
         }
         c.restore()
-      } else {
+      } else if (id === 'feiying') {
         for (let i = 0; i < 32; i++) {
           const a = i * 2.4 + age * .12
           const x = p.aim * phase * (i + 1) / 33

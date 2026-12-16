@@ -1,13 +1,37 @@
 export const keys = { KeyA: 1, KeyD: 2, KeyS: 4, KeyK: 8, KeyJ: 16, KeyU: 32, KeyL: 64, KeyI: 128, KeyO: 256 }
 
-export const roster = [
-  { name: '赤焰', skill: '焚日升龙', level: 1, reach: 74, windup: 21, damage: 25, lift: 7 },
-  { name: '冰岚', skill: '霜棘裂地', level: 2, reach: 111, windup: 25, damage: 20, lift: 4 },
-  { name: '雷驰', skill: '瞬光雷拳', level: 0, reach: 108, windup: 12, damage: 18, lift: 2 },
-  { name: '夜魇', skill: '蚀月轮', level: 1, reach: 96, windup: 24, damage: 22, lift: 5 },
-  { name: '青衡', skill: '回风扫', level: 2, reach: 86, windup: 20, damage: 23, lift: 3 },
-  { name: '绯樱', skill: '千瓣绽', level: 0, reach: 120, windup: 17, damage: 19, lift: 4 }
-]
+const heroes = {
+  chiyan: {
+    name: '赤焰', skill: '焚日升龙', level: 1, reach: 74, windup: 21, damage: 25, lift: 7,
+    strikes: 1, ultimate: '烬天龙啸', trait: '灼烧 · 升龙浮空'
+  },
+  binglan: {
+    name: '冰岚', skill: '霜棘裂地', level: 2, reach: 111, windup: 25, damage: 20, lift: 4,
+    strikes: 1, ultimate: '极夜冰狱', trait: '冻结 · 冰墙拦截'
+  },
+  leichi: {
+    name: '雷驰', skill: '瞬光雷拳', level: 0, reach: 108, windup: 12, damage: 18, lift: 2,
+    strikes: 3, ultimate: '九霄雷骤', trait: '瞬移 · 三重雷拳'
+  },
+  yeyan: {
+    name: '夜魇', skill: '蚀月轮', level: 1, reach: 96, windup: 24, damage: 22, lift: 5,
+    strikes: 2, ultimate: '千影月蚀', trait: '影分身 · 绕背突袭'
+  },
+  qingheng: {
+    name: '青衡', skill: '回风扫', level: 2, reach: 86, windup: 20, damage: 23, lift: 3,
+    strikes: 2, ultimate: '苍岚破空', trait: '二段跳 · 回旋连踢'
+  },
+  feiying: {
+    name: '绯樱', skill: '千瓣绽', level: 0, reach: 120, windup: 17, damage: 19, lift: 4,
+    strikes: 3, ultimate: '万樱归蝶', trait: '追踪花瓣 · 连续命中'
+  },
+  claude: {
+    name: 'Claude娘', skill: '星轨裁决', level: 1, reach: 112, windup: 22, damage: 21, lift: 6,
+    strikes: 3, ultimate: '日蚀天坠', trait: '锁定星阵 · 三段对空'
+  },
+}
+export type HeroId = keyof typeof heroes
+export const roster = (Object.keys(heroes) as HeroId[]).map(id => ({ id, ...heroes[id] }))
 export const levels = ['普通', '中段', '下段']
 export const validHero = (id: number) => Number.isInteger(id) && id >= 0 && id < roster.length
 
@@ -17,8 +41,6 @@ export type DuelEvent =
   | { type: 'closed'; reason: string }
 
 export const stages = ['落日天台', '霓虹雨巷', '樱庭春晓', '雪岭神社']
-export const ultimates = ['烬天龙啸', '极夜冰狱', '九霄雷骤', '千影月蚀', '苍岚破空', '万樱归蝶']
-export const traits = ['灼烧 · 升龙浮空', '冻结 · 冰墙拦截', '瞬移 · 三重雷拳', '影分身 · 绕背突袭', '二段跳 · 回旋连踢', '追踪花瓣 · 连续命中']
 
 function fighter(hero: number, x: number, dir: number) {
   return {
@@ -82,7 +104,7 @@ function move(p: Player, other: Player, input: number) {
   if (!p.block) p.guard = 0
   p.moving = false
   const cmd = p.buffer
-  const jump = !!(cmd & keys.KeyK) && (!p.y || (p.hero === 4 && !p.double))
+  const jump = !!(cmd & keys.KeyK) && (!p.y || (roster[p.hero].id === 'qingheng' && !p.double))
   const ultimate = !!(cmd & keys.KeyO) && p.energy >= 100
   const skill = !p.y && (ultimate || !!(cmd & keys.KeyU) && p.energy >= 40)
   const follow = cancel && p.move === 0 && p.chain < 2 && !!(cmd & keys.KeyJ)
@@ -131,29 +153,35 @@ function move(p: Player, other: Player, input: number) {
   if (!p.y) p.double = false
 }
 
+export const starRadius = (p: Player) => p.super ? 30 : 19
+
 function ability(p: Player, target: Player) {
   if (p.move !== 3 || !p.attack) return
   const distance = Math.abs(target.x - p.x)
   const reach = technique(p).reach
-  if (p.hero === 5) {
+  // 星阵在命中前 6 帧锁定擂台坐标，换边和击退不会带走光柱。
+  if (roster[p.hero].id === 'claude' && p.attack >= contact + 6) {
+    p.aim = p.x + Math.max(-reach, Math.min(reach, target.x - p.x))
+  }
+  if (roster[p.hero].id === 'feiying') {
     p.aim += Math.max(-5, Math.min(5, Math.min(reach, distance) - p.aim))
     p.aimY += Math.max(-4, Math.min(4, target.y - p.aimY))
   }
   if (p.attack !== contact + 3) return
-  if (p.hero === 1) {
+  if (roster[p.hero].id === 'binglan') {
     p.wall = 49
     p.wallSide = p.dir
     p.wallX = p.x + p.dir * Math.min(52, Math.max(13, distance - 14))
   }
-  if ((p.hero === 2 || p.hero === 3) && distance <= reach) {
+  if ((roster[p.hero].id === 'leichi' || roster[p.hero].id === 'yeyan') && distance <= reach) {
     p.origin = p.x
     p.blink = 12
-    p.x = target.x + p.dir * (p.hero === 3 ? 35 : -31)
+    p.x = target.x + p.dir * (roster[p.hero].id === 'yeyan' ? 35 : -31)
   }
 }
 
 function strikes(p: Player) {
-  return p.move === 3 ? (p.super ? 4 : [1, 1, 3, 2, 2, 3][p.hero]) : 1
+  return p.move === 3 ? (p.super ? 4 : roster[p.hero].strikes) : 1
 }
 
 function strike(p: Player, target: Player) {
@@ -161,11 +189,12 @@ function strike(p: Player, target: Player) {
   if (target.dash >= 5) return false
   if (age < 0 || age % 3 || age >= strikes(p) * 3 || (target.down && !target.y)) return false
   const distance = Math.abs(target.x - p.x)
+  if (p.move === 3 && roster[p.hero].id === 'claude') return Math.abs(target.x - p.aim) <= starRadius(p)
   if (distance > technique(p).reach) return false
-  if (p.move === 3 && p.hero === 5) return Math.abs(p.aim - distance) <= 21 && Math.abs(target.y - p.aimY) <= 30
+  if (p.move === 3 && roster[p.hero].id === 'feiying') return Math.abs(p.aim - distance) <= 21 && Math.abs(target.y - p.aimY) <= 30
   if (p.level === 2) return target.y < 9
   if (p.move === 2) return p.y >= target.y - 20 && p.y <= target.y + 50
-  return Math.abs(p.y - target.y) < (p.move === 3 && p.hero === 0 ? 68 : 39)
+  return Math.abs(p.y - target.y) < (p.move === 3 && roster[p.hero].id === 'chiyan' ? 68 : 39)
 }
 
 function hit(p: Player, target: Player, attack: number) {
@@ -205,10 +234,10 @@ function hit(p: Player, target: Player, attack: number) {
   target.counter = 0
   target.ice = 0
   if (last) {
-    if (special && p.hero === 0) target.burn = 121
-    if (special && p.hero === 1) target.ice = 34
+    if (special && roster[p.hero].id === 'chiyan') target.burn = 121
+    if (special && roster[p.hero].id === 'binglan') target.ice = 34
     else if (lift) target.vy = lift
-    if (p.chain === 2 || p.move === 1 || (special && p.hero !== 1)) target.down = 17
+    if (p.chain === 2 || p.move === 1 || (special && roster[p.hero].id !== 'binglan')) target.down = 17
   }
   return last ? special ? 7 : 3 : 2
 }

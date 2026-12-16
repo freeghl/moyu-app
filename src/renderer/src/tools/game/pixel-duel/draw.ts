@@ -1,4 +1,4 @@
-import { contact, levels, roster, ultimates, type Fight } from '@shared/pixelDuel'
+import { contact, levels, roster, type Fight } from '@shared/pixelDuel'
 import { loadFighters, colors } from './fighters'
 import { effects } from './effects'
 import roof from './roof.png'
@@ -69,7 +69,33 @@ export async function createStage(canvas: HTMLCanvasElement) {
       ctx.fillStyle = cold ? "#ffffffdc" : i % 2 ? '#ffbacec0' : '#ffefd7a0'
       ctx.fill()
     }
-    if (fight.players.some(p => p.move === 3 && p.attack > 6)) {
+    const eclipse = fight.players.find(p => roster[p.hero].id === 'claude' && p.move === 3 && p.super && p.attack)
+    if (eclipse) {
+      ctx.save()
+      ctx.globalAlpha = Math.min(1, eclipse.attack / 6)
+      ctx.fillStyle = '#100921db'
+      ctx.fillRect(0, 0, 480, 240)
+      const x = eclipse.aim
+      const y = 78
+      const halo = ctx.createRadialGradient(x, y, 31, x, y, 155)
+      halo.addColorStop(0, '#fff2b4')
+      halo.addColorStop(.05, '#ff802f')
+      halo.addColorStop(.34, '#ab30478c')
+      halo.addColorStop(1, '#420d6500')
+      ctx.fillStyle = halo
+      ctx.fillRect(x - 155, y - 155, 310, 310)
+      ctx.fillStyle = '#100922'
+      ctx.beginPath()
+      ctx.arc(x, y, 30, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#ffdb91'
+      for (let i = 0; i < 96; i++) {
+        const angle = i * 2.4
+        const r = 40 + (i * 71 + t * .08) % 350
+        ctx.fillRect(x + r * Math.cos(angle), y + r * Math.sin(angle), i % 3 + 1, 1)
+      }
+      ctx.restore()
+    } else if (fight.players.some(p => p.move === 3 && p.attack > 6)) {
       ctx.fillStyle = '#110b325e'
       ctx.fillRect(0, 0, 480, 240)
     }
@@ -86,7 +112,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
         ctx.save()
         ctx.globalAlpha = p.blink / 16
         ctx.translate((p.origin - p.x) * p.dir, 0)
-        ctx.filter = p.hero === 3 ? 'brightness(.5) hue-rotate(30deg)' : 'brightness(2)'
+        ctx.filter = roster[p.hero].id === 'yeyan' ? 'brightness(.5) hue-rotate(30deg)' : 'brightness(2)'
         paintFighter(ctx, p, t)
         ctx.restore()
       }
@@ -119,7 +145,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
         } else if (p.attack > contact && p.level) {
           label(lx, ly, levels[p.level] + (p.level === 1 ? ' ↑' : ' ↓'), p.level === 1 ? '#ffbb70' : '#6febff')
         }
-        if (p.move === 3 && p.attack) label(((i ? 427 : 53) + scroll) / zoom, 171 + 59 / zoom, p.super ? ultimates[p.hero] : roster[p.hero].skill, colors[p.hero][2])
+        if (p.move === 3 && p.attack) label(((i ? 427 : 53) + scroll) / zoom, 171 + 59 / zoom, p.super ? roster[p.hero].ultimate : roster[p.hero].skill, colors[p.hero][2])
         if (fight.players[0].hero === fight.players[1].hero) label(Math.min(454, Math.max(26, x)), 219, (i + 1) + 'P', i ? '#71ffff' : '#ff9969')
       }
     })
