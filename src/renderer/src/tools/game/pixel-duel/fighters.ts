@@ -8,7 +8,8 @@ const palette: Record<HeroId, [string, string, string]> = {
   yeyan: ['#8534d1', '#421771', '#ff67ff'],
   qingheng: ['#18ad84', '#095654', '#98ffbd'],
   feiying: ['#ef3887', '#881450', '#ffabd7'],
-  claude: ['#f97839', '#883521', '#ffdb91']
+  claude: ['#f97839', '#883521', '#ffdb91'],
+  deepseek: ['#2f7bff', '#143a9c', '#8fe6ff']
 }
 export const colors = roster.map(hero => palette[hero.id])
 
@@ -41,7 +42,7 @@ function pose(p: Player, t: number, ending: number) {
   }
   if (ending) return 41
   if (p.dash) return p.dash > 4 ? 1 : 2
-  if (p.y) return p.vy < -4 ? 29 : 3
+  if (p.y) return id === 'deepseek' ? (p.vy > -1 ? 31 : 33) : p.vy < -4 ? 29 : 3
   if (p.moving) return 12 + Math.floor(t / 67) % 6
   return 0
 }

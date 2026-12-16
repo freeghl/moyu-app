@@ -3,6 +3,8 @@ import { loadFighters, colors } from './fighters'
 import { effects } from './effects'
 import roof from './roof.png'
 import arenas from './arenas.png'
+import chibiFront from './chibi-front.png'
+import chibiSide from './chibi-side.png'
 
 export async function createStage(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d')!
@@ -11,7 +13,12 @@ export async function createStage(canvas: HTMLCanvasElement) {
     image.src = src
     return image
   })
-  const [paintFighter] = await Promise.all([loadFighters(), ...scenes.map(image => image.decode())])
+  const chibi = [chibiFront, chibiSide].map(src => {
+    const image = new Image()
+    image.src = src
+    return image
+  })
+  const [paintFighter] = await Promise.all([loadFighters(), ...scenes.map(image => image.decode()), ...chibi.map(image => image.decode())])
   let zoom = 1
   let center = 240
   let last = 0
@@ -128,6 +135,69 @@ export async function createStage(canvas: HTMLCanvasElement) {
       paintFighter(ctx, p, t, fight.ending || (fight.result ? 1 : 0))
       ctx.restore()
     }
+    fight.players.forEach((p, i) => {
+      if (fight.ending) return
+      if (p.pup) {
+        const burst = p.pupHit ? 1 - p.pup / 16 : 0
+        const image = chibi[1]
+        const height = 34 + burst * 12
+        const width = height * image.width / image.height
+        const y = 207 - 36 + Math.sin(t / 90 + i) * 3
+        ctx.save()
+        ctx.translate(p.pupX, y)
+        if (burst) {
+          ctx.save()
+          ctx.globalCompositeOperation = 'lighter'
+          ctx.globalAlpha = Math.max(0, 1 - burst)
+          ctx.strokeStyle = '#8fe6ff'
+          ctx.lineWidth = 4
+          ctx.beginPath()
+          ctx.arc(0, 0, 12 + burst * 30, 0, Math.PI * 2)
+          ctx.stroke()
+          ctx.restore()
+          ctx.globalAlpha = Math.max(0, 1 - burst)
+        } else {
+          for (let n = 3; n > 0; n--) {
+            ctx.save()
+            ctx.globalAlpha = .2 - n * .04
+            ctx.translate(-n * p.pupDir * 8, 0)
+            ctx.scale(-p.pupDir, 1)
+            ctx.drawImage(image, -width / 2, -height / 2, width, height)
+            ctx.restore()
+          }
+        }
+        ctx.save()
+        ctx.scale(-p.pupDir, 1)
+        ctx.drawImage(image, -width / 2, -height / 2, width, height)
+        ctx.restore()
+        ctx.restore()
+        return
+      }
+      if (!p.assist || !p.hp) return
+      const foe = fight.players[1 - i]
+      const hoverX = p.x - p.dir * 24 + Math.sin(t / 260 + i) * 3
+      const hoverY = 207 - p.y - 56 + Math.sin(t / 210 + i) * 3
+      let x = hoverX
+      let y = hoverY
+      let image = chibi[0]
+      if (p.assistHit > 0) {
+        const k = 1 - p.assistHit / 12
+        const w = Math.sin(Math.min(1, k) * Math.PI)
+        const tx = foe.x - p.dir * 26
+        const ty = 207 - foe.y - 36
+        x += (tx - x) * w
+        y += (ty - y) * w - Math.sin(k * Math.PI) * 8
+        image = chibi[1]
+      }
+      ctx.save()
+      ctx.globalAlpha = Math.min(1, p.assist / 24)
+      ctx.translate(x, y)
+      if (image === chibi[1]) ctx.scale(-p.dir, 1)
+      const height = p.assistHit > 0 ? 32 : 29
+      const width = height * image.width / image.height
+      ctx.drawImage(image, -width / 2, -height, width, height)
+      ctx.restore()
+    })
     fight.players.forEach((p, i) => {
       const x = p.x, y = 207 - p.y
       ctx.save()

@@ -29,6 +29,10 @@ const heroes = {
     name: 'Claude娘', skill: '星轨裁决', level: 1, reach: 112, windup: 22, damage: 21, lift: 6,
     strikes: 3, ultimate: '日蚀天坠', trait: '锁定星阵 · 三段对空'
   },
+  deepseek: {
+    name: 'DeepSeek娘', skill: '鲸崽出击', level: 1, reach: 104, windup: 20, damage: 21, lift: 4,
+    strikes: 3, ultimate: '大肥鱼炮', trait: 'Q版鲸崽 · 发射与协战'
+  },
 }
 export type HeroId = keyof typeof heroes
 export const roster = (Object.keys(heroes) as HeroId[]).map(id => ({ id, ...heroes[id] }))
@@ -49,7 +53,9 @@ function fighter(hero: number, x: number, dir: number) {
     dash: 0, cooldown: 0, moving: false, spark: 0, impact: 0, impactLevel: 0,
     previous: 0, buffer: 0, ttl: 0, chain: 0, confirmed: false, double: false,
     hits: 0, total: 0, combo: 0, down: 0, burn: 0, ice: 0, counter: 0,
-    wall: 0, wallX: 0, wallSide: 1, origin: 0, blink: 0, aim: 0, aimY: 0, super: false
+    wall: 0, wallX: 0, wallSide: 1, origin: 0, blink: 0, aim: 0, aimY: 0, super: false,
+    assist: 0, assistCd: 0, assistHit: 0,
+    pup: 0, pupX: 0, pupDir: 1, pupHit: false
   }
 }
 
@@ -153,6 +159,71 @@ function move(p: Player, other: Player, input: number) {
   if (!p.y) p.double = false
 }
 
+// 必杀「大肥鱼炮」：Q版鲸崽被发射出去，命中或飞出擂台后回到主人身边协战。
+function launchPup(p: Player, target: Player) {
+  if (!p.pup) return
+  if (p.pupHit) {
+    p.pup--
+    return
+  }
+  p.pup--
+  p.pupX += p.pupDir * 9
+  if (p.pupX <= 6 || p.pupX >= 474) {
+    p.pup = 0
+    return
+  }
+  if (!target.hp || target.dash >= 5 || target.y >= 45 || Math.abs(p.pupX - target.x) > 24) return
+  const guarded = target.guard === 1
+  const guarding = !!target.guard
+  const before = target.hp
+  const amount = guarded ? 12 : 30
+  target.hp = Math.max(0, before - amount)
+  target.energy = Math.min(100, target.energy + (guarded ? 4 : amount))
+  p.hits++
+  p.total += Math.min(before, amount)
+  p.combo = 36
+  p.confirmed = true
+  target.spark = 17
+  target.impact = guarded ? 3 : guarding ? 2 : 1
+  target.impactLevel = 1
+  target.counter = 0
+  target.ice = 0
+  if (guarded) {
+    target.block = 10
+    target.vx = p.pupDir * 2
+  } else {
+    target.hits = target.total = target.combo = 0
+    target.guard = target.block = target.dash = target.attack = target.buffer = 0
+    target.stun = 21
+    target.vx = p.pupDir * 9
+    target.vy = 5
+    target.down = 17
+  }
+  p.pupHit = true
+  p.pup = 16
+  p.pupX = target.x
+}
+
+function assistPup(p: Player, target: Player) {
+  if (p.assistHit > 0) p.assistHit--
+  if (!p.assist || p.pup) return
+  p.assist--
+  if (p.assistCd > 0) p.assistCd--
+  if (p.assistCd || !target.hp || target.dash >= 5) return
+  p.assistCd = 64
+  p.assistHit = 12
+  const guarded = target.guard === 1
+  const guarding = !!target.guard
+  const amount = guarded ? 1 : 4
+  target.hp = Math.max(0, target.hp - amount)
+  target.energy = Math.min(100, target.energy + (guarded ? 2 : amount))
+  p.energy = Math.min(100, p.energy + 2)
+  target.spark = 17
+  target.impact = guarded ? 3 : guarding ? 2 : 1
+  target.impactLevel = 0
+  if (!guarded) target.vx += p.dir * .8
+}
+
 export const starRadius = (p: Player) => p.super ? 30 : 19
 
 function ability(p: Player, target: Player) {
@@ -185,6 +256,7 @@ function strikes(p: Player) {
 }
 
 function strike(p: Player, target: Player) {
+  if (p.move === 3 && p.super && roster[p.hero].id === 'deepseek') return false
   const age = contact - p.attack
   if (target.dash >= 5) return false
   if (age < 0 || age % 3 || age >= strikes(p) * 3 || (target.down && !target.y)) return false
@@ -219,6 +291,7 @@ function hit(p: Player, target: Player, attack: number) {
   const count = strikes(p)
   const last = contact - attack === (count - 1) * 3
   const amount = Math.floor(damage / count) + (last ? damage % count : 0) + (p.counter ? 4 : 0)
+    + (roster[p.hero].id === 'deepseek' && p.move === 0 && p.chain === 2 && last ? 3 : 0)
   p.counter = 0
   p.confirmed = true
   p.hits++
@@ -287,9 +360,20 @@ export function step(f: Fight, inputs: number[], training = false) {
   move(b, a, inputs[1])
   for (const [i, p] of f.players.entries()) {
     const target = f.players[1 - i]
+    launchPup(p, target)
+    assistPup(p, target)
     if (p.super && p.attack === contact + technique(p).windup) {
       f.cut = 41
       f.caster = i
+      if (roster[p.hero].id === 'deepseek') {
+        p.pup = 76
+        p.pupX = p.x + p.dir * 22
+        p.pupDir = p.dir
+        p.pupHit = false
+        p.assist = 540
+        p.assistCd = 48
+        p.assistHit = 0
+      }
     }
     ability(p, target)
     if (p.wall) {

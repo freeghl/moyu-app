@@ -5,7 +5,7 @@ import { useTabStore } from '@/stores'
 import { createStage } from './draw'
 import { colors } from './fighters'
 
-const api = window.api.duel
+const api = window.api!.duel
 const tabs = useTabStore()
 const active = computed(() => tabs.activeTab?.toolId === 'pixel-duel')
 const canvas = ref<HTMLCanvasElement>()
@@ -243,6 +243,7 @@ onBeforeUnmount(() => {
             <div v-for="(p, i) in fight.players" :key="i" class="fighter" :class="{ blue: i }">
               <span class="portrait avatar" :style="portrait(p.hero)"></span>
               <strong>{{ i + 1 }}P　{{ roster[p.hero].name }}　{{ '◆'.repeat(fight.wins[i]) }}{{ '◇'.repeat(2 - fight.wins[i]) }}</strong>
+              <small v-if="p.assist" class="pup">鲸崽协战 {{ Math.ceil(p.assist / 60) }}s</small>
               <em v-if="i === side">你</em>
               <div class="bar"><i :style="{ width: p.hp + '%' }"></i></div>
               <div class="bar energy" :class="{ ready: p.energy >= 40, full: p.energy >= 100 }">
@@ -380,6 +381,8 @@ canvas { display: block; width: 100%; }
 .fighter { width: 42%; color: #ffad74; font-size: 2cqw; text-shadow: 1px 2px #180d2d; }
 .blue { color: #73f7ff; text-align: right; }
 em { color: white; font-size: 1.6cqw; margin-inline: 6px; }
+.pup { margin-left: 6px; padding: 1px 5px; border: 1px solid #58d8ff; border-radius: 3px; color: #9be9ff; font-size: 1.5cqw; text-shadow: none; vertical-align: middle; }
+.blue .pup { margin: 0 6px 0 0; }
 .bar { background: #210f2d; padding: 0.35cqw; margin-top: .4cqw; height: 2.5cqw; transform: skew(-12deg); }
 .bar i { display: block; height: 100%; background: linear-gradient(#ffe489, #ff6250); }
 .blue .bar { transform: scaleX(-1) skew(-12deg); }
