@@ -1,4 +1,4 @@
-import { contact, roster, starRadius, technique, type Player } from '@shared/pixelDuel'
+import { contact, dodging, perfectGuard, roster, starRadius, technique, type Player } from '@shared/pixelDuel'
 import { colors } from './fighters'
 
 const tau = Math.PI * 2
@@ -84,6 +84,10 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
     c.restore()
   }
   if (p.dash) {
+    if (dodging(p)) {
+      glow(0, -35, 32, '#309bd9')
+      arc(0, -35, 30, -.95, .95, 2, '#baffff')
+    }
     for (let i = 0; i < 9; i++) {
       const x = (p.vx * p.dir < 0 ? 1 : -1) * (22 + (i * 13 + p.dash * 6) % 40)
       shard(x, -4 - i * 5, 0, 23, 1, bright)
@@ -93,7 +97,7 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
     const y = p.guard === 2 ? -13 : -39
     arc(1, y, 23, -1, 1, 4, '#236dc6')
     arc(1, y, 24, -1, 1, 1, '#abffff')
-    if (p.guardAge <= 5) glow(22, y, 21, '#53bfff')
+    if (perfectGuard(p)) glow(22, y, 21, '#ffdc62')
   }
   if (p.attack && p.move !== 3 && age >= -3 && age < 6) {
     c.globalAlpha = Math.min(1, (6 - age) / 6)

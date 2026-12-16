@@ -96,7 +96,12 @@ function collect(p: Player, input: number) {
   }
 }
 
+export const dashCooldown = 36
+export const dodging = (p: Player) => p.dash > 2
+export const perfectGuard = (p: Player) => !!p.guard && p.guardAge <= 5 && !p.block
+
 function move(p: Player, other: Player, input: number) {
+  if (p.dash === 1) p.vx = 0
   for (const key of ['stun','attack','cooldown','dash','spark','block','counter','ice','burn','wall','blink','combo'] as const) {
     if (p[key]) p[key]--
   }
@@ -110,6 +115,7 @@ function move(p: Player, other: Player, input: number) {
   const cancel = p.confirmed && p.attack > 0 && p.attack <= contact - 2 && p.move !== 3
   const oldGuard = p.guard
   if (!p.block) p.guard = 0
+  else if (oldGuard && (low || input & keys.KeyI)) p.guard = low ? 2 : 1
   p.moving = false
   const cmd = p.buffer
   const jump = !!(cmd & keys.KeyK) && (!p.y || (roster[p.hero].id === 'qingheng' && !p.double))
@@ -140,25 +146,34 @@ function move(p: Player, other: Player, input: number) {
         p.aim = Math.min(tech.reach, Math.abs(other.x - p.x))
         p.aimY = other.y
       }
-    } else if (!air && (low || input & keys.KeyI)) {
-      p.guard = low ? 2 : 1
     } else if (cmd & keys.KeyL && !p.cooldown) {
       p.dash = 8
-      p.cooldown = 36
+      p.cooldown = dashCooldown
       p.vx = (walk || p.dir) * 8
       p.buffer = 0
+    } else if (!air && (low || input & keys.KeyI)) {
+      p.guard = low ? 2 : 1
     } else {
       p.moving = !!walk
       p.x += walk * 2.5
     }
   }
   if (p.ttl && --p.ttl === 0) p.buffer = 0
-  p.guardAge = p.guard ? (oldGuard === p.guard ? p.guardAge + 1 : 1) : 0
+  // 连续防御可切换站蹲，但不会刷新精准格挡窗口。
+  p.guardAge = p.guard ? (oldGuard ? p.guardAge + 1 : 1) : 0
   p.x += p.vx
   if (!p.dash) p.vx *= .76
   p.y = Math.max(0, Math.min(100, p.y + p.vy))
   p.vy = p.y ? p.vy - .36 : 0
   if (!p.y) p.double = false
+}
+
+function rewardParry(target: Player) {
+  target.impact = 4
+  target.energy = Math.min(100, target.energy + 18)
+  target.counter = 19
+  target.block = 3
+  target.vx = 0
 }
 
 // 必杀「大肥鱼炮」：Q版鲸崽被发射出去，命中或飞出擂台后回到主人身边协战。
@@ -174,8 +189,18 @@ function launchPup(p: Player, target: Player) {
     p.pup = 0
     return
   }
-  if (!target.hp || target.dash >= 5 || target.y >= 45 || Math.abs(p.pupX - target.x) > 24) return
+  if (!target.hp || target.y >= 45 || Math.abs(p.pupX - target.x) > 24) return
+  if (dodging(target)) {
+    p.pup = 0
+    return
+  }
+  p.pupHit = true
+  p.pup = 16
+  p.pupX = target.x
+  target.spark = 17
+  target.impactLevel = 1
   const guarded = target.guard === 1
+  if (guarded && perfectGuard(target)) return rewardParry(target)
   const guarding = !!target.guard
   const before = target.hp
   const amount = guarded ? 12 : 30
@@ -185,9 +210,7 @@ function launchPup(p: Player, target: Player) {
   p.total += Math.min(before, amount)
   p.combo = 36
   p.confirmed = true
-  target.spark = 17
   target.impact = guarded ? 3 : guarding ? 2 : 1
-  target.impactLevel = 1
   target.counter = 0
   target.ice = 0
   if (guarded) {
@@ -201,12 +224,9 @@ function launchPup(p: Player, target: Player) {
     target.vy = 5
     target.down = 17
   }
-  p.pupHit = true
-  p.pup = 16
-  p.pupX = target.x
 }
 
-export const starSpirit = { duration: 480, reach: 160 }
+export const starSpirit = { duration: 480, reach: 200 }
 
 function assistAttack(p: Player, target: Player) {
   if (p.assistHit > 0) p.assistHit--
@@ -215,24 +235,20 @@ function assistAttack(p: Player, target: Player) {
   if (p.assistCd > 0) p.assistCd--
   if (p.assistCd || !target.hp) return
   const star = roster[p.hero].id === 'claude'
-  if (star) {
-    // 星灵按节拍射击，闪避或拉开距离可避开这一轮。
-    p.assistCd = 72
-    if (target.dash >= 5 || Math.abs(target.x - p.x) > starSpirit.reach || target.down) return
-  } else {
-    if (target.dash >= 5) return
-    p.assistCd = 64
-  }
+  // 闪避消耗本轮协战，避免无敌结束后立即补打。
+  p.assistCd = star ? 60 : 64
+  if (dodging(target) || target.down || (star && Math.abs(target.x - p.x) > starSpirit.reach)) return
   p.assistHit = 12
   const guarded = target.guard === 1
+  target.spark = 17
+  target.impactLevel = 1
+  if (guarded && perfectGuard(target)) return rewardParry(target)
   const guarding = !!target.guard
-  const amount = guarded ? (star ? 0 : 1) : 4
+  const amount = star ? (guarded ? 0 : 5) : (guarded ? 1 : 4)
   target.hp = Math.max(0, target.hp - amount)
   target.energy = Math.min(100, target.energy + (guarded ? 2 : amount))
   p.energy = Math.min(100, p.energy + 2)
-  target.spark = 17
   target.impact = guarded ? 3 : guarding ? 2 : 1
-  target.impactLevel = 0
   if (!guarded && !star) target.vx += p.dir * .8
 }
 
@@ -270,7 +286,7 @@ function strikes(p: Player) {
 function strike(p: Player, target: Player) {
   if (p.move === 3 && p.super && roster[p.hero].id === 'deepseek') return false
   const age = contact - p.attack
-  if (target.dash >= 5) return false
+  if (dodging(target)) return false
   if (age < 0 || age % 3 || age >= strikes(p) * 3 || (target.down && !target.y)) return false
   const distance = Math.abs(target.x - p.x)
   if (p.move === 3 && roster[p.hero].id === 'claude') return Math.abs(target.x - p.aim) <= starRadius(p)
@@ -284,18 +300,19 @@ function strike(p: Player, target: Player) {
 function hit(p: Player, target: Player, attack: number) {
   const special = p.move === 3
   const guarded = target.guard && (!p.level || target.guard === p.level)
-  const perfect = guarded && target.guardAge <= 5 && !target.block
+  const perfect = guarded && perfectGuard(target)
   target.spark = 17
   target.impactLevel = p.level
   target.impact = perfect ? 4 : guarded ? 3 : target.guard ? 2 : 1
   if (guarded) {
-    target.block = perfect ? 3 : 10
-    target.vx = p.dir * (perfect ? 0 : 2)
-    target.energy = Math.min(100, target.energy + (perfect ? 18 : 4))
     if (perfect) {
-      target.counter = 19
+      rewardParry(target)
       p.stun = 20
       p.attack = 0
+    } else {
+      target.block = 10
+      target.vx = p.dir * 2
+      target.energy = Math.min(100, target.energy + 4)
     }
     return perfect ? 6 : 3
   }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { keys, levels, newFight, roster, step, stages } from '@shared/pixelDuel'
+import { dashCooldown, keys, levels, newFight, roster, step, stages } from '@shared/pixelDuel'
 import { useTabStore } from '@/stores'
 import { createStage } from './draw'
 import { colors } from './fighters'
@@ -246,8 +246,14 @@ onBeforeUnmount(() => {
               <small v-if="p.assist" class="pup">鲸崽协战 {{ Math.ceil(p.assist / 60) }}s</small>
               <em v-if="i === side">你</em>
               <div class="bar"><i :style="{ width: p.hp + '%' }"></i></div>
-              <div class="bar energy" :class="{ ready: p.energy >= 40, full: p.energy >= 100 }">
-                <i :style="{ width: p.energy + '%' }"></i>
+              <div class="meters">
+                <div class="bar energy" :class="{ ready: p.energy >= 40, full: p.energy >= 100 }">
+                  <i :style="{ width: p.energy + '%' }"></i>
+                </div>
+                <span>闪避</span>
+                <div class="bar dodge" :class="{ charged: !p.cooldown }">
+                  <i :style="{ width: (1 - p.cooldown / dashCooldown) * 100 + '%' }"></i>
+                </div>
               </div>
               <div v-if="p.hits > 1" :key="p.hits" class="combo">{{ p.hits }} HIT <small>{{ p.total }} 伤害 · {{ p.hits >= 5 ? '绝妙' : p.hits >= 3 ? '漂亮' : '连击' }}</small></div>
             </div>
@@ -324,7 +330,7 @@ onBeforeUnmount(() => {
           <kbd v-for="k in letter.split(' ')" :key="k">{{ k }}</kbd>{{ label }}
         </span>
       </footer>
-      <p class="guide">连按 J 三连击，命中接 U 或 K 追击　·　跳起按 J 出中段，按 I 站防　·　S + J 扫下段，按 S 蹲防　·　普通攻击两种都能挡。<br>L 前 4 帧闪避　·　命中前 5 帧起防触发精准格挡，回 18 气，趁金光反击 +4 伤害。空中无法格挡。</p>
+      <p class="guide">连按 J 三连击，命中接 U 或 K　·　I 站防挡跳攻和召唤物，S 蹲防挡 S + J 扫腿，普通拳两种都能挡。空中无法格挡。<br>防御中也能按 L 闪避，A / D 控制方向，前 6 帧无敌　·　起防前 5 帧精准格挡，回 18 气，金光期间反击 +4 伤害。</p>
     </div>
   </section>
 </template>
@@ -365,9 +371,8 @@ small { margin-left: auto; color: #99e8ff; font-size: 12px; }
 .profile div { color: #ffefd7; font-size: max(11px, 2.6cqw); }
 .avatar { float: left; width: 7cqw; height: 7cqw; margin-right: 1.5cqw; border: 2px solid currentColor; }
 .blue .avatar { float: right; margin: 0 0 0 1.5cqw; transform: scaleX(-1); }
-.fighter .bar { margin-left: 8.5cqw; }
-.fighter.blue .bar { margin-left: 0; margin-right: 8.5cqw; }
-.fighter.blue .energy { margin-left: auto; }
+.fighter > .bar, .fighter > .meters { margin-left: 8.5cqw; }
+.fighter.blue > .bar, .fighter.blue > .meters { margin-left: 0; margin-right: 8.5cqw; }
 .guide { margin-top: 12px; line-height: 1.8; }
 @container (max-width: 580px) {
   .selection { grid-template-columns: 1fr; }
@@ -388,7 +393,11 @@ em { color: white; font-size: 1.6cqw; margin-inline: 6px; }
 .blue .bar { transform: scaleX(-1) skew(-12deg); }
 .blue i { background: linear-gradient(#a3fffc, #419bf4); }
 .energy { height: 1.35cqw; width: 64%; }
-.blue .energy { margin-left: auto; }
+.meters { display: flex; align-items: center; gap: 2%; font-size: 1.35cqw; color: #ccfaff; }
+.blue .meters { flex-direction: row-reverse; }
+.dodge { flex: 1; height: 1.35cqw; }
+.dodge i { background: #7093a8; }
+.dodge.charged i { background: #78fff1; box-shadow: 0 0 5px #52eaff; }
 .energy i { background: #928cae; }
 .ready i { background: #fff58a; box-shadow: 0 0 6px #ffdc51; }
 .timer, .banner { position: absolute; left: 50%; transform: translateX(-50%); text-shadow: 0 .45cqw #401539, .3cqw 0 #401539; }
