@@ -1,0 +1,19 @@
+
+.skeleton[data-v-0b352390] {
+  background: linear-gradient(90deg, var(--color-bg-elevated) 25%, var(--color-bg-overlay) 37%, var(--color-bg-elevated) 63%);
+  background-size: 400% 100%;
+  animation: skeleton-loading-0b352390 1.4s infinite ease-in-out;
+}
+.terminal-cursor[data-v-0b352390] {
+  animation: blink-0b352390 1s steps(1) infinite;
+}
+@keyframes skeleton-loading-0b352390 {
+from { background-position: 100% 0;
+}
+to { background-position: 0 0;
+}
+}
+@keyframes blink-0b352390 {
+50% { opacity: 0;
+}
+}
