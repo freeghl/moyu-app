@@ -26,8 +26,8 @@ const heroes = {
     strikes: 3, ultimate: '万樱归蝶', trait: '追踪花瓣 · 连续命中'
   },
   claude: {
-    name: 'Claude娘', skill: '星轨裁决', level: 1, reach: 112, windup: 22, damage: 21, lift: 6,
-    strikes: 3, ultimate: '日蚀天坠', trait: '锁定星阵 · 三段对空'
+    name: 'Claude娘', skill: '星轨裁决', level: 1, reach: 112, windup: 18, damage: 21, lift: 6,
+    strikes: 3, ultimate: '日蚀天坠', trait: '锁定星阵 · 星灵协战'
   },
   deepseek: {
     name: 'DeepSeek娘', skill: '鲸崽出击', level: 1, reach: 104, windup: 20, damage: 21, lift: 4,
@@ -79,7 +79,9 @@ const moves = [
   { level: 0, reach: 54, windup: 5, damage: 6, lift: 0 },
   { level: 0, reach: 58, windup: 7, damage: 8, lift: 5 }
 ]
+const claudeJab = { ...moves[0], reach: 52, windup: 4, damage: 6 }
 export function technique(p: Player) {
+  if (p.move === 0 && !p.chain && roster[p.hero].id === 'claude') return claudeJab
   if (p.move !== 3) return moves[p.chain ? p.chain + 2 : p.move]
   const base = roster[p.hero]
   return p.super ? { ...base, reach: base.reach + 46, damage: 36, windup: 16 } : base
@@ -204,24 +206,34 @@ function launchPup(p: Player, target: Player) {
   p.pupX = target.x
 }
 
-function assistPup(p: Player, target: Player) {
+export const starSpirit = { duration: 480, reach: 160 }
+
+function assistAttack(p: Player, target: Player) {
   if (p.assistHit > 0) p.assistHit--
   if (!p.assist || p.pup) return
   p.assist--
   if (p.assistCd > 0) p.assistCd--
-  if (p.assistCd || !target.hp || target.dash >= 5) return
-  p.assistCd = 64
+  if (p.assistCd || !target.hp) return
+  const star = roster[p.hero].id === 'claude'
+  if (star) {
+    // 星灵按节拍射击，闪避或拉开距离可避开这一轮。
+    p.assistCd = 72
+    if (target.dash >= 5 || Math.abs(target.x - p.x) > starSpirit.reach || target.down) return
+  } else {
+    if (target.dash >= 5) return
+    p.assistCd = 64
+  }
   p.assistHit = 12
   const guarded = target.guard === 1
   const guarding = !!target.guard
-  const amount = guarded ? 1 : 4
+  const amount = guarded ? (star ? 0 : 1) : 4
   target.hp = Math.max(0, target.hp - amount)
   target.energy = Math.min(100, target.energy + (guarded ? 2 : amount))
   p.energy = Math.min(100, p.energy + 2)
   target.spark = 17
   target.impact = guarded ? 3 : guarding ? 2 : 1
   target.impactLevel = 0
-  if (!guarded) target.vx += p.dir * .8
+  if (!guarded && !star) target.vx += p.dir * .8
 }
 
 export const starRadius = (p: Player) => p.super ? 30 : 19
@@ -361,11 +373,15 @@ export function step(f: Fight, inputs: number[], training = false) {
   for (const [i, p] of f.players.entries()) {
     const target = f.players[1 - i]
     launchPup(p, target)
-    assistPup(p, target)
+    assistAttack(p, target)
     if (p.super && p.attack === contact + technique(p).windup) {
       f.cut = 41
       f.caster = i
-      if (roster[p.hero].id === 'deepseek') {
+      if (roster[p.hero].id === 'claude') {
+        p.assist = starSpirit.duration
+        p.assistCd = 84
+        p.assistHit = 0
+      } else if (roster[p.hero].id === 'deepseek') {
         p.pup = 76
         p.pupX = p.x + p.dir * 22
         p.pupDir = p.dir

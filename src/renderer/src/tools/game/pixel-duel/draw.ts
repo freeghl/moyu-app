@@ -1,4 +1,4 @@
-import { contact, levels, roster, type Fight } from '@shared/pixelDuel'
+import { contact, levels, roster, starSpirit, type Fight, type Player } from '@shared/pixelDuel'
 import { loadFighters, colors } from './fighters'
 import { effects } from './effects'
 import roof from './roof.png'
@@ -38,6 +38,67 @@ export async function createStage(canvas: HTMLCanvasElement) {
     ctx.fill()
     ctx.fillStyle = color
     ctx.fillText(text, x, y)
+  }
+
+  function drawStarSpirit(p: Player, foe: Player) {
+    const age = starSpirit.duration - p.assist
+    const fade = Math.min(1, age / 16, p.assist / 24)
+    const charge = p.assistCd <= p.assist ? Math.max(0, 1 - p.assistCd / 16) : 0
+    const flash = p.assistHit / 12
+    const x = Math.max(17, Math.min(463, p.x - p.dir * 28))
+    const y = 207 - p.y - 62 + Math.sin(age / 14) * 4 - charge * 5
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.lineCap = 'round'
+    if (flash || (charge && Math.abs(foe.x - p.x) <= starSpirit.reach)) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      ctx.globalAlpha = flash || charge * .45
+      ctx.beginPath()
+      ctx.moveTo(0, 0)
+      ctx.lineTo(foe.x - x, 207 - foe.y - 38 - y)
+      ctx.lineWidth = flash ? 6 * flash : 1
+      ctx.strokeStyle = '#ff702a'
+      ctx.stroke()
+      if (flash) {
+        ctx.lineWidth = 2 * flash
+        ctx.strokeStyle = '#fff6bc'
+        ctx.stroke()
+      }
+      ctx.restore()
+    }
+    ctx.globalAlpha = fade
+    const size = fade * (1 + charge * .22 + flash * .3)
+    ctx.scale(size, size)
+    ctx.strokeStyle = '#ffdc89'
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    ctx.ellipse(0, -13, 6, 1.6, -.14, 0, Math.PI * 2)
+    ctx.stroke()
+    for (const side of [-1, 1]) {
+      ctx.save()
+      ctx.scale(side, 1)
+      ctx.rotate(Math.sin(age / 4) * .28)
+      ctx.fillStyle = '#fff1c1'
+      ctx.beginPath()
+      ctx.moveTo(5, 0)
+      ctx.quadraticCurveTo(13, -3, 16, -7)
+      ctx.quadraticCurveTo(15, 4, 5, 4)
+      ctx.fill()
+      ctx.restore()
+    }
+    ctx.beginPath()
+    for (let i = 0; i < 16; i++) {
+      const r = i % 2 ? 6 : i % 4 ? 8 : 11
+      ctx.lineTo(Math.cos(i * Math.PI / 8) * r, Math.sin(i * Math.PI / 8) * r)
+    }
+    ctx.closePath()
+    ctx.fillStyle = flash ? '#fff2a9' : '#ff873d'
+    ctx.fill()
+    ctx.stroke()
+    ctx.fillStyle = '#482134'
+    for (const dx of [-2.5, 2.5]) ctx.fillRect(dx + p.dir - 1, -2, 2, age % 137 < 5 ? 1 : 4)
+    ctx.restore()
   }
 
   return (fight: Fight, t: number) => {
@@ -192,6 +253,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
       }
       if (!p.assist || !p.hp) return
       const foe = fight.players[1 - i]
+      if (roster[p.hero].id === 'claude') return drawStarSpirit(p, foe)
       const hoverX = p.x - p.dir * 24 + Math.sin(t / 260 + i) * 3
       const hoverY = 207 - p.y - 70 + Math.sin(t / 210 + i) * 3
       let x = hoverX
