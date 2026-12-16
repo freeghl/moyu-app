@@ -159,7 +159,7 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
       }
     }
     c.restore()
-  } else if (p.attack && p.move === 3) {
+  } else if (p.attack && p.move === 3 && !(id === 'deepseek' && p.super)) {
     if (p.super) {
       const radius = age < 0 ? 42 + age : 40 + age * 4
       c.save()
@@ -191,7 +191,20 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
     if (age > -5) {
       c.globalAlpha = Math.min(1, p.attack / 10)
       glow(reach * .6, h, 46, main)
-      if (id === 'chiyan') {
+      if (id === 'deepseek') {
+        for (let i = 0; i < 3; i++) {
+          const wave = age - i * 3
+          if (wave < -4 || wave > 6) continue
+          const x = move.reach * Math.min(1, (wave + 4) / 4)
+          const y = h + (i - 1) * 8
+          const radius = 12 + (wave + 4) * 1.5
+          c.save()
+          c.globalAlpha *= 1 - Math.max(0, wave) / 6
+          arc(x - radius, y, radius, -1.2, 1.2, 5, main)
+          arc(x - radius, y, radius, -.95, .95, 1.5, bright)
+          c.restore()
+        }
+      } else if (id === 'chiyan') {
         for (let i = 0; i < 19; i++) {
           const a = 1.1 - phase * 2.5 * i / 18
           const x = 24 + Math.cos(a) * 40, y = -50 + Math.sin(a) * 40

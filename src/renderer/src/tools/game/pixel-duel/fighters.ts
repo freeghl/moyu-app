@@ -28,6 +28,18 @@ function pose(p: Player, t: number, ending: number) {
     const age = contact - p.attack
     const windup = technique(p).windup
     const part = age < 0 ? Math.floor((age + windup) * 3 / windup) : age < 5 ? 3 : age < 9 ? 4 : 5
+    if (id === 'deepseek') {
+      if (p.move === 0) {
+        if (p.chain === 2) return [24, 25, 26, 27, 29, 35][part]
+        return (p.chain ? [23, 31, 32, 34, 33, 35] : [18, 19, 20, 21, 22, 23])[part]
+      }
+      if (p.move === 1) return [9, 24, 28, 6, 5, 30][part]
+      if (p.move === 2) return [3, 31, 32, 34, 33, 35][part]
+      // 大招起手即发射，普通技能在第 0、3、6 帧命中。
+      if (p.super) return [21, 22, 10, 10, 29, 35][part]
+      if (age >= 0 && age < 9) return 20 + Math.floor(age / 3)
+      return [24, 27, 18, 20, 22, 23][part]
+    }
     if (p.move === 0) {
       if (p.chain === 2) return 24 + part
       return (p.chain ? [19, 18, 20, 22, 21, 23] : [4, 19, 20, 5, 21, 23])[part]
@@ -42,7 +54,8 @@ function pose(p: Player, t: number, ending: number) {
   }
   if (ending) return 41
   if (p.dash) return p.dash > 4 ? 1 : 2
-  if (p.y) return id === 'deepseek' ? (p.vy > -1 ? 31 : 33) : p.vy < -4 ? 29 : 3
+  if (p.y && id === 'deepseek') return p.vy > 2 ? 31 : p.vy > -2 ? 3 : 29
+  if (p.y) return p.vy < -4 ? 29 : 3
   if (p.moving) return 12 + Math.floor(t / 67) % 6
   return 0
 }
@@ -68,7 +81,13 @@ export async function loadFighters() {
     const offset = [6, 5, 5, 7][p.move] * advance
     ctx.save()
     if (p.spark > 14 && p.impact < 3) ctx.filter = 'brightness(1.8)'
-    ctx.drawImage(image, x, y, w, h, offset - width * pivot, -height, width, height)
+    ctx.translate(offset, 0)
+    if (id === 'deepseek') {
+      // 基础图和扩展图第三行朝左，绕落脚点翻转。
+      if (!extra || (frame >= 24 && frame <= 29)) ctx.scale(-1, 1)
+      if (frame === 0) ctx.scale(1, 1 + .012 * Math.sin(t / 320))
+    }
+    ctx.drawImage(image, x, y, w, h, -width * pivot, -height, width, height)
     ctx.restore()
   }
 }

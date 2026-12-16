@@ -136,16 +136,17 @@ export async function createStage(canvas: HTMLCanvasElement) {
       ctx.restore()
     }
     fight.players.forEach((p, i) => {
-      if (fight.ending) return
+      if (fight.ending || fight.result) return
       if (p.pup) {
         const burst = p.pupHit ? 1 - p.pup / 16 : 0
+        const flight = 76 - p.pup
         const image = chibi[1]
         const height = 34 + burst * 12
         const width = height * image.width / image.height
-        const y = 207 - 36 + Math.sin(t / 90 + i) * 3
+        const y = 207 - 36
         ctx.save()
         ctx.translate(p.pupX, y)
-        if (burst) {
+        if (p.pupHit) {
           ctx.save()
           ctx.globalCompositeOperation = 'lighter'
           ctx.globalAlpha = Math.max(0, 1 - burst)
@@ -156,15 +157,31 @@ export async function createStage(canvas: HTMLCanvasElement) {
           ctx.stroke()
           ctx.restore()
           ctx.globalAlpha = Math.max(0, 1 - burst)
+          ctx.rotate(p.pupDir * .95 * (1 - burst))
         } else {
-          for (let n = 3; n > 0; n--) {
+          for (let n = Math.min(3, flight); n > 0; n--) {
             ctx.save()
             ctx.globalAlpha = .2 - n * .04
-            ctx.translate(-n * p.pupDir * 8, 0)
+            ctx.translate(-n * p.pupDir * 9, Math.sin((flight - n) * .22) * 3)
+            ctx.rotate(p.pupDir * .95)
             ctx.scale(-p.pupDir, 1)
             ctx.drawImage(image, -width / 2, -height / 2, width, height)
             ctx.restore()
           }
+          ctx.translate(0, Math.sin(flight * .22) * 3)
+          ctx.save()
+          ctx.strokeStyle = '#8fe6ff'
+          ctx.lineWidth = .8
+          for (let n = 0; n < 12; n++) {
+            const d = (n * 13 + flight * 4) % 46
+            if (d > flight * 9) continue
+            ctx.globalAlpha = 1 - d / 46
+            ctx.beginPath()
+            ctx.arc(-p.pupDir * (d + 8), Math.sin(n * 4) * (6 + d * .22), 1 + n % 3, 0, Math.PI * 2)
+            ctx.stroke()
+          }
+          ctx.restore()
+          ctx.rotate(p.pupDir * (.95 + Math.cos(flight * .22) * .08))
         }
         ctx.save()
         ctx.scale(-p.pupDir, 1)
@@ -176,26 +193,28 @@ export async function createStage(canvas: HTMLCanvasElement) {
       if (!p.assist || !p.hp) return
       const foe = fight.players[1 - i]
       const hoverX = p.x - p.dir * 24 + Math.sin(t / 260 + i) * 3
-      const hoverY = 207 - p.y - 56 + Math.sin(t / 210 + i) * 3
+      const hoverY = 207 - p.y - 70 + Math.sin(t / 210 + i) * 3
       let x = hoverX
       let y = hoverY
       let image = chibi[0]
-      if (p.assistHit > 0) {
-        const k = 1 - p.assistHit / 12
-        const w = Math.sin(Math.min(1, k) * Math.PI)
-        const tx = foe.x - p.dir * 26
+      // 协战在冷却归零时命中，提前 8 帧俯冲，再用 12 帧回到肩侧。
+      const k = p.assistHit ? p.assistHit / 12 : Math.max(0, 1 - p.assistCd / 8)
+      const w = k * k * (3 - 2 * k)
+      if (w > 0) {
+        const tx = foe.x - p.dir * 12
         const ty = 207 - foe.y - 36
         x += (tx - x) * w
-        y += (ty - y) * w - Math.sin(k * Math.PI) * 8
+        y += (ty - y) * w - Math.sin(k * Math.PI) * (p.assistHit ? 22 : 8)
         image = chibi[1]
       }
       ctx.save()
-      ctx.globalAlpha = Math.min(1, p.assist / 24)
+      ctx.globalAlpha = Math.min(1, p.assist / 24, (540 - p.assist) / 10)
       ctx.translate(x, y)
+      ctx.rotate(p.dir * w * .7)
       if (image === chibi[1]) ctx.scale(-p.dir, 1)
-      const height = p.assistHit > 0 ? 32 : 29
+      const height = 29 + w * 3
       const width = height * image.width / image.height
-      ctx.drawImage(image, -width / 2, -height, width, height)
+      ctx.drawImage(image, -width / 2, -height / 2, width, height)
       ctx.restore()
     })
     fight.players.forEach((p, i) => {
