@@ -31,8 +31,8 @@ disabled：开发模式或未配置更新源，不参与更新
 正式客户端从 [freeghl/moyu-app 的 Releases](https://github.com/freeghl/moyu-app/releases) 获取更新。打包时由 `package.json` 中的 `build.publish` 生成 `resources/app-update.yml`。使用旧占位地址的客户端需要手动安装一次新版。请确保没有设置覆盖更新源的 `DEVBOX_UPDATE_URL`。
 
 1. 在 `develop` 上提交要发布的改动，确保工作区干净，并同步远端。
-2. 首次发布当前 1.0.0 时用 `git tag -a v1.0.0 -m "v1.0.0"` 创建标签。之后发补丁版本用 `npm version patch`，它会修改版本号、提交并创建标签。
-3. 执行 `git push origin develop`，再执行 `git push origin v1.0.0`（换成刚创建的标签）。
+2. 可选执行 `pnpm release --dry-run` 预览版本号和检查远端，不提交或推送。
+3. 执行 `pnpm release` 发布补丁版本（1.0.0 → 1.0.1）。新增功能用 `pnpm release minor`，大版本用 `pnpm release major`。脚本只提交 package.json 的版本变更，创建带注释的标签，将 develop 所有待推送提交和本次标签原子推送到 origin。
 4. 在 [Windows release](https://github.com/freeghl/moyu-app/actions/workflows/release.yml) 查看结果。仅推送与版本号相符的正式版本标签才会发布。构建任务校验安装包和清单，发布任务用内置 GitHub Token 上传 `.exe`、`.exe.blockmap` 和 `latest.yml`。不要重复使用已发布的标签。
 
 在 Actions 选择 Run workflow 或修改 develop 上的工作流文件会试打包，产物保留 7 天，不创建 Release。首次正式发布前没有可供客户端检查的版本。可先安装 1.0.0，再发布 1.0.1 验证自动下载和重启安装。
