@@ -9,10 +9,12 @@
     "preview": "electron-vite preview",
     "postinstall": "electron-builder install-app-deps",
     "type-check": "vue-tsc --noEmit",
+    "release": "node scripts/release.mjs",
     "dist:win": "electron-vite build && electron-builder --win --publish never"
   },
   "build": {
     "win": {
+      "artifactName": "moyu-app-Setup-${version}.${ext}",
       "icon": "resources/icon.png",
       "target": [
         "nsis"
@@ -21,6 +23,9 @@
     "files": [
       "!dist/**",
       "!dist-*/**",
+      "!outputs/**",
+      "!.pnpm-store/**",
+      "!.github/**",
       "!src/**",
       "!docs/**",
       "!scripts/**",
@@ -32,8 +37,9 @@
     ],
     "publish": [
       {
-        "provider": "generic",
-        "url": "https://updates.example.com/devbox/win"
+        "provider": "github",
+        "owner": "freeghl",
+        "repo": "moyu-app"
       }
     ],
     "extraResources": [
