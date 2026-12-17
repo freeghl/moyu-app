@@ -1,9 +1,11 @@
 import { ipcMain, type IpcMainEvent } from 'electron'
-import { addresses, DuelRoom } from '../services/duelService'
+import { DuelRoom } from '../services/duelService'
+import { ArenaRoom } from '../services/arenaService'
+import { addresses } from '../services/lanRoom'
 import { isTrustedSender } from './guard'
 
-export function registerDuelIpc() {
-  const rooms = new Map<number, DuelRoom>()
+function roomSessions<T extends { close(): void }>(channel: string, create: (emit: (message: unknown) => void) => T) {
+  const rooms = new Map<number, T>()
 
   function open(event: IpcMainEvent) {
     const sender = event.sender
@@ -21,13 +23,34 @@ export function registerDuelIpc() {
       sender.once('did-start-loading', clean)
       sender.once('render-process-gone', clean)
     }
-    const room = new DuelRoom(message => {
-      if (!sender.isDestroyed() && rooms.get(id) === room) sender.send('duel:event', message)
+    const room = create(message => {
+      if (!sender.isDestroyed() && rooms.get(id) === room) sender.send(channel, message)
     })
     rooms.set(id, room)
     return room
   }
 
+  return { rooms, open }
+}
+
+export function registerDuelIpc() {
+  const { rooms, open } = roomSessions('duel:event', emit => new DuelRoom(emit))
+  const arena = roomSessions('arena:event', emit => new ArenaRoom(emit))
+  ipcMain.on('arena:discover', event => {
+    if (isTrustedSender(event)) arena.open(event).discover()
+  })
+  ipcMain.on('arena:host', (event, address) => {
+    if (isTrustedSender(event)) arena.open(event).host(address)
+  })
+  ipcMain.on('arena:join', (event, code) => {
+    if (isTrustedSender(event)) arena.open(event).join(code)
+  })
+  ipcMain.on('arena:input', (event, input) => {
+    if (isTrustedSender(event)) arena.rooms.get(event.sender.id)?.input(input)
+  })
+  ipcMain.on('arena:leave', event => {
+    if (isTrustedSender(event)) arena.rooms.get(event.sender.id)?.close()
+  })
   ipcMain.handle('duel:addresses', event => isTrustedSender(event) ? addresses() : [])
   ipcMain.on('duel:host', (event, address, hero) => {
     if (isTrustedSender(event)) open(event).host(address, hero)
