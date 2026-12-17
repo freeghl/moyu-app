@@ -17,9 +17,9 @@ export const colors = roster.map(hero => palette[hero.id])
 function pose(p: Player, t: number, ending: number) {
   const id = roster[p.hero].id
   const prone = motions[id][27][4] < motions[id][26][4] ? 39 : 38
-  if (!p.hp) return ending > 114 ? 36 : ending > 98 || p.y ? 37 : prone
+  if (!p.hp) return ending > 114 ? 36 : ending > 98 || p.y > p.floor ? 37 : prone
   if (p.down) {
-    if (p.y || p.vy) return p.vy > 0 ? 36 : 37
+    if (p.y > p.floor || p.vy) return p.vy > 0 ? 36 : 37
     return p.down > 10 ? prone : p.down > 5 ? (prone === 39 ? 38 : 39) : 40
   }
   if (p.stun) return p.spark >= 13 ? 11 : 36
@@ -28,6 +28,7 @@ function pose(p: Player, t: number, ending: number) {
     const age = contact - p.attack
     const windup = technique(p).windup
     const part = age < 0 ? Math.floor((age + windup) * 3 / windup) : age < 5 ? 3 : age < 9 ? 4 : 5
+    if (p.launcher) return 24 + part
     if (id === 'deepseek') {
       if (p.move === 0) {
         if (p.chain === 2) return [24, 25, 26, 27, 29, 35][part]
@@ -54,8 +55,8 @@ function pose(p: Player, t: number, ending: number) {
   }
   if (ending) return 41
   if (p.dash) return p.dash > 4 ? 1 : 2
-  if (p.y && id === 'deepseek') return p.vy > 2 ? 31 : p.vy > -2 ? 3 : 29
-  if (p.y) return p.vy < -4 ? 29 : 3
+  if (p.y > p.floor && id === 'deepseek') return p.vy > 2 ? 31 : p.vy > -2 ? 3 : 29
+  if (p.y > p.floor) return p.vy < -4 ? 29 : 3
   if (p.moving) return 12 + Math.floor(t / 67) % 6
   return 0
 }
@@ -81,7 +82,9 @@ export async function loadFighters() {
     const offset = [6, 5, 5, 7][p.move] * advance
     ctx.save()
     if (p.spark > 14 && p.impact < 3) ctx.filter = 'brightness(1.8)'
-    ctx.translate(offset, 0)
+    const recoil = p.stun && p.impact < 3 ? Math.max(0, p.spark - 10) / 7 : 0
+    ctx.translate(offset - recoil * (p.heavy ? 6 : 3), 0)
+    ctx.rotate(-recoil * (p.heavy ? .19 : .08))
     if (id === 'deepseek') {
       // 基础图和扩展图第三行朝左，绕落脚点翻转。
       if (!extra || (frame >= 24 && frame <= 29)) ctx.scale(-1, 1)

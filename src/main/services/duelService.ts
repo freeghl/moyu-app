@@ -59,7 +59,7 @@ function validFrame(f: Fight) {
     && [f.round, f.ending, f.tick, f.cut, f.slow, f.ping].every(Number.isInteger)
     && [0,1].includes(f.caster)
     && Number.isInteger(f.time) && Number.isInteger(f.countdown)
-    && Number.isInteger(f.freeze) && f.freeze >= 0 && f.freeze <= 7
+    && Number.isInteger(f.freeze) && f.freeze >= 0 && f.freeze <= 9
     && ['', '平局', '1P 获胜', '2P 获胜'].includes(f.result)
     && Array.isArray(f.players) && f.players.length === 2
     && f.players.every(p => validHero(p.hero) && [0,1,2].includes(p.chain) && [0, 1, 2, 3].includes(p.move)
@@ -136,7 +136,7 @@ export class DuelRoom {
       this.listen(socket, line => {
         if (socket !== this.peer) {
           const [version, room, id, list] = line.split(' ')
-          if (this.peer || version !== 'MOYU4' || room !== code) return void socket.destroy()
+          if (this.peer || version !== 'MOYU5' || room !== code) return void socket.destroy()
           if (list !== heroList) return void socket.end('roster-mismatch\n')
           const guest = heroIndex(id)
           if (!validHero(guest)) return void socket.destroy()
@@ -184,7 +184,7 @@ export class DuelRoom {
       this.emit({ type: 'frame', fight })
       this.timer ??= setInterval(() => socket.write(this.inputs[0] + '\n'), 1000)
     })
-    socket.connect(port, address, () => socket.write('MOYU4 ' + code + ' ' + roster[hero].id + ' ' + heroList + '\n'))
+    socket.connect(port, address, () => socket.write('MOYU5 ' + code + ' ' + roster[hero].id + ' ' + heroList + '\n'))
   }
 
   private setInput(side: number, mask: number) {

@@ -1,4 +1,4 @@
-import { contact, levels, roster, starSpirit, type Fight, type Player } from '@shared/pixelDuel'
+import { contact, floorAt, levels, roster, starSpirit, terrain, type Fight, type Player } from '@shared/pixelDuel'
 import { loadFighters, colors } from './fighters'
 import { effects } from './effects'
 import roof from './roof.png'
@@ -106,13 +106,14 @@ export async function createStage(canvas: HTMLCanvasElement) {
     const dt = Math.min(60, t - last)
     last = t
     const ko = fight.ending && (!a.hp || !b.hp)
-    const target = ko ? 1.38 : 1 + .21 * Math.max(0, 1 - Math.abs(a.x - b.x) / 260)
+    const slam = fight.freeze && fight.players.some(p => p.spark === 17 && p.heavy && p.impact < 3)
+    const target = ko ? 1.38 : 1 + .21 * Math.max(0, 1 - Math.abs(a.x - b.x) / 260) + (slam ? .055 : 0)
     zoom += (target - zoom) * (1 - Math.exp(-dt / 115))
     center += ((a.x + b.x) / 2 - center) * (1 - Math.exp(-dt / 80))
     const scroll = Math.max(0, Math.min(480 * (zoom - 1), center * zoom - 240))
-    const shake = ko ? Math.max(0, fight.ending - 103) * .18 : fight.freeze && fight.players.some(p => p.spark && p.impact < 3) ? fight.freeze * .42 : 0
+    const shake = ko ? Math.max(0, fight.ending - 103) * .18 : fight.freeze && fight.players.some(p => p.spark === 17 && p.impact < 3) ? fight.freeze * (slam ? .55 : .32) : 0
     ctx.save()
-    ctx.translate(shake * Math.sin(t), shake * Math.cos(t))
+    ctx.translate(shake * Math.sin(t * .24), shake * .5 * Math.cos(t * .16))
     ctx.translate(-scroll, (1 - zoom) * 171)
     ctx.scale(zoom, zoom)
     if (fight.stage === 0) ctx.drawImage(scenes[0], -6, -3, 492, 246)
@@ -137,6 +138,31 @@ export async function createStage(canvas: HTMLCanvasElement) {
       ctx.fillStyle = cold ? "#ffffffdc" : i % 2 ? '#ffbacec0' : '#ffefd7a0'
       ctx.fill()
     }
+    const edge = ['#ffb675', '#55e9ff', '#ffa7d2', '#c5f4ff'][fight.stage]
+    ctx.save()
+    ctx.beginPath()
+    for (const [x, height] of terrain[fight.stage]) ctx.lineTo(x, 207 - height)
+    ctx.lineTo(480, 217)
+    ctx.lineTo(0, 217)
+    const face = ctx.createLinearGradient(0, 185, 0, 217)
+    face.addColorStop(0, '#493a60')
+    face.addColorStop(.85, '#100f25ed')
+    face.addColorStop(1, '#100f2500')
+    ctx.fillStyle = face
+    ctx.fill()
+    ctx.strokeStyle = edge
+    ctx.shadowColor = edge
+    ctx.shadowBlur = 8
+    ctx.lineWidth = 1.2
+    ctx.beginPath()
+    for (const [x, height] of terrain[fight.stage]) ctx.lineTo(x, 207 - height)
+    ctx.stroke()
+    ctx.fillStyle = edge
+    for (let x = 8; x < 480; x += 16) {
+      ctx.globalAlpha = x % 64 === 8 ? .8 : .35
+      ctx.fillRect(x - 2, 210 - floorAt(fight.stage, x), 4, 1)
+    }
+    ctx.restore()
     const eclipse = fight.players.find(p => roster[p.hero].id === 'claude' && p.move === 3 && p.super && p.attack)
     if (eclipse) {
       ctx.save()
@@ -172,7 +198,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
       ctx.translate(p.x, 207)
       ctx.scale(p.dir, 1)
       ctx.beginPath()
-      ctx.ellipse(0, 0, 23 - Math.min(11, p.y / 8), 3.4, 0, 0, Math.PI * 2)
+      ctx.ellipse(0, -p.floor, 23 - Math.min(11, (p.y - p.floor) / 8), 3.4, 0, 0, Math.PI * 2)
       ctx.fillStyle = '#110e29a8'
       ctx.fill()
       ctx.translate(0, -p.y)
@@ -293,6 +319,8 @@ export async function createStage(canvas: HTMLCanvasElement) {
         else if (p.ice) label(lx, ly, '冻结', '#98efff')
         else if (p.spark && p.impact >= 2) {
           label(lx, ly, ['', '', '防御失误', '格挡', '精准格挡'][p.impact], ['','','#ff946b','#71ffff','#fff980'][p.impact])
+        } else if (p.attack && p.launcher) {
+          label(lx, ly, p.confirmed ? '追踢 K + J' : '挑空', '#ffdb89')
         } else if (p.attack > contact && p.level) {
           label(lx, ly, levels[p.level] + (p.level === 1 ? ' ↑' : ' ↓'), p.level === 1 ? '#ffbb70' : '#6febff')
         }

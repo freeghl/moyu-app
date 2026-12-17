@@ -101,8 +101,14 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
   }
   if (p.attack && p.move !== 3 && age >= -3 && age < 6) {
     c.globalAlpha = Math.min(1, (6 - age) / 6)
-    if (p.move === 0) shard(29, -37, 0, 22, 4, bright)
-    else {
+    if (p.launcher) {
+      arc(5, -39, 39, -1.12, .86, 8, main)
+      arc(5, -39, 42, -1.12, .72, 2, white)
+    } else if (p.move === 0) {
+      const angle = p.chain === 1 ? -.28 : p.chain === 2 ? .18 : 0
+      shard(26, -37, angle, 23 + p.chain * 6, 4 + p.chain * 2, main)
+      shard(26, -37, angle, 21 + p.chain * 6, 2, white)
+    } else {
       const y = p.move === 1 ? -29 : -24
       const angle = p.move === 1 ? 0 : .6
       arc(8, y, 44, angle - .5, angle + .65, 6, main)
@@ -276,11 +282,18 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
   if (p.spark) {
     const color = p.impact === 4 ? '#fff696' : p.impact === 3 ? '#72edff' : '#ff8d38'
     const y = p.impactLevel === 2 ? -9 : -38
-    const radius = 5 + (17 - p.spark) * 2
+    const heavy = p.heavy && p.impact < 3
+    const radius = (heavy ? 11 : 5) + (17 - p.spark) * (heavy ? 3 : 2)
     c.save()
     c.globalCompositeOperation = 'lighter'
     c.globalAlpha = Math.min(1, p.spark / 12)
-    glow(10, y, 28, color)
+    glow(10, y, heavy ? 41 : 28, color)
+    if (heavy && p.spark > 10) {
+      for (let i = 0; i < 8; i++) {
+        shard(10, y, i * tau / 8 + .24, (p.spark - 10) * (i % 2 ? 4 : 7), 3, white)
+      }
+      arc(10, y, radius * 1.45, 0, tau, 2, '#ffd790')
+    }
     arc(10, y, radius, 0, tau, p.impact >= 3 ? 3 : 1, color)
     for (let i = 0; i < 14; i++) {
       const a = i * 2.4

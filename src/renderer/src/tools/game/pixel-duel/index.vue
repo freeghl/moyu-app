@@ -18,10 +18,10 @@ const invite = ref('')
 const notice = ref('')
 const networks = ref<{ name: string; address: string }[]>([])
 const address = ref('')
-const controls = [['A D', '移动'], ['J', '出拳'], ['K', '跳跃'], ['L', '闪避'], ['U', '技能 · 40 气'], ['O', '必杀 · 满气'], ['I', '站防'], ['S', '蹲防']]
+const controls = [['A D', '移动'], ['J', '出拳'], ['K', '跳跃'], ['L', '闪避'], ['U', '技能 · 40 气'], ['O', '必杀 · 满气'], ['后 后', '防御'], ['S', '蹲防']]
 const selected = ref(0)
 const hero = computed(() => roster[selected.value])
-const defense = ['站防或蹲防', 'I 站防', 'S 蹲防']
+const defense = ['后后或蹲防', '后后防御', 'S 蹲防']
 const previewKeys = ['J', 'U', 'O'] as const
 type PreviewKey = typeof previewKeys[number]
 const previewKey = ref<PreviewKey>('U')
@@ -33,8 +33,9 @@ const stats = computed(() => {
   const whale = skill.id === 'deepseek'
   const assist = whale ? whalePup : skill.id === 'claude' ? starSpirit : null
   return {
-    J: { name: '首拳', damage: jab.damage, level: jab.level, cost: 0,
-      detail: `前摇 ${jab.windup} 帧 · 距离 ${jab.reach}` },
+    J: { name: '三连拳', damage: jab.damage + technique({ ...player, chain: 1 }).damage +
+      technique({ ...player, chain: 2 }).damage + (whale ? 3 : 0), level: jab.level, cost: 0,
+      detail: `首拳前摇 ${jab.windup} 帧 · 距离 ${jab.reach}` },
     U: { name: skill.skill, damage: skill.damage, level: skill.level, cost: 40,
       detail: `前摇 ${skill.windup} 帧 · 距离 ${skill.reach} · ${skill.strikes} 段` },
     O: { name: skill.ultimate, damage: whale ? whalePup.launchDamage : ultimate.damage, level: skill.level, cost: 100,
@@ -75,7 +76,10 @@ function train(t: number) {
   last = t
   while (accumulator >= 1000 / 60) {
     const pulse = practice.tick % 95 === 0
-    const input = [0, keys.KeyI, keys.KeyS, pulse ? keys.KeyS | keys.KeyJ : 0,
+    const opponent = practice.players[1]
+    const back = opponent.dir === 1 ? keys.KeyA : keys.KeyD
+    const guard = !opponent.backHeld && (opponent.previous & back) ? 0 : back
+    const input = [0, guard, keys.KeyS, pulse ? keys.KeyS | keys.KeyJ : 0,
       pulse ? keys.KeyU : 0, pulse ? keys.KeyK : practice.tick % 95 === 29 ? keys.KeyJ : 0][dummy.value]
     step(practice, [held | tapped, input], true)
     tapped = 0
@@ -120,7 +124,7 @@ function preview(t: number) {
   const id = selected.value
   const move = previewKey.value
   const summon = move === 'O' && (hero.value.id === 'claude' || hero.value.id === 'deepseek')
-  const duration = summon ? 4200 : move === 'J' ? 1500 : 2400
+  const duration = summon ? 4200 : move === 'J' ? 2300 : 2400
   if (demo.stage !== stage.value || demoStart < 0 || demo.players[0].hero !== id || t - demoStart >= duration) {
     demoGuard = move === 'U' && demoStart >= 0 && demo.players[0].hero === id && demo.stage === stage.value && !demoGuard
     demo = newFight(id, (id + 1) % roster.length, stage.value)
@@ -135,8 +139,9 @@ function preview(t: number) {
   // U 交替展示命中和格挡。O 跳过对战特写的停帧，保留实际出招和协战。
   const frame = Math.floor((t - demoStart) * .046)
   while (demoFrame < frame) {
-    const guard = hero.value.level === 2 ? keys.KeyS : keys.KeyI
-    step(demo, [demoFrame === 10 ? keys[`Key${move}` as const] : 0, demoGuard && demoFrame >= 12 ? guard : 0])
+    const guard = hero.value.level === 2 ? keys.KeyS : demoFrame === 13 ? 0 : keys.KeyD
+    const follow = move === 'J' && (demoFrame === 24 || demoFrame === 43)
+    step(demo, [demoFrame === 10 || follow ? keys[`Key${move}` as const] : 0, demoGuard && demoFrame >= 12 ? guard : 0])
     demo.cut = 0
     demoFrame++
   }
@@ -347,7 +352,7 @@ onBeforeUnmount(() => {
             <option v-for="(item, i) in roster" :key="i" :value="i">{{ item.name }}</option>
           </select>
           <select v-model="dummy" aria-label="固定指令" @change="resetPractice">
-            <option v-for="(name, i) in ['站立', '站防', '蹲防', '重复下扫', '重复技能', '重复跳踢']" :key="i" :value="i">{{ name }}</option>
+            <option v-for="(name, i) in ['站立', '后后防御', '蹲防', '重复下扫', '重复技能', '重复跳踢']" :key="i" :value="i">{{ name }}</option>
           </select>
           <span>无限气 · 自动回血</span>
           <button class="cyan" @click="resetPractice">重置站位</button>
@@ -374,10 +379,10 @@ onBeforeUnmount(() => {
       </p>
       <footer>
         <span v-for="[letter, label] in controls" :key="letter">
-          <kbd v-for="k in letter.split(' ')" :key="k">{{ k }}</kbd>{{ label }}
+          <kbd v-for="(k, i) in letter.split(' ')" :key="i">{{ k }}</kbd>{{ label }}
         </span>
       </footer>
-      <p class="guide">连按 J 三连击，命中接 U 或 K　·　I 站防挡跳攻和召唤物，S 蹲防挡 S + J 扫腿，普通拳两种都能挡。空中无法格挡。<br>防御中也能按 L 闪避，A / D 控制方向，前 6 帧无敌　·　起防前 5 帧精准格挡，回 18 气，金光期间反击 +4 伤害。</p>
+      <p class="guide">命中后接招　J → J → J 击飞　·　J → J → S + J 下扫　·　J → J → U 技能　·　J → 前 + J 挑空 → K + J 追踢<br>背离对手连按两次，第二次按住防中段（面右 A A，面左 D D）。S 防下段，普通拳两种都能挡，空中无法格挡。<br>起防前 5 帧精准格挡，回 18 气，金光期间反击 +4 伤害。防御中可按 L 闪避，前 6 帧无敌。</p>
     </div>
   </section>
 </template>
