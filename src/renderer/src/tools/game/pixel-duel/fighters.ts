@@ -56,10 +56,20 @@ function pose(p: Player, t: number, ending: number) {
   }
   if (ending) return 41
   if (p.dash) return p.dash > 4 ? 1 : 2
-  if (p.y > p.floor && id === 'deepseek') return p.vy > 2 ? 31 : p.vy > -2 ? 3 : 29
-  if (p.y > p.floor) return p.vy < -4 ? 29 : 3
+  if (p.y > p.floor) return 3
   if (p.moving) return 12 + Math.floor(t / 67) % 6
   return 0
+}
+
+// 专用抱膝帧：起跳时身体舒展，顶点收腿，下落时脚向下探。
+function jumpPose(ctx: CanvasRenderingContext2D, p: Player, height: number) {
+  const rise = Math.min(1, Math.max(0, p.vy / 6))
+  const fall = Math.min(1, Math.max(0, -p.vy / 5))
+  const tuck = 1 - rise - fall
+  ctx.translate(0, -height * .55)
+  ctx.rotate(-.09 * rise + .07 * fall + .025 * p.vx * p.dir)
+  ctx.translate(0, height * .55)
+  ctx.scale(1 + .04 * tuck, 1 + .09 * rise - .04 * tuck + .1 * fall)
 }
 
 export async function loadFighters() {
@@ -72,7 +82,7 @@ export async function loadFighters() {
   }))
   const atlas = Object.fromEntries(images)
 
-  return (ctx: CanvasRenderingContext2D, p: Player, t: number, ending = 0) => {
+  return (ctx: CanvasRenderingContext2D, p: Player, t: number, ending = 0, landing = 0) => {
     const frame = pose(p, t, ending)
     const extra = frame >= 12
     const id = roster[p.hero].id
@@ -85,6 +95,10 @@ export async function loadFighters() {
     const recoil = p.stun && p.impact < 3 ? Math.max(0, p.spark - 10) / 7 : 0
     ctx.translate(offset - recoil * (p.heavy ? 6 : 3), 0)
     ctx.rotate(-recoil * (p.heavy ? .19 : .08))
+    if (frame === 3 && !p.attack) jumpPose(ctx, p, height)
+    if (landing && !p.attack && !p.dash && !p.stun && !p.down && !p.guard && !ending) {
+      ctx.scale(1 + .06 * landing, 1 - .14 * landing)
+    }
     if (id === 'deepseek') {
       // 基础图和扩展图第三行朝左，绕落脚点翻转。
       if (!extra || (frame >= 24 && frame <= 29)) ctx.scale(-1, 1)

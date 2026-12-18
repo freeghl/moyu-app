@@ -22,6 +22,8 @@ export async function createStage(canvas: HTMLCanvasElement) {
   let zoom = 1
   let center = 240
   let last = 0
+  const jumps = [0, 1].map(() => ({ airborne: false, landed: -10 }))
+  let lastTick = -1
   ctx.setTransform(canvas.width / 480, 0, 0, canvas.height / 240, 0, 0)
   ctx.imageSmoothingEnabled = true
   ctx.imageSmoothingQuality = 'high'
@@ -213,6 +215,13 @@ export async function createStage(canvas: HTMLCanvasElement) {
   }
 
   return (fight: Fight, t: number) => {
+    if (fight.tick < lastTick) {
+      for (const jump of jumps) {
+        jump.airborne = false
+        jump.landed = -10
+      }
+    }
+    lastTick = fight.tick
     const [a,b] = fight.players
     const dt = Math.min(60, t - last)
     last = t
@@ -295,7 +304,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
     } else if (fight.players.some(p => p.move === 3 && p.attack > 6)) {
       shadeStage('#110b325e')
     }
-    for (const p of fight.players) {
+    for (const [i, p] of fight.players.entries()) {
       ctx.save()
       ctx.translate(p.x, 207)
       ctx.scale(p.dir, 1)
@@ -304,6 +313,24 @@ export async function createStage(canvas: HTMLCanvasElement) {
       ctx.fillStyle = '#110e29a8'
       ctx.fill()
       ctx.translate(0, -p.y)
+      // 只记录绘制状态，落地缓冲不增加硬直，也不改变联机帧格式。
+      const jump = jumps[i]
+      if (jump.airborne && p.y === p.floor) jump.landed = fight.tick
+      jump.airborne = p.y > p.floor
+      const age = fight.tick - jump.landed
+      const landing = !jump.airborne && age >= 0 && age < 7 ? (1 - age / 7) ** 2 : 0
+      if (landing && !p.down && !p.stun) {
+        ctx.save()
+        ctx.globalAlpha = landing * .8
+        ctx.fillStyle = colors[p.hero][2]
+        for (const side of [-1, 1]) {
+          for (let n = 0; n < 4; n++) {
+            const distance = 10 + n * 3 + age * (1 + n * .5)
+            ctx.fillRect(side * distance, -2 - age * (4 - n) * .6 + age * age * .2, 3, 1.5)
+          }
+        }
+        ctx.restore()
+      }
       if (p.blink) {
         ctx.save()
         ctx.globalAlpha = p.blink / 16
@@ -321,7 +348,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
           ctx.restore()
         }
       }
-      paintFighter(ctx, p, t, fight.ending || (fight.result ? 1 : 0))
+      paintFighter(ctx, p, t, fight.ending || (fight.result ? 1 : 0), landing)
       ctx.restore()
     }
     fight.players.forEach((p, i) => {

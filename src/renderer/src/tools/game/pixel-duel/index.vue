@@ -16,6 +16,8 @@ const host = ref(false)
 const code = ref('')
 const invite = ref('')
 const nearby = ref<{ address: string; code: string }[]>([])
+const hostIp = ref('')
+const searchingIp = ref('')
 const discoveryError = ref('')
 const notice = ref('')
 const networks = ref<{ name: string; address: string }[]>([])
@@ -236,10 +238,11 @@ function key(event: KeyboardEvent) {
   if (!training.value) api.input(held)
 }
 
-function searchRooms() {
+function searchRooms(ip = '') {
+  searchingIp.value = ip
   nearby.value = []
   discoveryError.value = ''
-  api.discover()
+  api.discover(ip || undefined)
 }
 
 watch(() => active.value && phase.value === 'lobby', searching => {
@@ -369,13 +372,16 @@ onBeforeUnmount(() => {
             <input v-model.trim="code" placeholder="8 位房间码" maxlength="8" aria-label="房间码" spellcheck="false" />
             <button class="cyan" :disabled="code.length !== 8 || !!artwork">加入房间</button>
           </form>
-          <div class="row nearby">
-            <button @click="searchRooms">刷新房间</button>
+          <form class="row nearby" @submit.prevent="searchRooms(hostIp)">
+            <input v-model.trim="hostIp" class="host-ip" placeholder="房主 IPv4 地址" maxlength="15" aria-label="房主 IPv4 地址" spellcheck="false" />
+            <button class="cyan" :disabled="!hostIp">按 IP 查找</button>
+            <button type="button" @click="searchRooms()">{{ searchingIp ? '返回自动搜索' : '刷新房间' }}</button>
             <span v-if="discoveryError" class="error">{{ discoveryError }}</span>
+            <span v-else-if="searchingIp && !nearby.length">正在查询 {{ searchingIp }}…</span>
             <span v-else-if="!nearby.length">正在搜索局域网空房…</span>
-            <button v-for="room in nearby" :key="room.code" class="cyan" :disabled="!!artwork"
+            <button v-for="room in nearby" :key="room.code" type="button" class="cyan" :disabled="!!artwork"
               @click="code = room.code; connect(false)">加入 {{ room.address }}</button>
-          </div>
+          </form>
         </template>
         <template v-else-if="training">
           <select v-model="partner" aria-label="训练对手" @change="resetPractice">
@@ -405,7 +411,7 @@ onBeforeUnmount(() => {
         </template>
       </div>
       <p v-if="phase === 'lobby'" :class="{ error: notice || !address }">
-        {{ notice || (address ? '同一局域网内可直接点击房间加入，搜不到时输入房间码。双方准备后开战，先赢两回合获胜。' : '未找到局域网 IPv4 地址，联网后请刷新。') }}
+        {{ notice || (address ? '搜不到空房时，可按房主 IP 查找，或用 8 位房间码加入。双方准备后开战，先赢两回合获胜。' : '未找到局域网 IPv4 地址，联网后请刷新。') }}
       </p>
       <footer>
         <span v-for="[letter, label] in controls" :key="letter">
@@ -488,6 +494,7 @@ em { color: white; font-size: 1.6cqw; margin-inline: 6px; }
 .room { justify-content: space-between; margin: 23px 0 10px; }
 .row { gap: 8px; }
 .nearby { flex-basis: 100%; color: #99e8ff; font-size: 13px; }
+.host-ip { width: 175px; letter-spacing: normal; }
 input, select, button { border: 1px solid #524661; background: #241e36; padding: 0 12px; height: 38px; border-radius: 5px; }
 select { max-width: 212px; }
 input { width: 145px; text-transform: uppercase; letter-spacing: 2px; font-family: monospace; user-select: text; }

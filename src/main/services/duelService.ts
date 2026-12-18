@@ -1,5 +1,5 @@
 import { addresses, addressIndex, decode, listenLines, makeCode, RoomDiscovery } from './lanRoom'
-import { createServer, Socket, type Server } from 'node:net'
+import { createServer, isIPv4, Socket, type Server } from 'node:net'
 import { newFight, roster, step, stages, contact, technique, validHero, type DuelEvent, type Fight } from '@shared/pixelDuel'
 
 // 联机使用稳定 ID，双方的本地选人顺序可以不同。
@@ -46,8 +46,28 @@ export class DuelRoom {
     this.discovery = new RoomDiscovery(port, prefix, emit)
   }
 
-  discover() {
-    this.discovery.discover()
+  discover(address?: string) {
+    if (address === undefined) return this.discovery.discover()
+    if (typeof address !== 'string' || !isIPv4(address) || addressIndex(address) < 0) {
+      return this.emit({ type: 'discoveryError', reason: '请输入有效的局域网 IPv4 地址' })
+    }
+    // 广播受限时直接使用对战端口查询，不进入选人流程。
+    const socket = new Socket()
+    const timeout = setTimeout(() => socket.destroy(), 3000)
+    let found = false
+    this.listen(socket, line => {
+      const code = line.slice(prefix.length)
+      if (line.startsWith(prefix) && decode(code) === address) {
+        found = true
+        this.emit({ type: 'nearby', rooms: [{ address, code }] })
+      }
+      socket.destroy()
+    })
+    socket.once('close', () => {
+      clearTimeout(timeout)
+      if (!this.closed && !found) this.emit({ type: 'discoveryError', reason: `${address} 未返回空房，请确认对方已更新并建房，或用房间码加入` })
+    })
+    socket.connect(port, address, () => socket.write(prefix + 'FIND\n'))
   }
 
   close(reason = '') {
@@ -77,7 +97,9 @@ export class DuelRoom {
     const server = this.server = createServer(socket => {
       if (this.closed || this.peer || addressIndex(socket.remoteAddress ?? '') < 0) return socket.destroy()
       this.listen(socket, line => {
+        if (socket.writableEnded) return
         if (socket !== this.peer) {
+          if (!this.peer && line === prefix + 'FIND') return void socket.end(prefix + code + '\n')
           const [version, room, id, list] = line.split(' ')
           if (this.peer || version !== 'MOYU6' || room !== code) return void socket.destroy()
           if (list !== heroList) return void socket.end('roster-mismatch\n')

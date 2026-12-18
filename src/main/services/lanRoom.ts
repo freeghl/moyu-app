@@ -2,7 +2,6 @@ import { createSocket, type Socket as Datagram } from 'node:dgram'
 import { networkInterfaces } from 'node:os'
 import { randomInt } from 'node:crypto'
 import type { Socket } from 'node:net'
-import { networkInterfaces } from 'node:os'
 
 const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
 
@@ -79,6 +78,11 @@ type DiscoveryEvent =
   | { type: 'nearby'; rooms: { address: string; code: string }[] }
   | { type: 'discoveryError'; reason: string }
 
+function broadcastOf(address: string, netmask: string) {
+  const mask = netmask.split('.').map(Number)
+  return address.split('.').map((n, i) => Number(n) | (255 ^ mask[i])).join('.')
+}
+
 export class RoomDiscovery {
   private udp?: Datagram
   private beacon?: NodeJS.Timeout
@@ -120,22 +124,48 @@ export class RoomDiscovery {
       seen.set(from.address, { code, time: Date.now() })
       if (previous?.code !== code) changed = true
     })
+    const targets = new Set(Object.values(networkInterfaces()).flat().flatMap(nic =>
+      nic && !nic.internal && nic.family === 'IPv4' && addressIndex(nic.address) >= 0
+        ? [broadcastOf(nic.address, nic.netmask)] : []))
+    let ticks = 0
+    let canQuery = false
+    const query = () => {
+      for (const target of targets) {
+        // 某张虚拟网卡不可达时仍保留其他网卡的监听。
+        udp.send(prefix + 'FIND', this.port, target, () => {})
+      }
+    }
     this.beacon = setInterval(() => {
+      if (canQuery && ++ticks % 3 === 0) query()
       const count = seen.size
       for (const [ip, room] of seen) if (Date.now() - room.time > 4000) seen.delete(ip)
       if (changed || count !== seen.size) publish()
       changed = false
     }, 1000)
-    udp.bind(this.port)
+    udp.bind(this.port, () => {
+      if (this.udp !== udp) return
+      try {
+        udp.setBroadcast(true)
+        canQuery = true
+        query()
+      } catch {
+        this.emit({ type: 'discoveryError', reason: '无法主动搜索，仍在监听房间广播' })
+      }
+    })
   }
 
   advertise(address: string, code: string) {
     const nic = Object.values(networkInterfaces()).flat().find(i => i?.address === address)
     if (!nic) return this.emit({ type: 'discoveryError', reason: '网卡不可用，请重新选择网卡建房' })
-    const mask = nic.netmask.split('.').map(Number)
-    const broadcast = address.split('.').map((n,i) => Number(n) | (255 ^ mask[i])).join('.')
+    const broadcast = broadcastOf(address, nic.netmask)
     const udp = this.discoverySocket('广播失败，请把房间码发给对手')
-    udp.bind(0, address, () => {
+    // 监听网段广播，查询者从同一端口接收单播回复。
+    udp.on('message', (data, from) => {
+      if (this.udp !== udp || from.port !== this.port || addressIndex(from.address) < 0 ||
+          data.toString() !== this.prefix + 'FIND' || broadcastOf(from.address, nic.netmask) !== broadcast) return
+      udp.send(this.prefix + code, from.port, from.address, () => {})
+    })
+    udp.bind(this.port, () => {
       if (this.udp !== udp) return
       try {
         udp.setBroadcast(true)
