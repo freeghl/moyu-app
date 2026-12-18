@@ -136,7 +136,7 @@ function preview(t: number) {
     demo = newFight(id, (id + 1) % roster.length, stage.value)
     demo.countdown = 0
     demo.players[0].energy = 100
-    const gap = move === 'J' ? 40 : hero.value.reach - 10
+    const gap = move === 'J' ? technique(demo.players[0]).reach * .85 : hero.value.reach - 10
     demo.players[0].x = 240 - gap / 2
     demo.players[1].x = 240 + gap / 2
     demoStart = t

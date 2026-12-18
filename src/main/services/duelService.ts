@@ -1,6 +1,17 @@
+import { nativeImage } from 'electron'
 import { addresses, addressIndex, decode, listenLines, makeCode, RoomDiscovery } from './lanRoom'
 import { createServer, isIPv4, Socket, type Server } from 'node:net'
-import { newFight, roster, step, stages, contact, technique, validHero, type DuelEvent, type Fight } from '@shared/pixelDuel'
+import { newFight, roster, setSpriteReader, step, stages, contact, technique, validHero, type DuelEvent, type Fight } from '@shared/pixelDuel'
+
+const sprites = import.meta.glob<string>([
+  '../../renderer/src/tools/game/pixel-duel/chibi-side.png',
+  '../../renderer/src/tools/game/pixel-duel/hero-*.png',
+  '../../renderer/src/tools/game/pixel-duel/motion-*.png'
+], { eager: true, query: '?asset', import: 'default' })
+setSpriteReader(sheet => {
+  const image = nativeImage.createFromPath(sprites['../../renderer/src/tools/game/pixel-duel/' + sheet])
+  return { width: image.getSize().width, data: image.toBitmap() }
+})
 
 // 联机使用稳定 ID，双方的本地选人顺序可以不同。
 const heroIndex = (id: string) => roster.findIndex(hero => hero.id === id)
