@@ -1,56 +1,11 @@
-import { randomInt } from 'node:crypto'
+import { addresses, addressIndex, decode, listenLines, makeCode } from './lanRoom'
 import { createServer, Socket, type Server } from 'node:net'
-import { networkInterfaces } from 'node:os'
 import { newFight, roster, step, stages, contact, technique, validHero, type DuelEvent, type Fight } from '@shared/pixelDuel'
 
 // 联机使用稳定 ID，双方的本地选人顺序可以不同。
 const heroIndex = (id: string) => roster.findIndex(hero => hero.id === id)
 const heroList = roster.map(hero => hero.id).sort().join(',')
 const port = 43990
-const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
-
-// 25 位私网地址索引 + 15 位随机房间标识，无需广播发现。
-const ranges = [
-  [0x0a000000, 2 ** 24],
-  [0xac100000, 2 ** 20],
-  [0xc0a80000, 2 ** 16]
-]
-
-function addressIndex(address: string) {
-  const ip = address.split('.').reduce((n, part) => n * 256 + Number(part), 0)
-  let offset = 0
-  for (const [base, size] of ranges) {
-    if (ip >= base && ip < base + size) return offset + ip - base
-    offset += size
-  }
-  return -1
-}
-
-export function addresses() {
-  return Object.entries(networkInterfaces()).flatMap(([name, list]) =>
-    (list ?? []).filter(i => !i.internal && i.family === 'IPv4' && addressIndex(i.address) >= 0)
-      .map(i => ({ name, address: i.address }))
-  )
-}
-
-function makeCode(address: string) {
-  let value = addressIndex(address) * 32768 + randomInt(32768)
-  let code = ''
-  for (let i = 0; i < 8; i++) {
-    code = alphabet[value % 32] + code
-    value = Math.floor(value / 32)
-  }
-  return code
-}
-
-function decode(code: string) {
-  if (typeof code !== 'string' || code.length !== 8 || [...code].some(c => !alphabet.includes(c))) return
-  let index = Math.floor([...code].reduce((v, c) => v * 32 + alphabet.indexOf(c), 0) / 32768)
-  for (const [base, size] of ranges) {
-    if (index < size) return [24, 16, 8, 0].map(bits => ((base + index) >>> bits) & 255).join('.')
-    index -= size
-  }
-}
 
 function validFrame(f: Fight) {
   return Number.isInteger(f.stage) && !!stages[f.stage] && typeof f.choosing === 'boolean'
@@ -59,7 +14,7 @@ function validFrame(f: Fight) {
     && [f.round, f.ending, f.tick, f.cut, f.slow, f.ping].every(Number.isInteger)
     && [0,1].includes(f.caster)
     && Number.isInteger(f.time) && Number.isInteger(f.countdown)
-    && Number.isInteger(f.freeze) && f.freeze >= 0 && f.freeze <= 7
+    && Number.isInteger(f.freeze) && f.freeze >= 0 && f.freeze <= 9
     && ['', '平局', '1P 获胜', '2P 获胜'].includes(f.result)
     && Array.isArray(f.players) && f.players.length === 2
     && f.players.every(p => validHero(p.hero) && [0,1,2].includes(p.chain) && [0, 1, 2, 3].includes(p.move)
@@ -97,32 +52,10 @@ export class DuelRoom {
 
   private listen(socket: Socket, receive: (line: string) => void) {
     this.sockets.add(socket)
-    socket.setNoDelay(true)
-    const timeout = setTimeout(() => socket.destroy(), 5000)
-    socket.on('error', () => socket.destroy())
+    listenLines(socket, receive)
     socket.on('close', () => {
-      clearTimeout(timeout)
       this.sockets.delete(socket)
       if (socket === this.peer) this.close(this.timer ? '对方已断开' : '连接失败，请检查房间码、局域网和防火墙')
-    })
-    let buffer = ''
-    socket.setEncoding('utf8')
-    socket.on('data', chunk => {
-      buffer += chunk
-      let end: number
-      while ((end = buffer.indexOf('\n')) >= 0) {
-        if (end > 4096) return socket.destroy()
-        const line = buffer.slice(0, end)
-        buffer = buffer.slice(end + 1)
-        try {
-          receive(line)
-          timeout.refresh()
-        } catch {
-          return socket.destroy()
-        }
-        if (socket.destroyed) return
-      }
-      if (buffer.length > 4096) socket.destroy()
     })
   }
 
@@ -136,7 +69,7 @@ export class DuelRoom {
       this.listen(socket, line => {
         if (socket !== this.peer) {
           const [version, room, id, list] = line.split(' ')
-          if (this.peer || version !== 'MOYU4' || room !== code) return void socket.destroy()
+          if (this.peer || version !== 'MOYU5' || room !== code) return void socket.destroy()
           if (list !== heroList) return void socket.end('roster-mismatch\n')
           const guest = heroIndex(id)
           if (!validHero(guest)) return void socket.destroy()
@@ -184,7 +117,7 @@ export class DuelRoom {
       this.emit({ type: 'frame', fight })
       this.timer ??= setInterval(() => socket.write(this.inputs[0] + '\n'), 1000)
     })
-    socket.connect(port, address, () => socket.write('MOYU4 ' + code + ' ' + roster[hero].id + ' ' + heroList + '\n'))
+    socket.connect(port, address, () => socket.write('MOYU5 ' + code + ' ' + roster[hero].id + ' ' + heroList + '\n'))
   }
 
   private setInput(side: number, mask: number) {

@@ -1,4 +1,4 @@
-export const keys = { KeyA: 1, KeyD: 2, KeyS: 4, KeyK: 8, KeyJ: 16, KeyU: 32, KeyL: 64, KeyI: 128, KeyO: 256 }
+export const keys = { KeyA: 1, KeyD: 2, KeyS: 4, KeyK: 8, KeyJ: 16, KeyU: 32, KeyL: 64, KeyO: 256 }
 
 const heroes = {
   chiyan: {
@@ -46,9 +46,29 @@ export type DuelEvent =
 
 export const stages = ['落日天台', '霓虹雨巷', '樱庭春晓', '雪岭神社']
 
-function fighter(hero: number, x: number, dir: number) {
+// 各场景沿水平轴的地面折线，碰撞与绘制共用。
+export const terrain: [number, number][][] = [
+  [[0, 14], [58, 14], [106, 0], [374, 0], [422, 14], [480, 14]],
+  [[0, 0], [134, 0], [192, 18], [288, 18], [346, 0], [480, 0]],
+  [[0, 0], [48, 0], [92, 16], [132, 16], [180, 0], [300, 0], [348, 16], [388, 16], [432, 0], [480, 0]],
+  [[0, 22], [92, 22], [208, 0], [272, 0], [388, 22], [480, 22]]
+]
+
+export function floorAt(stage: number, x: number) {
+  const points = terrain[stage]
+  for (let i = 1; i < points.length; i++) {
+    const [end, height] = points[i]
+    const [start, base] = points[i - 1]
+    if (x <= end) return base + (height - base) * (x - start) / (end - start)
+  }
+  return points[points.length - 1][1]
+}
+
+function fighter(hero: number, x: number, dir: number, stage: number) {
+  const floor = floorAt(stage, x)
   return {
-    hero, x, dir, y: 0, vy: 0, vx: 0, hp: 100, energy: 40,
+    hero, x, dir, floor, y: floor, vy: 0, vx: 0, hp: 100, energy: 40,
+    backTap: 0, backKey: 0, backHeld: false, launcher: false, heavy: false, queuedJab: false,
     attack: 0, move: 0, level: 0, stun: 0, guard: 0, guardAge: 0, block: 0,
     dash: 0, cooldown: 0, moving: false, spark: 0, impact: 0, impactLevel: 0,
     previous: 0, buffer: 0, ttl: 0, chain: 0, confirmed: false, double: false,
@@ -61,7 +81,7 @@ function fighter(hero: number, x: number, dir: number) {
 
 export function newFight(first = 0, second = 1, stage = 0) {
   return {
-    players: [fighter(first, 115, 1), fighter(second, 365, -1)], stage,
+    players: [fighter(first, 115, 1, stage), fighter(second, 365, -1, stage)], stage,
     time: 3600, countdown: 180, freeze: 0, result: '', wins: [0, 0],
     round: 1, ending: 0, slow: 0, tick: 0, cut: 0, caster: 0,
     choosing: false, ready: [false, false], ping: -1
@@ -71,32 +91,51 @@ export function newFight(first = 0, second = 1, stage = 0) {
 export type Fight = ReturnType<typeof newFight>
 export type Player = ReturnType<typeof fighter>
 
-export const contact = 14
+export const contact = 18
 const moves = [
-  { level: 0, reach: 49, windup: 5, damage: 5, lift: 0 },
+  { level: 0, reach: 49, windup: 7, damage: 5, lift: 0 },
   { level: 2, reach: 59, windup: 13, damage: 10, lift: 2 },
   { level: 1, reach: 51, windup: 7, damage: 11, lift: 0 },
-  { level: 0, reach: 54, windup: 5, damage: 6, lift: 0 },
-  { level: 0, reach: 58, windup: 7, damage: 8, lift: 5 }
+  { level: 0, reach: 54, windup: 9, damage: 6, lift: 0 },
+  { level: 0, reach: 58, windup: 12, damage: 10, lift: 4 },
+  { level: 0, reach: 55, windup: 10, damage: 7, lift: 6 }
 ]
 export function technique(p: Player) {
-  if (p.move !== 3) return moves[p.chain ? p.chain + 2 : p.move]
+  if (p.move !== 3) return moves[p.launcher ? 5 : p.chain ? p.chain + 2 : p.move]
   const base = roster[p.hero]
   return p.super ? { ...base, reach: base.reach + 46, damage: 36, windup: 16 } : base
 }
 
 function collect(p: Player, input: number) {
+  const back = p.dir === 1 ? keys.KeyA : keys.KeyD
+  const direction = input & (keys.KeyA | keys.KeyD)
+  if (p.backKey !== back) {
+    p.backHeld = false
+    p.backTap = 0
+    p.backKey = back
+  }
+  if (direction !== back) {
+    p.backHeld = false
+    if (direction) p.backTap = 0
+  } else if (!(p.previous & back)) {
+    p.backHeld = !!p.backTap
+    p.backTap = p.backHeld ? 0 : 16
+  }
+  if (p.backTap) p.backTap--
   const tap = input & ~p.previous & (keys.KeyJ | keys.KeyU | keys.KeyO | keys.KeyK | keys.KeyL)
   p.previous = input
   if (tap) {
-    p.buffer = tap | (input & keys.KeyS)
-    p.ttl = 9
+    p.queuedJab = tap === keys.KeyJ && !!(p.buffer & keys.KeyJ) && p.move === 0 &&
+      !p.chain && !!p.attack && !(input & (keys.KeyS | keys.KeyA | keys.KeyD))
+    const chase = p.launcher && p.attack && (tap & (keys.KeyK | keys.KeyJ))
+    p.buffer = tap | (chase ? p.buffer & (keys.KeyK | keys.KeyJ) : 0) | (input & (keys.KeyS | keys.KeyA | keys.KeyD))
+    p.ttl = 14
   }
 }
 
 export const dashCooldown = 36
 export const dodging = (p: Player) => p.dash > 2
-const invulnerable = (p: Player) => dodging(p) || p.wake > 0 || (!!p.down && !p.y)
+const invulnerable = (p: Player) => dodging(p) || p.wake > 0 || (!!p.down && p.y === p.floor)
 export const perfectGuard = (p: Player) => !!p.guard && p.guardAge <= 5 && !p.block
 
 function move(p: Player, other: Player, input: number) {
@@ -106,57 +145,63 @@ function move(p: Player, other: Player, input: number) {
   }
   if (p.burn && p.burn % 30 === 0) p.hp = Math.max(1, p.hp - 1)
   if (p.wake) p.wake--
-  if (p.down && !p.y && !p.vy && --p.down === 0) p.wake = 12
+  const grounded = p.y === p.floor
+  if (p.down && grounded && !p.vy && --p.down === 0) p.wake = 12
   if (!p.combo) p.hits = p.total = 0
-  p.energy = Math.min(100, p.energy + 0.12)
+  p.energy = Math.min(100, p.energy + 0.09)
   const walk = Number(!!(input & keys.KeyD)) - Number(!!(input & keys.KeyA))
   const low = !!(input & keys.KeyS)
   const free = !p.stun && !p.dash && !p.block && !p.down && !p.ice
-  const cancel = p.confirmed && p.attack > 0 && p.attack <= contact - 2 && p.move !== 3
+  const cancel = p.confirmed && p.attack > 0 && p.attack <= contact - 4 && p.move === 0 && p.chain < 2
   const oldGuard = p.guard
   if (!p.block) p.guard = 0
-  else if (oldGuard && (low || input & keys.KeyI)) p.guard = low ? 2 : 1
+  else if (oldGuard && (low || p.backHeld)) p.guard = low ? 2 : 1
   p.moving = false
   const cmd = p.buffer
-  const jump = !!(cmd & keys.KeyK) && (!p.y || (roster[p.hero].id === 'qingheng' && !p.double))
+  const jump = !!(cmd & keys.KeyK) && (grounded || (roster[p.hero].id === 'qingheng' && !p.double))
   const ultimate = !!(cmd & keys.KeyO) && p.energy >= 100
-  const skill = !p.y && (ultimate || !!(cmd & keys.KeyU) && p.energy >= 40)
-  const follow = cancel && p.move === 0 && p.chain < 2 && !!(cmd & keys.KeyJ)
+  const skill = grounded && (ultimate || !!(cmd & keys.KeyU) && p.energy >= 40)
+  const follow = cancel && !p.launcher && !!(cmd & keys.KeyJ)
   if (free && (!p.attack || (cancel && (skill || follow || jump)))) {
     if (jump && !skill) {
-      p.double = !!p.y
-      p.vy = p.double ? 5.3 : 7
+      p.double = !grounded
+      p.vy = p.double ? 4.7 : 6
       p.attack = 0
       p.vx = walk * 2
       p.buffer = 0
     }
-    const air = p.y > 0 || p.vy > 0
+    const air = !grounded || p.vy > 0
     if (skill || cmd & keys.KeyJ) {
+      // 二拳接技能缩短前摇，避免延长硬直导致首拳循环。
+      const link = skill && !ultimate && cancel && !p.launcher && p.chain === 1
       p.wake = 0
       p.move = skill ? 3 : air ? 2 : (cmd & keys.KeyS) ? 1 : 0
       p.chain = follow && !p.move ? p.chain + 1 : 0
+      p.launcher = p.chain === 1 && !!(cmd & (p.dir === 1 ? keys.KeyD : keys.KeyA))
       p.super = ultimate && skill
       p.confirmed = false
       const tech = technique(p)
       p.level = tech.level
-      p.attack = contact + tech.windup
-      p.buffer = 0
-      p.vx = air ? walk * 2 : p.chain ? p.dir * 2.4 : 0
+      p.attack = contact + (link ? Math.min(16, tech.windup) : tech.windup)
+      p.buffer = p.queuedJab && p.chain === 1 && !p.launcher ? keys.KeyJ : 0
+      if (p.buffer) p.ttl = 15
+      p.queuedJab = false
+      p.vx = air ? walk * 1.6 : follow ? p.dir * 2.6 : 0
       if (skill) {
         p.energy -= ultimate ? 100 : 40
         p.aim = Math.min(tech.reach, Math.abs(other.x - p.x))
-        p.aimY = other.y
+        p.aimY = other.y - p.y
       }
     } else if (cmd & keys.KeyL && !p.cooldown) {
       p.dash = 8
       p.cooldown = dashCooldown
-      p.vx = (walk || p.dir) * 8
+      p.vx = (walk || p.dir) * 6.5
       p.buffer = 0
-    } else if (!air && (low || input & keys.KeyI)) {
+    } else if (!air && (low || p.backHeld)) {
       p.guard = low ? 2 : 1
     } else {
       p.moving = !!walk
-      p.x += walk * 2.5
+      p.x += walk * 1.85
     }
   }
   if (p.ttl && --p.ttl === 0) p.buffer = 0
@@ -164,9 +209,14 @@ function move(p: Player, other: Player, input: number) {
   p.guardAge = p.guard ? (oldGuard ? p.guardAge + 1 : 1) : 0
   p.x += p.vx
   if (!p.dash) p.vx *= .76
-  p.y = Math.max(0, Math.min(100, p.y + p.vy))
-  p.vy = p.y ? p.vy - .36 : 0
-  if (!p.y) p.double = false
+}
+
+function land(p: Player, stage: number) {
+  const grounded = p.y === p.floor && !p.vy
+  p.floor = floorAt(stage, p.x)
+  p.y = grounded ? p.floor : Math.max(p.floor, Math.min(108, p.y + p.vy))
+  p.vy = p.y > p.floor ? p.vy - .28 : 0
+  if (p.y === p.floor) p.double = false
 }
 
 function rewardParry(target: Player) {
@@ -198,6 +248,7 @@ function launchPup(p: Player, target: Player) {
   p.pupHit = true
   p.pup = 16
   p.pupX = target.x
+  target.heavy = true
   target.spark = 17
   target.impactLevel = 1
   const guarded = target.guard === 1
@@ -241,6 +292,7 @@ function assistAttack(p: Player, target: Player) {
   p.assistCd = star ? 72 : 64
   if (invulnerable(target) || target.down || (star && Math.abs(target.x - p.x) > starSpirit.reach)) return
   p.assistHit = 12
+  target.heavy = false
   const guarded = target.guard === 1
   target.spark = 17
   target.impactLevel = 1
@@ -266,7 +318,7 @@ function ability(p: Player, target: Player) {
   }
   if (roster[p.hero].id === 'feiying') {
     p.aim += Math.max(-5, Math.min(5, Math.min(reach, distance) - p.aim))
-    p.aimY += Math.max(-4, Math.min(4, target.y - p.aimY))
+    p.aimY += Math.max(-4, Math.min(4, target.y - p.y - p.aimY))
   }
   if (p.attack !== contact + 3) return
   if (roster[p.hero].id === 'binglan') {
@@ -293,9 +345,9 @@ function strike(p: Player, target: Player) {
   const distance = Math.abs(target.x - p.x)
   if (p.move === 3 && roster[p.hero].id === 'claude') return Math.abs(target.x - p.aim) <= starRadius(p)
   if (distance > technique(p).reach) return false
-  if (p.move === 3 && roster[p.hero].id === 'feiying') return Math.abs(p.aim - distance) <= 21 && Math.abs(target.y - p.aimY) <= 30
-  if (p.level === 2) return target.y < 9
-  if (p.move === 2) return p.y >= target.y - 20 && p.y <= target.y + 50
+  if (p.move === 3 && roster[p.hero].id === 'feiying') return Math.abs(p.aim - distance) <= 21 && Math.abs(target.y - p.y - p.aimY) <= 30
+  if (p.level === 2) return target.y - target.floor < 9 && target.y - p.y < (p.move === 1 ? 12 : 26)
+  if (p.move === 2) return p.y >= target.y - 32 && p.y <= target.y + 50
   return Math.abs(p.y - target.y) < (p.move === 3 && roster[p.hero].id === 'chiyan' ? 68 : 39)
 }
 
@@ -306,6 +358,7 @@ function hit(p: Player, target: Player, attack: number) {
   target.spark = 17
   target.impactLevel = p.level
   target.impact = perfect ? 4 : guarded ? 3 : target.guard ? 2 : 1
+  target.heavy = false
   if (guarded) {
     if (perfect) {
       rewardParry(target)
@@ -321,6 +374,7 @@ function hit(p: Player, target: Player, attack: number) {
   const { damage, lift } = technique(p)
   const count = strikes(p)
   const last = contact - attack === (count - 1) * 3
+  target.heavy = last && (special || p.launcher || p.chain === 2 || p.move !== 0)
   const amount = Math.floor(damage / count) + (last ? damage % count : 0) + (p.counter ? 4 : 0)
     + (roster[p.hero].id === 'deepseek' && p.move === 0 && p.chain === 2 && last ? 3 : 0)
   p.counter = 0
@@ -340,16 +394,16 @@ function hit(p: Player, target: Player, attack: number) {
     const room = p.dir > 0 ? 462 - target.x : target.x - 18
     p.vx = -p.dir * Math.max(0, 10 - room * .24)
   }
-  target.stun = special ? 21 : 15
+  target.stun = p.launcher ? 32 : p.move === 0 && p.chain === 1 ? 23 : 21
   target.counter = 0
   target.ice = 0
   if (last) {
     if (special && roster[p.hero].id === 'chiyan') target.burn = 121
     if (special && roster[p.hero].id === 'binglan') target.ice = 34
     else if (lift) target.vy = lift
-    if (p.chain === 2 || p.move === 1 || (special && roster[p.hero].id !== 'binglan')) target.down = 17
+    if (p.launcher || p.chain === 2 || p.move === 1 || (special && roster[p.hero].id !== 'binglan')) target.down = 17
   }
-  return last ? special ? 7 : 3 : 2
+  return last ? target.heavy ? 9 : p.chain ? 6 : 5 : 3
 }
 
 function finish(f: Fight) {
@@ -370,8 +424,7 @@ export function step(f: Fight, inputs: number[], training = false) {
       for (const p of f.players) {
         p.x = Math.min(462, Math.max(18, p.x + p.vx))
         p.vx *= .78
-        p.y = Math.max(0, p.y + p.vy)
-        p.vy = p.y ? p.vy - .36 : 0
+        land(p, f.stage)
         p.attack = Math.max(0, p.attack - 1)
         p.spark = Math.max(0, p.spark - 1)
         p.blink = Math.max(0, p.blink - 1)
@@ -419,7 +472,7 @@ export function step(f: Fight, inputs: number[], training = false) {
     ability(p, target)
     if (p.wall) {
       const gap = (target.x - p.wallX) * p.wallSide
-      if (target.y >= 36 || target.blink) p.wallSide = Math.sign(target.x - p.wallX) || p.wallSide
+      if (target.y - target.floor >= 36 || target.blink) p.wallSide = Math.sign(target.x - p.wallX) || p.wallSide
       else if (gap < 10) target.x = p.wallX + p.wallSide * 10
     }
   }
@@ -432,6 +485,8 @@ export function step(f: Fight, inputs: number[], training = false) {
   }
   left.dir = 1
   right.dir = -1
+  land(a, f.stage)
+  land(b, f.stage)
   const first = strike(a, b)
   const second = strike(b, a)
   const secondAttack = b.attack

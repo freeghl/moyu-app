@@ -73,6 +73,15 @@ export interface AiAPI {
 }
 
 export interface AppAPI {
+  arena: {
+    discover: () => void
+    addresses: () => Promise<{ name: string; address: string }[]>
+    host: (address: string) => void
+    join: (code: string) => void
+    input: (control: import('./pulseArena').Control) => void
+    leave: () => void
+    onEvent: (callback: (event: import('./pulseArena').ArenaEvent) => void) => () => void
+  }
   agents: import('./agent').AgentAPI
   duel: {
     addresses: () => Promise<{ name: string; address: string }[]>

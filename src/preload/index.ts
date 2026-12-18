@@ -19,6 +19,15 @@ const api: AppAPI = {
     decide: (input) => ipcRenderer.invoke('agents:decide', input),
     onChange: (fn) => subscribe('agents:change', fn)
   },
+  arena: {
+    discover: () => ipcRenderer.send('arena:discover'),
+    addresses: () => ipcRenderer.invoke('duel:addresses'),
+    host: address => ipcRenderer.send('arena:host', address),
+    join: code => ipcRenderer.send('arena:join', code),
+    input: control => ipcRenderer.send('arena:input', control),
+    leave: () => ipcRenderer.send('arena:leave'),
+    onEvent: callback => subscribe('arena:event', callback)
+  },
   duel: {
     addresses: () => ipcRenderer.invoke('duel:addresses'),
     host: (address, hero) => ipcRenderer.send('duel:host', address, hero),
