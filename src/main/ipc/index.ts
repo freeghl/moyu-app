@@ -4,6 +4,7 @@ import { registerPreferencesIpc } from './preferencesIpc'
 import { registerBackgroundIpc } from './backgroundIpc'
 import { registerSystemIpc } from './systemIpc'
 import { registerAiIpc } from './aiIpc'
+import { registerAgentIpc } from './agentIpc'
 import { registerTimeCoachIpc } from './timeCoachIpc'
 import { registerHoverVideoIpc } from './hoverVideoIpc'
 import { registerWallpaperIpc } from './wallpaperIpc'
@@ -26,6 +27,7 @@ export function registerAllIpc(): void {
   registerUpdateIpc()
   registerCleanerIpc()
   registerAiIpc()
+  registerAgentIpc()
   registerTimeCoachIpc()
   registerIdeaIpc()
 }

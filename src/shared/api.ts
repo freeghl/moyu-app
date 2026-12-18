@@ -73,6 +73,7 @@ export interface AiAPI {
 }
 
 export interface AppAPI {
+  agents: import('./agent').AgentAPI
   duel: {
     addresses: () => Promise<{ name: string; address: string }[]>
     host: (address: string, hero: number) => void

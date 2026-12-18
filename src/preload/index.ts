@@ -11,6 +11,14 @@ function subscribe<T>(channel: string, callback: (payload: T) => void): () => vo
 }
 
 const api: AppAPI = {
+  agents: {
+    load: () => ipcRenderer.invoke('agents:load'),
+    pick: (kind, root) => ipcRenderer.invoke('agents:pick', kind, root),
+    save: (space) => ipcRenderer.invoke('agents:save', space),
+    start: (mission) => ipcRenderer.invoke('agents:start', mission),
+    decide: (input) => ipcRenderer.invoke('agents:decide', input),
+    onChange: (fn) => subscribe('agents:change', fn)
+  },
   duel: {
     addresses: () => ipcRenderer.invoke('duel:addresses'),
     host: (address, hero) => ipcRenderer.send('duel:host', address, hero),
