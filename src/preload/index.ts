@@ -32,7 +32,7 @@ const api: AppAPI = {
     onEvent: callback => subscribe('arena:event', callback)
   },
   duel: {
-    discover: () => ipcRenderer.send('duel:discover'),
+    discover: address => ipcRenderer.send('duel:discover', address),
     addresses: () => ipcRenderer.invoke('duel:addresses'),
     host: (address, hero) => ipcRenderer.send('duel:host', address, hero),
     join: (code, hero) => ipcRenderer.send('duel:join', code, hero),
