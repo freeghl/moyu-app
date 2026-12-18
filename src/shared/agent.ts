@@ -33,6 +33,7 @@ export interface ModelChoice {
 
 export interface AgentRole {
   choice?: ModelChoice
+  backup?: string
   name: string
   engine: string
   prompt: string
@@ -94,10 +95,17 @@ export interface GitRequest {
   message?: string
 }
 
+export type Difficulty = 'simple' | 'normal' | 'complex'
+
 export interface Mission {
   commanderChoice?: ModelChoice
   commander?: string
   orders?: TeamOrder[]
+  difficulty?: Difficulty
+  models?: Partial<Record<SubscriptionProvider, string>>
+  chatTeam?: string
+  chatRole?: number
+  chatEngine?: string
   gitTask?: GitTask
   directProject?: number
   space: Workspace
@@ -127,7 +135,7 @@ export interface Step {
   result?: string
 }
 
-export type Phase = 'planning' | 'question' | 'approval' | 'executing' | 'checkpoint' |
+export type Phase = 'chatting' | 'chatReady' | 'planning' | 'question' | 'approval' | 'executing' | 'checkpoint' |
   'reviewing' | 'acceptance' | 'paused' | 'failed' | 'done' | 'cancelled'
 
 export interface AgentCall {
@@ -158,9 +166,26 @@ export interface ProjectGit {
   commit?: string
 }
 
+export interface AgentTurn {
+  role: number
+  at: number
+  engine: string
+  name: string
+  model?: string
+  scope: string
+  request: string
+  thread?: string
+  prompt: string
+  question?: string
+  answer?: string
+  error?: string
+}
+
 export interface Job extends Mission {
   groups?: TeamGroup[]
   dispatch?: (Step & { workers?: Step[] })[]
+  turns?: AgentTurn[]
+  chat?: { role: number; text: string; previous: Phase; error: string }
   git?: ProjectGit[]
   engines?: AgentEngine[]
   output?: string
@@ -179,8 +204,9 @@ export interface Job extends Mission {
   revisions: number
 }
 
-export type Action = 'continue' | 'cancel' | 'pause' | 'revise' | 'accept' | 'remove'
+export type Action = 'backup' | 'chat' | 'continue' | 'cancel' | 'pause' | 'revise' | 'accept' | 'remove'
 export interface Decision {
+  role?: number
   engines?: string[]
   id: string
   version: number
@@ -199,6 +225,15 @@ export interface AgentState {
 }
 
 export type SubscriptionProvider = 'codex' | 'agy'
+export interface SubscriptionItem {
+  id: SubscriptionProvider
+  name: string
+  loading: boolean
+  catalog?: AgentModel[]
+  data?: AgentSubscription
+  updated?: string
+}
+
 export interface AgentSubscription {
   models?: string[]
   plan?: string

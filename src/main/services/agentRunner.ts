@@ -25,13 +25,15 @@ export function engineById(id: string, engines: AgentEngine[]): AgentEngine {
 
 export async function runAgent(config: AgentEngine, prompt: string, signal: AbortSignal,
   emit: (text: string) => void, project?: string, observe?: (data: unknown) => void, activity?: () => void,
-  choice?: ModelChoice) {
+  choice?: ModelChoice, thread?: string) {
   signal.throwIfAborted()
   let result = ''
   if (config.kind === 'cli') {
     if (project && realpathSync.native(project) !== project) throw Error('项目路径已发生变化')
     const direct = project && templates.some(t => t.id === config.id)
-    const args = withModel(config.id, direct ? projectArgs(config.id) : config.args, choice)
+    const args = withModel(config.id, direct ? projectArgs(config.id) : [...config.args], choice)
+    // Keep sandbox and tool restrictions on the parent exec command.
+    if (config.id === 'codex' && thread) args.splice(-1, 0, 'resume', thread)
     result = await callCli({ ...config, args }, prompt, signal, emit, project, observe, activity)
   } else if (config.kind === 'http') {
     const stream = config.output === 'stream'

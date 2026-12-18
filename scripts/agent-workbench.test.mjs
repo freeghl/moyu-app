@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { snapshot, applySources } from '../src/main/services/agentFiles.ts'
-import { composeTeams, parallelCount, agentPrompt, currentRole, receive, updateAssignments } from '../src/main/services/agentWorkflow.ts'
+import { composeTeams, parallelCount, agentPrompt, currentRole, prepareTurn, receive, updateAssignments } from '../src/main/services/agentWorkflow.ts'
 import { agentEnvironment, expandArgs, extract, httpBody, validateEngine } from '../src/main/services/agentProtocol.ts'
 import { blankEngine, templates, projectArgs } from '../src/shared/agentEngines.ts'
 import { cliModels, codexModels, withModel } from '../src/shared/agentModels.ts'
@@ -441,6 +441,36 @@ test('manual orders override proposed tasks and serialize team work', t => {
   receive(j, split(4))
   assert.deepEqual(j.steps[2].dependsOn, [2])
   assert.equal(parallelCount(j), 1)
+})
+
+test('parallel turns use their own file allocation and prefer explicit models', t => {
+  const j = multiTeam(t, 'auto')
+  receive(j, teamPlan())
+  assert.equal(prepareTurn(j, 1, 'codex', 'Codex', false).scope, '[0]')
+  receive(j, split(2))
+  receive(j, split(4))
+  j.models = { codex: 'automatic' }
+  j.space.roles[4].choice = { model: 'explicit' }
+  const first = prepareTurn(j, 2, 'codex', 'Codex', false, 0)
+  const second = prepareTurn(j, 4, 'codex', 'Codex', false, 1)
+  assert.equal(first.model, 'automatic')
+  assert.equal(second.model, 'explicit')
+  assert.equal(second.scope, '[1]')
+  assert.doesNotMatch(first.prompt, /dir\/new.ts/)
+  assert.match(second.prompt, /dir\/new.ts/)
+})
+
+test('private chat isolates commander history and resumes its own thread', t => {
+  const j = multiTeam(t)
+  const lead = prepareTurn(j, 0, 'codex', 'Codex', false)
+  j.turns = [{ ...lead, thread: 'planning' }]
+  j.chat = { role: 0, text: 'question' }
+  const chat = prepareTurn(j, 0, 'codex', 'Codex', false)
+  assert.equal(chat.thread, undefined)
+  j.turns.push({ ...chat, thread: 'private' })
+  assert.equal(prepareTurn(j, 0, 'codex', 'Codex', false).thread, 'private')
+  delete j.chat
+  assert.equal(prepareTurn(j, 0, 'codex', 'Codex', false).thread, 'planning')
 })
 
 test('parallel work respects file overlap, direct mode and partial completion', t => {

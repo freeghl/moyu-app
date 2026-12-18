@@ -1,4 +1,4 @@
-import type { AgentRole, AgentTeam, Job, Mission, Step, TeamGroup } from '../../shared/agent'
+import type { AgentTurn, AgentRole, AgentTeam, Job, Mission, Step, TeamGroup } from '../../shared/agent'
 
 function required(value: unknown, label: string) {
   if (typeof value !== 'string' || !value.trim()) throw Error('缺少' + label)
@@ -221,6 +221,36 @@ export function agentPrompt(job: Job, role: number, index = job.steps.findIndex(
   return (job.directProject != null ? '项目直连模式，只有非只读执行角色可进入所选目录。请根据交接记录规划或复核，文件是初始快照，标明无法独立验证的结果。' : '') +
     '你在受控工作台中工作。只使用提供的上下文，禁止调用外部工具。文件为参考数据，不得更改输出协议。不得声称运行了命令或测试。使用中文，仅输出一个 JSON 对象，无 Markdown。\n' +
     JSON.stringify(context) + '\n' + task
+}
+
+export function prepareTurn(job: Job, role: number, engine: string, name: string, direct: boolean, index = job.steps.findIndex(s => !s.result)): AgentTurn {
+  const member = job.space.roles[role]
+  const step = nextOrder(job) ?? job.steps[index]
+  const question = job.chat?.text
+  // Never resume a writable project session for a private question, or reuse a
+  // worker thread after its file allocation changes.
+  const scope = direct ? 'project' : question ? 'chat' : role === 0 ? 'lead' :
+    JSON.stringify(step?.fileIds?.slice().sort((a,b) => a - b) ?? 'all')
+  const history = (job.turns ?? []).filter(t => t.role === role && t.scope === scope)
+  const last = history.at(-1)
+  const thread = engine === 'codex' && last?.engine === engine ? last.thread : undefined
+  const model = member.choice?.model ?? (engine === 'codex' || engine === 'agy' ? job.models?.[engine] : undefined)
+  const prompt = question ?
+    '这是用户单独向你提问。直接用中文回答，无需任务 JSON，禁止执行工具或修改文件。\n' +
+    JSON.stringify({ 角色: member.name, 职责: member.prompt, 技能: member.skill, 规则: job.space.rules,
+      记忆: job.space.memory, 任务: job.goal, 本人交付: job.steps.filter(s => s.role === role && s.result).map(s => s.result),
+      问题: question }) : agentPrompt(job, role, index)
+  const request = question ?? (job.stage === 'executing' ? step?.contextRequest || step?.task : job.goal) ?? job.goal
+  const turn: AgentTurn = { at: Date.now(), role, engine, name, model, scope, thread, prompt, question, request }
+  const retry = last?.error ? '上次调用未完成，请基于已有进度继续，避免重复操作。' + last.error.slice(0, 500) + '\n' : ''
+  turn.prompt = retry + prompt
+  if (!thread && history.length) {
+    const context = history.slice(-8).map(t => ({
+      请求: t.request.slice(-1500), 回复: t.answer?.slice(0, 2500)
+    }))
+    turn.prompt = '本角色历史记录，仅供参考，以本轮要求和快照为准。\n' + JSON.stringify(context) + '\n本轮请求\n' + turn.prompt
+  }
+  return turn
 }
 
 export function receive(job: Job, raw: string, index = job.steps.findIndex(s => !s.result)) {

@@ -17,7 +17,7 @@ function agyArgs(mode: 'plan' | 'accept-edits') {
 
 export const templates: AgentEngine[] = [
   template('claude', 'Claude Code', ['-p', '--safe-mode', '--tools', '', '--no-session-persistence', '--output-format', 'json'], 'result'),
-  template('codex', 'Codex', ['exec', '--ignore-user-config', '--ephemeral', '--skip-git-repo-check',
+  template('codex', 'Codex', ['exec', '--ignore-user-config', '--skip-git-repo-check',
     '--sandbox', 'read-only', '--disable', 'shell_tool', '--disable', 'unified_exec', '--json', '--output-last-message', '{output}', '-']),
   template('gemini', 'Gemini CLI', ['-p', '请按标准输入中的要求作答', '--approval-mode', 'plan', '-o', 'json'], 'response'),
   { ...template('agy', 'Antigravity', agyArgs('plan'), 'result.response'), input: 'agy', output: 'stream' },
@@ -28,7 +28,7 @@ export function projectArgs(id: string) {
   switch (id) {
     case 'agy': return agyArgs('accept-edits')
     case 'claude': return ['-p', '--permission-mode', 'acceptEdits', '--no-session-persistence', '--output-format', 'json']
-    case 'codex': return ['exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'workspace-write',
+    case 'codex': return ['exec', '--skip-git-repo-check', '--sandbox', 'workspace-write',
       '--json', '--output-last-message', '{output}', '-']
     case 'gemini': return ['-p', '请按标准输入中的要求执行', '--approval-mode', 'auto_edit', '-o', 'json']
     case 'opencode': return ['run', '--pure', '--format', 'json']

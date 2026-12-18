@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import initSqlJs from 'sql.js'
 import type { GitRequest, AgentTeam, AgentCall, AgentEngine, AgentState, Decision, Job, Mission, Workspace } from '../../shared/agent'
-import { parallelCount, composeTeams, agentPrompt, currentRole, receive, updateAssignments } from './agentWorkflow'
+import { parallelCount, composeTeams, prepareTurn, currentRole, receive, updateAssignments } from './agentWorkflow'
 import { applySources, snapshot } from './agentFiles'
 import { availableAgents, engineById, runAgent } from './agentRunner'
 import { recordUsage } from './agentUsage'
@@ -28,10 +28,25 @@ export async function openWorkbench(notify: (state: AgentState) => void,
   state.engines ??= []
   state.available = availableAgents(state.engines)
   const active = new Map<string, AbortController>()
-  const running = (job: Job) => ['planning', 'executing', 'reviewing'].includes(job.phase)
+  const running = (job: Job) => ['planning', 'executing', 'reviewing', 'chatting'].includes(job.phase)
+  function endChat(job: Job) {
+    if (!job.chat) return
+    job.phase = job.chat.previous
+    job.error = job.chat.error
+    delete job.chat
+  }
+
+  function interrupt(job: Job) {
+    for (const turn of job.turns ?? []) {
+      if (turn.answer == null && !turn.error) turn.error = '调用中断'
+    }
+    if (job.chat) endChat(job)
+    else job.phase = 'paused'
+  }
+
   for (const job of state.jobs) {
     if (running(job)) {
-      job.phase = 'paused'
+      interrupt(job)
       job.version++
     }
   }
@@ -49,7 +64,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       if (!state.engines.some(e => e.id === engine.id)) engine.id = 'custom:' + randomUUID()
       state.engines = [engine, ...state.engines.filter(e => e.id !== engine.id)]
     } else if (action === 'remove' && config) {
-      if (teams.some(s => s.roles.some(r => r.engine === config.id))) throw Error('请先从团队移除此配置')
+      if (teams.some(s => s.roles.some(r => r.engine === config.id || r.backup === config.id))) throw Error('请先从团队移除此配置')
       state.engines = state.engines.filter(e => e.id !== config.id)
     } else if (action !== 'scan') throw Error('未知配置操作')
     state.available = availableAgents(state.engines)
@@ -165,25 +180,28 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     try {
       while (running(job)) {
         const first = job.steps.findIndex(s => !s.result)
-        const count = parallelCount(job)
+        const count = job.chat ? 1 : parallelCount(job)
         job.output = ''
         const invoke = async (index: number) => {
           const next = job.steps[index]
-          const role = count === 1 ? currentRole(job) : next.role
+          const role = job.chat?.role ?? (count === 1 ? currentRole(job) : next.role)
           const member = job.space.roles[role]
           const config = engineById(member.engine, job.engines ?? [])
-          const direct = job.directProject != null && role !== 0 && !member.readOnly
+          const direct = !job.chat && job.directProject != null && role !== 0 && !member.readOnly
           if (direct && config.kind !== 'cli') throw Error('项目直连的执行角色需要使用 CLI')
           if (direct && job.gitTask) {
             await checkTaskBranch(job)
             if (active.get(job.id) !== control) return
           }
-          const prompt = agentPrompt(job, role, index)
+          const turn = prepareTurn(job, role, config.id, config.name, direct, index)
+          const turns = job.turns ??= []
+          turns.push(turn)
+          const choice = member.choice ?? (turn.model ? { model: turn.model } : undefined)
           const call: AgentCall = { at: Date.now(), jobId: job.id, spaceId: job.space.id, role, name: member.name,
-            engine: config.id, engineName: [config.name, member.choice?.model, member.choice?.effort].filter(Boolean).join(' · ') }
+            engine: config.id, engineName: [config.name, turn.model, member.choice?.effort].filter(Boolean).join(' · ') }
           calls.push(call)
           log(job, member.name + ' [' + call.engineName + '] ' +
-            (job.stage === 'planning' ? (role ? '分配队内任务' : '设计方案') : job.stage === 'reviewing' ? '复核' :
+            (job.chat ? '单独对话' : job.stage === 'planning' ? (role ? '分配队内任务' : '设计方案') : job.stage === 'reviewing' ? '复核' :
               next!.contextRequest ? '分配补充上下文' : next!.task))
           persist()
           const timer = setTimeout(() => control.abort(), 300000)
@@ -192,7 +210,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
           }
           try {
             let last = 0
-            const raw = await runAgent(config, prompt, control.signal, chunk => {
+            const raw = await runAgent(config, turn.prompt, control.signal, chunk => {
               if (active.get(job.id) !== control) return
               if (chunk) activity()
               job.output = (job.output + (count > 1 ? '[' + member.name + '] ' : '') + chunk).slice(-16000)
@@ -204,11 +222,30 @@ export async function openWorkbench(notify: (state: AgentState) => void,
               if (active.get(job.id) !== control) return
               activity()
               recordUsage(call, data)
-            }, activity, member.choice)
+              if (config.id === 'codex' && typeof data === 'string' && data.includes('thread.started')) {
+                try {
+                  const event = JSON.parse(data)
+                  if (event.type === 'thread.started' && typeof event.thread_id === 'string' &&
+                    /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(event.thread_id) && turn.thread !== event.thread_id) {
+                    turn.thread = event.thread_id
+                    persist()
+                  }
+                } catch { /* Ignore non-JSON CLI diagnostics. */ }
+              }
+            }, activity, choice, turn.thread)
             clearTimeout(timer)
             if (active.get(job.id) !== control) return
             control.signal.throwIfAborted()
+            turn.answer = raw
             return { raw, member, index }
+          } catch (error) {
+            if (active.get(job.id) === control) {
+              turn.error = control.signal.aborted ? 'Agent 连续 5 分钟无输出' : String(error)
+              if (turn.thread && /(?:thread|session|rollout).*(?:not found|no saved|does not exist)|no rollout found/i.test(turn.error)) {
+                delete turn.thread
+              }
+            }
+            throw error
           } finally {
             clearTimeout(timer)
           }
@@ -225,7 +262,8 @@ export async function openWorkbench(notify: (state: AgentState) => void,
           const { raw, member, index } = result.value
           try {
             if (!job.output) job.output = raw.slice(-16000)
-            receive(job, raw, index)
+            if (job.chat) endChat(job)
+            else receive(job, raw, index)
             log(job, member.name + ' 完成，返回 ' + raw.length + ' 字符')
           } catch (error) {
             failure ??= Error(member.name + ' · ' + String(error))
@@ -237,6 +275,11 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     } catch (error) {
       if (active.get(job.id) !== control) return
       job.error = control.signal.aborted ? 'Agent 连续 5 分钟无输出，已停止本次调用' : String(error)
+      if (job.chat) {
+        log(job, job.error)
+        endChat(job)
+        return
+      }
       if (job.phase !== 'acceptance') job.phase = 'failed'
       log(job, job.error)
     } finally {
@@ -254,7 +297,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       const workers = selected.filter((_, i) => i > 0 && !space.roles[i].readOnly)
       if (!workers.length || workers.some(e => e.kind !== 'cli')) throw Error('直连模式需要可写的 CLI 执行角色')
     }
-    return structuredClone(state.engines.filter(e => selected.includes(e)))
+    return structuredClone(state.engines.filter(e => selected.includes(e) || space.roles.some(r => r.backup === e.id)))
   }
 
   async function start(mission: Mission) {
@@ -262,11 +305,22 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     if (!space || !mission.goal.trim() || !['manual','review','auto'].includes(mission.mode)) {
       throw Error('请先保存工作空间并填写任务')
     }
+    const chatRoles = mission.chatTeam ? teams.find(t => t.id === mission.chatTeam)?.roles ?? [] : space.roles
+    if (mission.chatRole != null && (!Number.isInteger(mission.chatRole) || !chatRoles[mission.chatRole] ||
+      mission.directProject != null || mission.gitTask || mission.write || mission.autoApply)) throw Error('对话角色或权限无效')
     space.projects.forEach(ensureIdle)
-    const { roles, groups } = composeTeams(teams, mission)
-    const roster = { ...space, roles }
-    const engines = resolveTeam(roster, mission.directProject)
-    const sources = snapshot({ ...mission, space })
+    const { roles, groups } = mission.chatRole == null
+      ? composeTeams(teams, mission)
+      : { roles: chatRoles, groups: undefined }
+    const team = structuredClone({ ...space, roles })
+    if (mission.chatRole != null && mission.chatEngine) {
+      const member = team.roles[mission.chatRole]
+      if (member.backup === mission.chatEngine) member.backup = member.engine
+      if (member.engine !== mission.chatEngine) delete member.choice
+      member.engine = mission.chatEngine
+    }
+    const engines = resolveTeam(team, mission.directProject)
+    const sources = mission.chatRole == null ? snapshot({ ...mission, space }) : []
     const task = mission.gitTask
     space.projects.forEach(p => ensureTaskAccess(p, !!task && p === space.projects[task.project]))
     let expectedBranch = ''
@@ -286,26 +340,30 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       expectedHead = info.head
       if (task.branch) await gitAction({ spaceId: space.id, path, action: 'create', name: task.branch, expected: info })
     }
-    const git = await workspaceGit(space.projects)
+    const git = mission.chatRole == null ? await workspaceGit(space.projects) : undefined
     space.projects.forEach(ensureIdle)
     space.projects.forEach(p => ensureTaskAccess(p, !!task && p === space.projects[task.project]))
     if (task) {
-      const initial = git[task.project]
+      const initial = git![task.project]
       if (initial.head !== expectedHead || initial.branch !== expectedBranch || initial.changed || initial.added || initial.deleted || initial.conflicts) throw Error('请检查任务分支状态后重新发布')
     }
     if (!state.spaces.includes(space)) throw Error('工作空间已更新，请重新发布')
     const job: Job = {
-      ...mission, git, space: structuredClone(roster), engines, groups, dispatch: undefined,
+      ...mission, git, space: team, engines, groups, dispatch: undefined, turns: [], chat: undefined,
       id: randomUUID(), version: 0, created: Date.now(),
       stage: 'planning', phase: 'planning', sources,
       plan: '', steps: [], logs: [], messages: [], review: '', error: '', revisions: 0
+    }
+    if (mission.chatRole != null) {
+      job.chat = { role: mission.chatRole, text: mission.goal, previous: 'chatReady', error: '' }
+      job.phase = 'chatting'
     }
     state.jobs.unshift(job)
     void drive(job)
     return job.id
   }
 
-  async function decide({ id, version, action, note, assignments, engines }: Decision) {
+  async function decide({ id, version, action, note, assignments, engines, role }: Decision) {
     const job = state.jobs.find(j => j.id === id)
     if (!job || job.version !== version) throw Error('任务状态已变化，请检查最新进度')
     if (job.phase === 'done' || job.phase === 'cancelled') {
@@ -319,12 +377,34 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       const runner = active.get(id)
       active.delete(id)
       runner?.abort()
-      job.phase = action === 'cancel' ? 'cancelled' : 'paused'
-      log(job, action === 'cancel' ? '已取消' : '已暂停')
+      interrupt(job)
+      if (action === 'cancel') job.phase = job.chatRole != null ? 'done' : 'cancelled'
+      log(job, action === 'cancel' ? job.chatRole != null ? '已结束对话' : '已取消' : '已停止当前调用')
       return persist()
     }
     if (running(job)) throw Error('请先暂停任务')
     job.space.projects.forEach(p => ensureTaskAccess(p, false, job))
+    if (action === 'backup') {
+      const member = role != null && Number.isInteger(role) ? job.space.roles[role] : undefined
+      if (!member?.backup || member.backup === member.engine) throw Error('请先指定备用 Agent')
+      const engine = engineById(member.backup, job.engines ?? [])
+      if (job.directProject != null && role && !member.readOnly && engine.kind !== 'cli') throw Error('项目直连需要 CLI')
+      member.backup = member.engine
+      delete member.choice
+      member.engine = engine.id
+      log(job, member.name + ' 切换至 ' + engine.name)
+      return persist()
+    }
+    if (action === 'chat') {
+      if (!note?.trim() || role == null || !Number.isInteger(role) || !job.space.roles[role] ||
+        (job.chatRole != null && role !== job.chatRole)) throw Error('请选择角色并输入消息')
+      job.chat = { role, text: note.trim(), previous: job.phase, error: job.error }
+      job.phase = 'chatting'
+      job.error = ''
+      void drive(job)
+      return
+    }
+    if (job.chatRole != null) throw Error('独立对话仅支持发送消息或结束')
     if (action === 'accept' && job.phase === 'acceptance') {
       job.error = ''
       await finish(job)

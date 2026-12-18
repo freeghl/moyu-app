@@ -12,16 +12,31 @@ import EngineManager from './EngineManager.vue'
 import WorkbenchGuide from './WorkbenchGuide.vue'
 import { templates } from '@shared/agentEngines'
 import type { EngineOption } from '@shared/agent'
+import { useSubscriptions, estimateDifficulty, selectModel } from './subscriptions'
 import { labels } from './labels'
 
 const api = window.api?.agents
+const { subscriptions, alerts, refresh } = useSubscriptions()
+const exhausted = computed(() => alerts.value.filter(w => !w.remaining).map(w => String(w.id)))
+const difficulty = ref<Mission['difficulty'] | 'auto' | 'default'>('auto')
+const levels = { simple: '简单', normal: '常规', complex: '复杂' }
+const chatRole = ref(0)
+const question = ref('')
+const chatEngine = ref('')
+watch(chatRole, () => { chatEngine.value = '' })
+const agyModels = ref<string[]>([])
+function detectModels() {
+  if (state.value.available.includes('agy')) api?.cliStatus('agy').then(s => {
+    agyModels.value = s.models ?? []
+  }).catch(() => { agyModels.value = [] })
+}
 const ai = useAiStore()
 const { openConfig } = useAi()
 const state = ref<AgentState>({ spaces: [], jobs: [], available: [], engines: [] })
 const error = ref('')
 const busy = ref(false)
 const ready = ref(false)
-const nav = { publish: '任务中心', engines: 'Agent 管理', team: '团队管理', setup: '工作空间', monitor: '执行监控', usage: '用量统计', guide: '使用说明' }
+const nav = { publish: '任务中心', chat: '独立对话', engines: 'Agent 管理', team: '团队管理', setup: '工作空间', monitor: '执行监控', usage: '用量统计', guide: '使用说明' }
 const page = ref<keyof typeof nav | 'job'>('setup')
 const today = ref(since(1))
 const clock = setInterval(() => { today.value = since(1) }, 30000)
@@ -45,14 +60,22 @@ const filter = ref('')
 const draftSpace = computed(() => !state.value.spaces.some(s => s.id === space.value.id))
 const changed = computed(() => JSON.stringify(state.value.spaces.find(s => s.id === space.value.id)) !== JSON.stringify(space.value))
 const groups = [
-  { name: '待处理', phases: ['approval','question','checkpoint','acceptance','failed','paused'] },
-  { name: '运行中', phases: ['planning','executing','reviewing'] },
+  { name: '待处理', phases: ['approval','question','checkpoint','acceptance','failed','paused','chatReady'] },
+  { name: '运行中', phases: ['planning','executing','reviewing','chatting'] },
   { name: '已结束', phases: ['done','cancelled'] }
 ]
 const selected = ref('')
 const space = ref(fresh())
 const files = ref<string[]>([])
 const goal = ref('')
+const level = computed(() => difficulty.value === 'auto'
+  ? estimateDifficulty(page.value === 'chat' ? question.value : goal.value,
+    page.value === 'chat' || direct.value >= 0 ? 0 : files.value.flatMap(f => f.split('\n').filter(s => s.trim())).length)
+  : difficulty.value === 'default' ? undefined : difficulty.value)
+const models = computed(() => ({
+  codex: level.value && selectModel(subscriptions.value[0].data?.models ?? [], level.value),
+  agy: level.value && selectModel(agyModels.value, level.value)
+}))
 const mode = ref<Mission['mode']>('review')
 const write = ref(true)
 watch([direct, write, () => JSON.stringify(space.value.projects)], clearGitOptions)
@@ -71,6 +94,12 @@ const engines = computed<EngineOption[]>(() => [
   ...ai.enabledProfiles.map(p => ({ id: 'api:' + p.id, name: p.name + ' · ' + p.model, available: true, cli: false }))
 ])
 const teams = computed(() => state.value.teams ?? [])
+const chatTeam = ref('')
+const chatRoster = computed(() => teams.value.find(t => t.id === chatTeam.value) ?? teams.value[0])
+watch(() => chatRoster.value?.id, () => {
+  chatRole.value = 0
+  chatEngine.value = ''
+})
 const draft = ref(newTeam())
 const removing = ref(false)
 const chosen = ref<string[]>([])
@@ -143,7 +172,10 @@ function switchSpace(item?: Workspace) {
   commanderChoice.value = migrated?.roles[0].choice
   tasks.value = {}
   files.value = space.value.projects.map(() => '')
-  goal.value = error.value = ''
+  goal.value = question.value = error.value = ''
+  chatRole.value = 0
+  chatEngine.value = ''
+  difficulty.value = 'auto'
   auto.value = consent.value = false
   direct.value = -1
   clearGitOptions()
@@ -189,6 +221,23 @@ function show(id: string) {
   page.value = 'job'
   error.value = ''
 }
+function swap(role: AgentRole) {
+  if (!role.backup) return
+  const primary = role.engine
+  role.choice = undefined
+  role.engine = role.backup
+  role.backup = primary
+}
+function startChat() {
+  perform(async () => {
+    if (changed.value) throw Error('请先保存工作空间和团队设置')
+    show(await api!.start(clone({
+      goal: question.value, space: space.value, mode: 'manual', files: space.value.projects.map(() => []),
+      chatTeam: chatRoster.value?.id, chatRole: chatRole.value, chatEngine: chatEngine.value, write: false, autoApply: false, difficulty: level.value, models: models.value
+    })))
+    question.value = ''
+  })
+}
 function publish() {
   perform(async () => {
     if (changed.value) throw Error('请先保存工作空间')
@@ -200,7 +249,7 @@ function publish() {
     show(await api!.start(clone({
       commander: commander.value, commanderChoice: commanderChoice.value,
       orders: chosen.value.map(id => ({ id, task: mode.value === 'manual' ? tasks.value[id] : undefined })),
-      goal: goal.value, space: space.value, mode: mode.value, files: files.value.map(f => direct.value < 0 ? f.split('\n') : []),
+      difficulty: level.value, models: models.value, goal: goal.value, space: space.value, mode: mode.value, files: files.value.map(f => direct.value < 0 ? f.split('\n') : []),
       gitTask: newBranch.value || autoCommit.value ? {
         project: direct.value >= 0 ? direct.value : gitProject.value,
         branch: newBranch.value ? branchName.value.trim() : undefined,
@@ -226,12 +275,22 @@ let offOutput: (() => void) | undefined
 let unsubscribe: (() => void) | undefined
 onMounted(() => perform(async () => {
   if (!api) throw Error('工作台需要桌面端支持，请重新启动应用')
-  unsubscribe = api.onChange(next => state.value = next)
+  unsubscribe = api.onChange(next => {
+    const ended = state.value.jobs.some(j => {
+      const turn = j.turns?.at(-1)
+      if (!turn || turn.error || turn.answer || !['codex','agy'].includes(turn.engine)) return false
+      const current = next.jobs.find(item => item.id === j.id)?.turns?.at(-1)
+      return current && (current.at !== turn.at || current.answer || current.error)
+    })
+    state.value = next
+    if (ended) refresh()
+  })
   offOutput = api.onOutput(chunk => {
     const target = state.value.jobs.find(j => j.id === chunk.id)
     if (target) target.output = chunk.output
   })
   state.value = await api.load()
+  detectModels()
   switchSpace(state.value.spaces[0])
   editTeam(teams.value[0])
   await ai.init()
@@ -266,9 +325,51 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
       </aside>
       <section class="desk-body" :key="page + selected">
         <p v-if="error" class="warn" role="alert">{{ error }}</p>
+        <div v-if="alerts.length" class="quota-alert" role="alert">
+          <p v-for="(w,i) in alerts" :key="i">
+            <strong>{{ w.name }} · {{ w.label }}</strong>
+            {{ w.remaining ? '剩余 ' + Number(w.remaining.toFixed(2)) + '%' : '额度耗尽，建议切换 Agent' }}
+            · {{ w.resetsAt ? '预计 ' + new Date(w.resetsAt).toLocaleString() + ' 恢复' : '恢复时间未知' }}
+          </p>
+          <div class="row">
+            <button v-if="page !== 'team'" @click="page = 'team'">设置备用 Agent</button>
+            <button :disabled="subscriptions.some(s => s.loading)" @click="refresh">刷新用量</button>
+          </div>
+        </div>
+        <section v-if="page === 'publish' || page === 'chat'" class="model-choice">
+          <label>任务难度<select v-model="difficulty">
+            <option value="auto">自动判断{{ level ? ' · ' + levels[level] : '' }}</option>
+            <option v-for="(label,id) in levels" :key="id" :value="id">{{ label }}</option>
+            <option value="default">沿用 Agent 默认模型</option>
+          </select></label>
+          <small v-if="level">Codex · {{ models.codex || '默认模型' }}　Antigravity · {{ models.agy || '默认模型' }}。手动指定的模型优先。其他 Agent 沿用原配置。</small>
+        </section>
         <WorkbenchGuide v-if="page === 'guide'" />
         <UsagePanel v-else-if="page === 'usage'" :state="state" :space-id="draftSpace ? '' : space.id" :today="today" :engines="engines" />
-        <EngineManager v-else-if="page === 'engines'" :state="state" />
+        <EngineManager v-else-if="page === 'engines'" :state="state" :subscriptions="subscriptions" @refresh="refresh(); detectModels()" />
+        <form v-else-if="page === 'chat'" aria-label="独立对话" @submit.prevent="startChat">
+          <header><h2>独立对话</h2><button type="button" @click="page = 'team'">编辑团队</button></header>
+          <p>只向选定角色发送消息、角色设置、工作空间规则和记忆。不会启动规划或项目直连。</p>
+          <div class="columns">
+            <label>团队<select :value="chatRoster?.id" required @change="chatTeam = ($event.target as HTMLSelectElement).value">
+              <option v-for="t in teams" :key="t.id" :value="t.id">{{ t.name }}</option>
+            </select></label>
+            <label>角色<select v-model="chatRole" required>
+              <option v-for="(r,i) in chatRoster?.roles" :key="i" :value="i">{{ r.name }}</option>
+            </select></label>
+            <label>本次对话使用的 Agent<select v-model="chatEngine">
+              <option value="">角色默认 · {{ engines.find(e => e.id === chatRoster?.roles[chatRole]?.engine)?.name }}</option>
+              <option v-for="e in engines" :key="e.id" :value="e.id" :disabled="!e.available">{{ e.name }}</option>
+            </select></label>
+          </div>
+          <label>消息<textarea v-model.trim="question" required rows="5" /></label>
+          <p v-if="changed">请先保存工作空间和团队设置。</p>
+          <button class="primary" :disabled="busy || changed || !chatRoster?.roles[chatRole] || !question || !engines.some(e => e.id === (chatEngine || chatRoster?.roles[chatRole]?.engine) && e.available)">开始对话</button>
+          <h3>历史对话</h3>
+          <button v-for="j in history.filter(j => j.chatRole != null)" :key="j.id" type="button" class="history" @click="show(j.id)">
+            <strong>{{ j.goal }}</strong><small>{{ j.space.roles[j.chatRole!].name }} · {{ labels[j.phase] }}</small>
+          </button>
+        </form>
         <form v-else-if="page === 'setup'" aria-label="工作空间设置" @submit.prevent="save(teams.length ? 'publish' : 'team')">
           <header><h2>工作空间</h2><span class="badge">{{ space.projects.length }} 个项目</span></header>
           <label>工作空间名称<input v-model.trim="space.name" name="space" required maxlength="60" placeholder="例如，商城开发组"></label>
@@ -302,10 +403,17 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
             <legend>{{ i === 0 ? '团队指挥 · 只读' : '执行 Agent ' + i }}</legend>
             <div class="columns">
               <label>角色名称<input v-model.trim="role.name" required></label>
-              <label>运行方式<select v-model="role.engine" required @change="role.choice = undefined">
+              <label>运行方式<select v-model="role.engine" required @change="role.choice = undefined; role.backup === role.engine && (role.backup = '')">
                 <option v-for="e in engines" :key="e.id" :value="e.id" :disabled="!e.available">{{ e.name }}</option>
               </select></label>
               <ModelPicker v-model="role.choice" :engine="role.engine" />
+            </div>
+            <div class="columns">
+              <label>备用 Agent<select :value="role.backup || ''" @change="role.backup = ($event.target as HTMLSelectElement).value">
+                <option value="">不指定</option>
+                <option v-for="e in engines.filter(e => e.id !== role.engine)" :key="e.id" :value="e.id" :disabled="!e.available">{{ e.name }}</option>
+              </select></label>
+              <button v-if="role.backup" type="button" @click="swap(role)">互换主备 · 保存后生效</button>
             </div>
             <label>职责与提示词<textarea v-model="role.prompt" rows="2"></textarea></label>
             <label v-if="i" class="check"><input v-model="role.readOnly" type="checkbox">只读角色，仅允许提交分析和交接消息</label>
@@ -452,7 +560,7 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
           <p>所选模型将收到任务、项目规则、记忆、角色及上下文。记录保存在本机。仅使用可信程序，临时目录无法隔离程序的系统权限。</p>
           <button class="primary" :disabled="busy || !chosen.length || invalid || changed || (direct >= 0 && !canDirect)">发布并生成方案</button>
         </form>
-        <JobDetail v-else-if="job" :job="job" :engines="engines" :busy="busy" @decide="decide">
+        <JobDetail v-else-if="job" :key="job.id" :job="job" :exhausted="exhausted" :engines="engines" :busy="busy" @decide="decide">
           <details>
             <summary>Agent 用量 · {{ jobUsage.length ? sum(jobUsage).text + ' Token' : '暂无记录' }}</summary>
             <UsagePanel :state="state" :space-id="job.space.id" :job-id="job.id" :today="today" :engines="engines" />
