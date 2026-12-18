@@ -1,7 +1,11 @@
 import { dialog, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, relative } from 'node:path'
-import type { Decision, Mission, Workspace } from '../../shared/agent'
+import { writeFile } from 'node:fs/promises'
+import type { AgentEngine, Decision, Mission, Workspace } from '../../shared/agent'
+import { validateEngine } from '../services/agentProtocol'
+import { runAgent } from '../services/agentRunner'
+import { workspaceGit } from '../services/agentGit'
 import { openWorkbench } from '../services/agentService'
 import { windowService } from '../services/windowService'
 import { isTrustedSender } from './guard'
@@ -16,13 +20,46 @@ export function registerAgentIpc() {
     return ready ??= openWorkbench(state => {
       const window = windowService.getMainWindow()
       if (window && !window.isDestroyed()) window.webContents.send('agents:change', state)
+    }, chunk => {
+      const window = windowService.getMainWindow()
+      if (window && !window.isDestroyed()) window.webContents.send('agents:output', chunk)
     }).then(workbench => {
       workbench.state.spaces.forEach(s => s.projects.forEach(p => roots.add(p)))
       return workbench
     })
   }
 
+  ipcMain.handle('agents:git', async (event, id: string) => {
+    const space = (await service(event)).state.spaces.find(item => item.id === id)
+    return space ? workspaceGit(space.projects) : []
+  })
   ipcMain.handle('agents:load', async event => (await service(event)).state)
+  ipcMain.handle('agents:configure', async (event, action: string, input: AgentEngine) => {
+    const workbench = await service(event)
+    const parent = windowService.getMainWindow()!
+    const filters = [{ name: 'Agent JSON', extensions: ['json'] }]
+    if (action === 'import') {
+      const result = await dialog.showOpenDialog(parent, { properties: ['openFile'], filters })
+      if (result.canceled) return ''
+      const path = result.filePaths[0]
+      if (statSync(path).size > 65536) throw Error('配置文件不能超过 64 KB')
+      const data = JSON.parse(readFileSync(path, 'utf8'))
+      return { ...validateEngine({ ...data, id: '', profile: 'unbound' }), profile: '' }
+    }
+    if (action === 'export') {
+      const data = { ...validateEngine(input), profile: '', id: '' }
+      const file = await dialog.showSaveDialog(parent, { defaultPath: 'agent.json', filters })
+      if (file.canceled || !file.filePath) return ''
+      await writeFile(file.filePath, JSON.stringify(data, null, 2))
+      return '已导出，不包含全局配置和环境变量的值'
+    }
+    if (action === 'test') {
+      const engine = validateEngine(input)
+      const answer = await runAgent(engine, '请只回复 OK', AbortSignal.timeout(60000), () => {})
+      return '已收到响应 · ' + answer.slice(0, 160)
+    }
+    return workbench.configure(action, input)
+  })
   ipcMain.handle('agents:save', async (event, space: Workspace) => {
     const workbench = await service(event)
     if (space.projects.some(p => !roots.has(p))) throw Error('请通过目录选择器添加项目')
@@ -41,6 +78,7 @@ export function registerAgentIpc() {
     if (result.canceled) return []
     return result.filePaths.map(file => {
       const path = realpathSync.native(file)
+      if (kind === 'program') return path
       if (kind === 'project') {
         roots.add(path)
         return path

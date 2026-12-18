@@ -1,79 +1,70 @@
-import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { realpathSync } from 'node:fs'
+import type { AgentEngine } from '../../shared/agent'
+import { blankEngine, projectArgs, templates } from '../../shared/agentEngines'
 import { aiClientService } from './aiClientService'
+import { callCli, resolveProgram } from './agentCli'
+import { extract, httpBody } from './agentProtocol'
 
-function locate(engine: string) {
-  const win = process.platform === 'win32'
-  for (const dir of (process.env.PATH || '').split(delimiter).filter(isAbsolute)) {
-    const exe = join(dir, engine + (win ? '.exe' : ''))
-    if (existsSync(exe)) return exe
-    if (!win) continue
-    const modules = join(dir, 'node_modules')
-    const codex = join(modules, '@openai/codex')
-    const platform = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
-    const vendor = join('vendor', platform + '-pc-windows-msvc')
-    const base = join(codex, 'node_modules/@openai/codex-win32-' + process.arch, vendor)
-    const choices = engine === 'claude'
-      ? [join(modules, '@anthropic-ai/claude-code/bin/claude.exe')]
-      : [join(base, 'bin/codex.exe'), join(base, 'codex/codex.exe'), join(codex, vendor, 'codex/codex.exe')]
-    const found = choices.find(p => existsSync(p))
-    if (found) return found
-  }
+export function availableAgents(custom: AgentEngine[]) {
+  return [...templates, ...custom].filter(e => {
+    if (e.kind !== 'cli') return false
+    try { resolveProgram(e.command); return true } catch { return false }
+  }).map(e => e.id)
 }
 
-export const availableAgents = () => ['claude', 'codex'].filter(locate)
-
-async function cli(engine: string, prompt: string, signal: AbortSignal) {
-  const exe = locate(engine)
-  if (!exe) throw Error('未找到 ' + engine + '，请检查安装和 PATH')
-  const cwd = await mkdtemp(join(tmpdir(), 'moyu-agent-'))
-  const output = join(cwd, 'result.txt')
-  const args = engine === 'claude'
-    ? ['-p', '--safe-mode', '--tools', '', '--no-session-persistence', '--output-format', 'text']
-    : ['exec', '--ignore-user-config', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
-        '--disable', 'shell_tool', '--disable', 'unified_exec', '--output-last-message', output, '-']
-  try {
-    signal.throwIfAborted()
-    const stdout = await new Promise<string>((resolve, reject) => {
-      const child = spawn(exe, args, { cwd, windowsHide: true, signal, shell: false })
-      let out = ''
-      let err = ''
-      child.stdout.setEncoding('utf8').on('data', chunk => {
-        out += chunk
-        if (out.length > 500000) child.kill()
-      })
-      child.stderr.setEncoding('utf8').on('data', chunk => { err = (err + chunk).slice(-1200) })
-      child.on('error', reject)
-      child.on('close', code => {
-        if (code === 0) resolve(out)
-        else reject(Error(engine + ' 退出 ' + code + ' ' + (err || out.slice(-500))))
-      })
-      child.stdin.on('error', () => child.kill())
-      child.stdin.end(prompt)
-    })
-    return engine === 'claude' ? stdout : await readFile(output, 'utf8')
-  } finally {
-    await rm(cwd, { recursive: true, force: true, maxRetries: 3 })
+export function engineById(id: string, engines: AgentEngine[]): AgentEngine {
+  if (id.startsWith('api:') && id.length > 4) {
+    return { ...blankEngine(), kind: 'api', id, profile: id.slice(4), name: '全局 AI' }
   }
+  const config = [...templates, ...engines].find(e => e.id === id)
+  if (!config) throw Error('运行配置已失效，请重新选择 Agent')
+  return config
 }
 
-export async function runAgent(engine: string, prompt: string, signal: AbortSignal) {
+export async function runAgent(config: AgentEngine, prompt: string, signal: AbortSignal,
+  emit: (text: string) => void, project?: string, observe?: (data: unknown) => void) {
   signal.throwIfAborted()
-  if (engine === 'claude' || engine === 'codex') return cli(engine, prompt, signal)
-  if (!engine.startsWith('api:') || engine.length === 4) throw Error('请选择已启用的模型')
-  const requestId = randomUUID()
-  const cancel = () => aiClientService.abort(requestId)
-  signal.addEventListener('abort', cancel, { once: true })
-  try {
-    const response = await aiClientService.chat({
-      requestId, profileId: engine.slice(4), temperature: 0.2, messages: [{ role: 'user', content: prompt }]
-    })
-    return response.content
-  } finally {
-    signal.removeEventListener('abort', cancel)
+  let result = ''
+  if (config.kind === 'cli') {
+    if (project && realpathSync.native(project) !== project) throw Error('项目路径已发生变化')
+    const direct = project && templates.some(t => t.id === config.id)
+    result = await callCli(direct ? { ...config, args: projectArgs(config.id) } : config, prompt, signal, emit, project, observe)
+  } else if (config.kind === 'http') {
+    const stream = config.output === 'stream'
+    const text = await aiClientService.agentHttp(config.profile, httpBody(config.body, prompt), signal,
+      stream ? event => {
+        if (event === '[DONE]') return
+        observe?.(event)
+        const part = extract(event, config.field, true)
+        result += part
+        emit(part)
+      } : undefined)
+    if (!stream) {
+      if (config.output === 'json') observe?.(text)
+      result = text
+    }
+  } else {
+    const requestId = randomUUID()
+    const cancel = () => aiClientService.abort(requestId)
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      const request = { requestId, profileId: config.profile, temperature: 0.2,
+        messages: [{ role: 'user' as const, content: prompt }] }
+      if (config.output === 'stream') {
+        let error = ''
+        await aiClientService.chatStream(request, chunk => {
+          if (chunk.error) error = chunk.error
+          if (chunk.delta) { result += chunk.delta; emit(chunk.delta) }
+        }, observe)
+        if (error) throw Error(error)
+      } else result = (await aiClientService.chat(request, observe)).content
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
   }
+  if (!result.trim()) throw Error('未收到有效输出，请检查输入方式、输出协议和结果字段')
+  const answer = config.output === 'json' ? extract(result, config.field) : result
+  if (['claude', 'gemini', 'codex'].includes(config.id)) emit(answer)
+  return answer
 }

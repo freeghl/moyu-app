@@ -111,7 +111,8 @@ async function requestCompletion(
   profile: ResolvedAiProfile,
   messages: AiMessage[],
   temperature: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  observe?: (data: unknown) => void
 ): Promise<string> {
   assertProfileReady(profile)
 
@@ -130,7 +131,9 @@ async function requestCompletion(
       })
     })
     if (!response.ok) throw new Error(await readErrorMessage(response))
-    return extractAnthropicContent(await response.json())
+    const payloadData = await response.json()
+    observe?.(payloadData)
+    return extractAnthropicContent(payloadData)
   }
 
   const response = await fetch(buildEndpoint(profile.baseUrl, '/chat/completions'), {
@@ -145,7 +148,9 @@ async function requestCompletion(
     })
   })
   if (!response.ok) throw new Error(await readErrorMessage(response))
-  return extractOpenAiContent(await response.json())
+  const payloadData = await response.json()
+  observe?.(payloadData)
+  return extractOpenAiContent(payloadData)
 }
 
 async function parseSseLines(
@@ -241,6 +246,24 @@ function buildModelListEndpoints(profile: ResolvedAiProfile): string[] {
 }
 
 export const aiClientService = {
+  async agentHttp(profileId: string, body: object, signal: AbortSignal, stream?: (event: string) => void) {
+    const profile = await aiConfigStore.resolveProfile(profileId)
+    const url = new URL(profile.baseUrl)
+    if (!['http:', 'https:'].includes(url.protocol)) throw Error('请使用 HTTP 或 HTTPS 地址')
+    const response = await fetch(url, {
+      method: 'POST', redirect: 'error', signal,
+      headers: { ...buildHeaders(profile), Accept: stream ? 'text/event-stream' : 'application/json, text/plain' },
+      body: JSON.stringify(body)
+    })
+    if (!response.ok) throw Error(await readErrorMessage(response))
+    if (!response.body) throw Error('HTTP 接口未返回内容')
+    if (stream) {
+      await parseSseLines(response.body, stream)
+      return ''
+    }
+    return response.text()
+  },
+
   async listModels(input: AiProfileInput): Promise<AiModelListResult> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 12000)
@@ -351,7 +374,7 @@ export const aiClientService = {
     }
   },
 
-  async chat(request: AiChatRequest): Promise<AiChatResponse> {
+  async chat(request: AiChatRequest, observe?: (data: unknown) => void): Promise<AiChatResponse> {
     const profile = await aiConfigStore.resolveProfile(request.profileId)
     const controller = new AbortController()
     activeControllers.set(request.requestId, controller)
@@ -361,7 +384,8 @@ export const aiClientService = {
         profile,
         request.messages,
         request.temperature ?? profile.temperature,
-        controller.signal
+        controller.signal,
+        observe
       )
       return { content, model: profile.model, profileId: profile.id }
     } finally {
@@ -369,7 +393,7 @@ export const aiClientService = {
     }
   },
 
-  async chatStream(request: AiChatRequest, emit: (chunk: AiStreamChunk) => void): Promise<void> {
+  async chatStream(request: AiChatRequest, emit: (chunk: AiStreamChunk) => void, observe?: (data: unknown) => void): Promise<void> {
     const controller = new AbortController()
     activeControllers.set(request.requestId, controller)
 
@@ -398,7 +422,9 @@ export const aiClientService = {
 
         const contentType = response.headers.get('content-type') ?? ''
         if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
-          const text = extractAnthropicContent(await response.json())
+          const payloadData = await response.json()
+          observe?.(payloadData)
+          const text = extractAnthropicContent(payloadData)
           if (text.trim()) emit({ requestId: request.requestId, delta: text, done: false })
           emit({
             requestId: request.requestId,
@@ -412,6 +438,7 @@ export const aiClientService = {
         await parseSseLines(response.body, (data) => {
           try {
             const parsed = JSON.parse(data) as { type?: string; delta?: { text?: string } }
+            observe?.(parsed)
             if (parsed.type === 'content_block_delta' && parsed.delta?.text) {
               if (parsed.delta.text.trim()) hasVisibleContent = true
               emit({ requestId: request.requestId, delta: parsed.delta.text, done: false })
@@ -436,7 +463,8 @@ export const aiClientService = {
           model: profile.model,
           messages: request.messages,
           temperature,
-          stream: true
+          stream: true,
+          ...(observe && profile.provider === 'openai-compatible' ? { stream_options: { include_usage: true } } : {})
         })
       })
       if (!response.ok) throw new Error(await readErrorMessage(response))
@@ -444,7 +472,9 @@ export const aiClientService = {
 
       const contentType = response.headers.get('content-type') ?? ''
       if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
-        const text = extractOpenAiContent(await response.json())
+        const payloadData = await response.json()
+        observe?.(payloadData)
+        const text = extractOpenAiContent(payloadData)
         if (text.trim()) emit({ requestId: request.requestId, delta: text, done: false })
         emit({
           requestId: request.requestId,
@@ -461,6 +491,7 @@ export const aiClientService = {
           const parsed = JSON.parse(data) as {
             choices?: Array<{ delta?: { content?: string; reasoning_content?: string }; message?: { content?: string } }>
           }
+          observe?.(parsed)
           const choice = parsed.choices?.[0]
           const delta = choice?.delta?.content ?? choice?.delta?.reasoning_content ?? choice?.message?.content
           if (typeof delta === 'string' && delta) {

@@ -33,12 +33,13 @@ function inspect(root: string, name: string, create = false) {
   return { path, original }
 }
 
-export function snapshot({ space, files }: Mission): Source[] {
+export function snapshot({ space, files, directProject }: Mission): Source[] {
   const seen = new Set<string>()
   const sources: Source[] = []
   let size = 0
   for (const [project, root] of space.projects.entries()) {
-    const names = new Set(files[project].map(s => s.trim()).filter(Boolean))
+    if (directProject != null && directProject !== project) continue
+    const names = new Set<string>(directProject != null ? [] : files[project].map(s => s.trim()).filter(Boolean))
     if (existsSync(join(root, 'AGENTS.md'))) names.add('AGENTS.md')
     for (const path of names) {
       const key = resolve(root, path).toLowerCase()

@@ -1,0 +1,31 @@
+import type { AgentEngine } from './agent'
+
+export function blankEngine(): AgentEngine {
+  return {
+    id: '', name: '', kind: 'cli', command: '', args: [], input: 'stdin', env: [],
+    profile: '', body: '{"prompt":"{prompt}"}', output: 'text', field: ''
+  }
+}
+
+function template(id: string, name: string, args: string[], field = ''): AgentEngine {
+  return { ...blankEngine(), id, name, command: id, args, output: field ? (id === 'opencode' ? 'stream' : 'json') : 'text', field }
+}
+
+export const templates = [
+  template('claude', 'Claude Code', ['-p', '--safe-mode', '--tools', '', '--no-session-persistence', '--output-format', 'json'], 'result'),
+  template('codex', 'Codex', ['exec', '--ignore-user-config', '--ephemeral', '--skip-git-repo-check',
+    '--sandbox', 'read-only', '--disable', 'shell_tool', '--disable', 'unified_exec', '--json', '--output-last-message', '{output}', '-']),
+  template('gemini', 'Gemini CLI', ['-p', '请按标准输入中的要求作答', '--approval-mode', 'plan', '-o', 'json'], 'response'),
+  template('opencode', 'OpenCode', ['run', '--pure', '--agent', 'plan', '--format', 'json'], 'part.text')
+]
+
+export function projectArgs(id: string) {
+  switch (id) {
+    case 'claude': return ['-p', '--permission-mode', 'acceptEdits', '--no-session-persistence', '--output-format', 'json']
+    case 'codex': return ['exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'workspace-write',
+      '--json', '--output-last-message', '{output}', '-']
+    case 'gemini': return ['-p', '请按标准输入中的要求执行', '--approval-mode', 'auto_edit', '-o', 'json']
+    case 'opencode': return ['run', '--pure', '--format', 'json']
+    default: throw Error('未知内置工具')
+  }
+}

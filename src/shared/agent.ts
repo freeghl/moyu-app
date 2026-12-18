@@ -1,3 +1,24 @@
+export interface AgentEngine {
+  id: string
+  name: string
+  kind: 'cli' | 'http' | 'api'
+  command: string
+  args: string[]
+  input: 'stdin' | 'argument'
+  env: string[]
+  profile: string
+  body: string
+  output: 'text' | 'json' | 'stream'
+  field: string
+}
+
+export interface EngineOption {
+  id: string
+  name: string
+  cli: boolean
+  available: boolean
+}
+
 export interface AgentRole {
   name: string
   engine: string
@@ -16,6 +37,7 @@ export interface Workspace {
 }
 
 export interface Mission {
+  directProject?: number
   space: Workspace
   goal: string
   mode: 'manual' | 'review' | 'auto'
@@ -34,13 +56,49 @@ export interface Source {
 export interface Step {
   task: string
   role: number
+  fileIds?: number[]
+  dependsOn?: number[]
+  brief?: string
+  handoffs?: { to: number; text: string }[]
+  contextRequest?: string
+  requests?: number
   result?: string
 }
 
 export type Phase = 'planning' | 'question' | 'approval' | 'executing' | 'checkpoint' |
   'reviewing' | 'acceptance' | 'paused' | 'failed' | 'done' | 'cancelled'
 
+export interface AgentCall {
+  at: number
+  spaceId: string
+  jobId: string
+  role: number
+  name: string
+  engine: string
+  engineName: string
+  input?: number
+  output?: number
+  total?: number
+}
+
+export interface ProjectGit {
+  path: string
+  error?: string
+  branch?: string
+  upstream?: string
+  ahead?: number
+  behind?: number
+  added?: number
+  changed?: number
+  deleted?: number
+  conflicts?: number
+  commit?: string
+}
+
 export interface Job extends Mission {
+  git?: ProjectGit[]
+  engines?: AgentEngine[]
+  output?: string
   id: string
   version: number
   phase: Phase
@@ -58,6 +116,7 @@ export interface Job extends Mission {
 
 export type Action = 'continue' | 'cancel' | 'pause' | 'revise' | 'accept' | 'remove'
 export interface Decision {
+  engines?: string[]
   id: string
   version: number
   action: Action
@@ -66,16 +125,21 @@ export interface Decision {
 }
 
 export interface AgentState {
+  calls?: AgentCall[]
+  engines: AgentEngine[]
   spaces: Workspace[]
   jobs: Job[]
   available: string[]
 }
 
 export interface AgentAPI {
+  git(spaceId: string): Promise<ProjectGit[]>
+  configure(action: 'save' | 'remove' | 'scan' | 'test' | 'export' | 'import', engine?: AgentEngine): Promise<string | AgentEngine>
   load(): Promise<AgentState>
-  pick(kind: 'project' | 'files' | 'skill', root?: string): Promise<string[]>
+  pick(kind: 'project' | 'files' | 'skill' | 'program', root?: string): Promise<string[]>
   save(space: Workspace): Promise<void>
   start(mission: Mission): Promise<string>
   decide(input: Decision): Promise<void>
   onChange(fn: (state: AgentState) => void): () => void
+  onOutput(fn: (chunk: { id: string; output: string }) => void): () => void
 }

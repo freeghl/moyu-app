@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { Action, Decision, Job, Source, Step } from '@shared/agent'
+import type { Action, Decision, EngineOption, Job, Source, Step } from '@shared/agent'
 import { labels } from './labels'
 
-const props = defineProps<{ job: Job; busy: boolean }>()
+const props = defineProps<{ job: Job; busy: boolean; engines: EngineOption[] }>()
+const selection = ref<string[]>([])
+const direct = computed(() => props.job.directProject != null)
+const refresh = ref(false)
 const emit = defineEmits<{ decide: [decision: Decision] }>()
 const note = ref('')
 const removing = ref(false)
@@ -16,14 +19,17 @@ const editable = computed(() => !running.value && !finished.value && props.job.s
 const changed = computed(() => props.job.sources.filter(f => f.content !== (f.original ?? '')))
 const completed = computed(() => props.job.steps.filter(s => s.result).length)
 watch(() => props.job.phase, phase => {
+  selection.value = props.job.space.roles.map(r => r.engine)
+  refresh.value = false
   pending.value = props.job.steps.filter(s => !s.result).map(s => ({ ...s }))
   if (phase === 'question') view.value = '对话'
-  if (phase === 'acceptance') view.value = '变更'
+  if (phase === 'acceptance') view.value = direct.value ? '对话' : '变更'
   if (phase === 'approval') view.value = '看板'
 }, { immediate: true })
 function decide(action: Action) {
   emit('decide', {
     action, id: props.job.id, version: props.job.version, note: note.value,
+    engines: action === 'continue' && refresh.value ? selection.value : undefined,
     assignments: editable.value && action === 'continue' ? pending.value : undefined
   })
 }
@@ -46,6 +52,8 @@ function diff(source: Source) {
   <article>
     <header><h2>任务详情</h2><span role="status" class="badge">{{ labels[job.phase] }}</span></header>
     <pre>{{ job.goal }}</pre>
+    <slot />
+    <p v-if="direct" class="notice">项目直连 · {{ job.space.projects[job.directProject!] }}。文件修改即时生效，取消和重新规划都不会撤销修改。</p>
     <p>{{ job.space.roles[0].name }} · {{ { manual: '手动', review: '半自动', auto: '全自动' }[job.mode] }} · 已完成 {{ completed }} / {{ job.steps.length }} 步</p>
     <progress v-if="job.steps.length" :value="completed" :max="job.steps.length" aria-label="任务进度" />
     <pre v-if="job.plan">{{ job.plan }}</pre>
@@ -60,6 +68,15 @@ function diff(source: Source) {
         <template v-for="(step, i) in job.steps" :key="i">
           <details v-if="(step.result ? 2 : i === completed && job.phase === 'executing' ? 1 : 0) === col">
             <summary>#{{ i + 1 }} · {{ job.space.roles[step.role].name }}<br>{{ step.task }}</summary>
+            <p v-if="step.contextRequest" role="status">等待主 Agent 补充上下文 · {{ step.contextRequest }}</p>
+            <p v-if="step.brief">交接说明 · {{ step.brief }}</p>
+            <p v-if="step.dependsOn?.length">引用步骤 · {{ step.dependsOn.join('、') }}</p>
+            <p v-if="direct">项目直连 · 文件访问由本地程序权限决定</p>
+            <template v-else-if="step.fileIds">
+              <p>分配文件 · {{ step.fileIds.length }} 个，另附根目录规则</p>
+              <p v-for="id in step.fileIds" :key="id">项目 {{ job.sources[id].project + 1 }} / {{ job.sources[id].path }}</p>
+            </template>
+            <p v-else>旧版步骤 · 全部授权文件</p>
             <pre>{{ step.result || '尚无交付结果' }}</pre>
           </details>
         </template>
@@ -76,7 +93,8 @@ function diff(source: Source) {
       <p v-if="!job.messages.length">暂无交接消息</p>
       <pre v-for="(message,i) in job.messages" :key="i">{{ message }}</pre>
     </section>
-    <pre v-else-if="view === '终端'" class="terminal">{{ job.logs.join('\n') }}</pre>
+    <pre v-else-if="view === '终端'" class="terminal">{{ job.logs.join('\n') }}{{ job.output ? '\n\n最近一次调用输出\n' + job.output : '' }}</pre>
+    <p v-else-if="direct">直连工具直接修改项目，请在项目目录检查实际改动。执行报告见对话。</p>
     <section v-else>
       <p>{{ job.phase === 'done' ? '已写入的变更' : '预览变更，尚未写入' }} · {{ changed.length }} 个文件</p>
       <details v-for="file in changed" :key="file.project + file.path" open>
@@ -84,6 +102,18 @@ function diff(source: Source) {
         <pre>{{ diff(file) }}</pre>
       </details>
     </section>
+    <details v-if="['paused','failed','checkpoint','approval'].includes(job.phase)">
+      <summary>更换 Agent · 仅影响本次任务</summary>
+      <div class="columns">
+        <label v-for="(role, i) in job.space.roles" :key="i">{{ role.name }}
+          <select v-model="selection[i]" @change="refresh = true">
+            <option v-for="e in engines" :key="e.id" :value="e.id"
+              :disabled="!e.available || (direct && i > 0 && !role.readOnly && !e.cli)">{{ e.name }}</option>
+          </select>
+        </label>
+      </div>
+      <label class="check"><input v-model="refresh" type="checkbox">继续时应用所选 Agent 的最新配置</label>
+    </details>
     <fieldset v-if="editable">
       <legend>调整剩余步骤与执行角色</legend>
       <div v-for="(step, i) in pending" :key="i" class="columns">

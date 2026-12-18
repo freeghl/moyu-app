@@ -1,10 +1,16 @@
+import { execFileSync } from 'node:child_process'
+import { workspaceGit } from '../src/main/services/agentGit.ts'
+import { recordUsage } from '../src/main/services/agentUsage.ts'
+import { byAgent, since, sum } from '../src/renderer/src/tools/ai/agent-workbench/usage.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, linkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { snapshot, applySources } from '../src/main/services/agentFiles.ts'
-import { agentPrompt, receive } from '../src/main/services/agentWorkflow.ts'
+import { agentPrompt, currentRole, receive, updateAssignments } from '../src/main/services/agentWorkflow.ts'
+import { agentEnvironment, expandArgs, extract, httpBody, validateEngine } from '../src/main/services/agentProtocol.ts'
+import { blankEngine, templates } from '../src/shared/agentEngines.ts'
 
 function fixture(t, mode = 'review') {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'agent-test-')))
@@ -16,9 +22,84 @@ function fixture(t, mode = 'review') {
   return { space, files, mode, write: true, sources: snapshot({ space, files }),
     stage: 'planning', messages: [], steps: [], revisions: 0 }
 }
-const plan = JSON.stringify({ plan: 'update', steps: [{ task: 'change', role: 1 }] })
+const plan = JSON.stringify({ plan: 'update', steps: [{ task: 'change', role: 1, fileIds: [0, 1] }] })
 const result = JSON.stringify({ result: 'ready', edits: [{ id: 0, content: 'after' }, { id: 1, content: 'created' }] })
 const review = JSON.stringify({ review: 'ok', pass: true })
+
+test('lead distributes stable source IDs, dependencies and directed messages per step', t => {
+  const job = fixture(t)
+  job.space.roles.push({ name: 'tester', skill: 'testing-skill' })
+  job.messages.push('用户 · keep-api', 'old-discussion')
+  receive(job, JSON.stringify({ plan: 'private-plan', steps: [
+    { task: 'implement', role: 1, fileIds: [0] },
+    { task: 'prepare', role: 1, fileIds: [] },
+    { task: 'test', role: 2, fileIds: [1], dependsOn: [1], brief: 'check-interface' }
+  ] }))
+  assert.throws(() => receive(job, result), /越权/)
+  assert.equal(job.sources[0].content, 'before')
+  receive(job, JSON.stringify({ result: 'api-contract', edits: [{ id: 0, content: 'updated-code' }],
+    messages: [{ to: 2, text: 'for-tester' }, { to: 0, text: 'for-lead' }] }))
+  assert.doesNotMatch(agentPrompt(job, 1), /updated-code|api-contract|for-tester/)
+  receive(job, '{"result":"unrelated-result"}')
+  const prompt = agentPrompt(job, currentRole(job))
+  for (const word of ['rules', 'testing-skill', 'for-tester', 'check-interface', 'api-contract', 'keep-api', '"id":1,"project":1']) {
+    assert.ok(prompt.includes(word), word)
+  }
+  assert.doesNotMatch(prompt, /updated-code|app\.ts|unrelated-result|private-plan|for-lead|old-discussion/)
+  receive(job, '{"result":"tested","edits":[{"id":1,"content":"tests"}]}')
+  assert.match(agentPrompt(job, 0), /updated-code/)
+  receive(job, '{"review":"fix","pass":false,"steps":[{"task":"repair","role":1,"fileIds":[0],"dependsOn":[3]}]}')
+  assert.match(agentPrompt(job, 1), /tested/)
+  assert.doesNotMatch(agentPrompt(job, 1), /dir\/new.ts/)
+})
+
+test('invalid or missing allocations fail closed and approval cannot inject new permissions', t => {
+  const job = fixture(t)
+  const step = { role: 1, task: 'check', fileIds: [] }
+  for (const fields of [{ fileIds: undefined }, { fileIds: null }, { fileIds: [3] }, { fileIds: ['0'] },
+    { dependsOn: [1] }, { dependsOn: [0] }, { dependsOn: [2] }]) {
+    assert.throws(() => receive(job, JSON.stringify({ plan: 'bad', steps: [{ ...step, ...fields }] })))
+  }
+  receive(job, JSON.stringify({ plan: 'ok', steps: [step] }))
+  job.space.roles.push({ name: 'replacement' })
+  job.steps = updateAssignments(job, [{ ...step, role: 2, fileIds: [0], result: 'fake' }])
+  assert.equal(currentRole(job), 2)
+  assert.deepEqual(job.steps[0].fileIds, [])
+  assert.throws(() => receive(job, result), /越权/)
+})
+
+test('context requests survive pause and resume, stay authorized and stop after two rounds', t => {
+  let job = fixture(t, 'manual')
+  receive(job, '{"plan":"ok","steps":[{"task":"change","role":1,"fileIds":[1]}]}')
+  const ask = '{"contextRequest":"need implementation"}'
+  assert.throws(() => receive(job, '{"contextRequest":"more","result":"done"}'))
+  receive(job, ask)
+  job = JSON.parse(JSON.stringify(job))
+  job.steps = updateAssignments(job, [{ task: 'change', role: 1 }])
+  assert.equal(currentRole(job), 0)
+  assert.match(agentPrompt(job, 0), /need implementation/)
+  assert.throws(() => receive(job, '{"fileIds":[8]}'), /未授权/)
+  assert.deepEqual(job.steps[0].fileIds, [1])
+  receive(job, '{"fileIds":[0],"brief":"match existing"}')
+  assert.equal(currentRole(job), 1)
+  assert.match(agentPrompt(job, 1), /match existing/)
+  assert.deepEqual(job.steps[0].fileIds, [1, 0])
+  receive(job, ask)
+  assert.throws(() => receive(job, '{"denied":"outside scope"}'), /outside scope/)
+  assert.equal(currentRole(job), 1)
+  assert.throws(() => receive(job, ask), /两次/)
+  receive(job, result)
+  assert.equal(job.phase, 'checkpoint')
+})
+
+test('persisted legacy steps keep access to the original authorized snapshot', t => {
+  const job = fixture(t)
+  job.stage = 'executing'
+  job.steps = [{ task: 'legacy', role: 1 }]
+  assert.match(agentPrompt(job, 1), /before/)
+  receive(job, result)
+  assert.equal(job.stage, 'reviewing')
+})
 
 test('manual approval and handoff leave the project untouched until acceptance', t => {
   const job = fixture(t, 'manual')
@@ -80,7 +161,7 @@ test('limit automatic repair rounds and require acceptance after a failed review
     assert.equal(job.phase, 'executing')
     receive(job, result)
     assert.equal(job.phase, 'reviewing')
-    receive(job, JSON.stringify({ review: 'fix', pass: false, steps: [{ role: 1, task: 'fix' }] }))
+    receive(job, JSON.stringify({ review: 'fix', pass: false, steps: [{ role: 1, task: 'fix', fileIds: [0, 1] }] }))
   }
   assert.equal(job.phase, 'acceptance')
   assert.equal(job.revisions, 2)
@@ -103,4 +184,102 @@ test('read-only roles can send handoff messages but cannot update sources', t =>
   receive(job, JSON.stringify({ result: 'report', messages: [{ to: 0, text: 'check schema' }] }))
   assert.match(agentPrompt(job, 0), /developer 发给 lead · check schema/)
   assert.equal(job.sources[0].content, 'before')
+})
+
+test('CLI templates, input protocols and variable aliases', () => {
+  for (const template of templates) assert.equal(validateEngine(template).command, template.id)
+  const cli = { ...blankEngine(), name: 'Local', command: 'node', args: ['--input', '{prompt}'] }
+  assert.throws(() => validateEngine(cli))
+  assert.equal(validateEngine({ ...cli, input: 'argument' }).input, 'argument')
+  const prompt = 'a & b " {cwd} $&'
+  assert.deepEqual(expandArgs([...cli.args, '{cwd}', '{output}'], prompt, 'project', 'result'),
+    ['--input', prompt, 'project', 'result'])
+  const env = { TEAM_KEY: 'value' }
+  assert.equal(agentEnvironment(['AGENT_KEY<-TEAM_KEY'], env).AGENT_KEY, 'value')
+  assert.throws(() => agentEnvironment(['MISSING'], env))
+  assert.throws(() => validateEngine({ ...templates[0], env: ['KEY=value'] }))
+})
+
+test('HTTP body preserves task text and nested JSON output', () => {
+  const engine = { ...blankEngine(), name: 'Remote', kind: 'http', profile: 'shared' }
+  assert.throws(() => validateEngine({ ...engine, body: '{"token":"secret","task":"{prompt}"}' }))
+  const prompt = '"\\\n{prompt} $& 中文'
+  assert.deepEqual(httpBody(validateEngine(engine).body, prompt), { prompt })
+  assert.equal(extract('{"rows":[{"result":{"pass":true}}]}', 'rows.0.result'), '{"pass":true}')
+  assert.equal(extract('{"type":"ping"}', 'part.text', true), '')
+  assert.throws(() => extract('{}', 'result'))
+})
+
+test('direct mode reads only selected project rules, accepts a text report and rejects staged writes', t => {
+  const job = fixture(t)
+  job.space.projects.unshift('unused')
+  job.directProject = 1
+  job.sources = snapshot(job)
+  assert.deepEqual(job.sources.map(s => s.path), ['AGENTS.md'])
+  receive(job, JSON.stringify({ plan: 'direct', steps: [{ role: 1, task: 'change' }] }))
+  assert.match(agentPrompt(job, 1), /直接使用本地工具/)
+  assert.throws(() => receive(job, result))
+  receive(job, 'Direct work complete')
+  assert.equal(job.steps[0].result, 'Direct work complete')
+  assert.equal(job.stage, 'reviewing')
+})
+
+test('stream counters replace partial values and include cache input only once', () => {
+  const call = {}
+  recordUsage(call, { message: { usage: { input_tokens: 10, cache_read_input_tokens: 4, output_tokens: 1 } } })
+  recordUsage(call, { usage: { output_tokens: 5 } })
+  recordUsage(call, { usage: { output_tokens: 5 } })
+  assert.deepEqual(call, { input: 14, output: 5, total: 19 })
+  const openai = {}
+  recordUsage(openai, '{"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14}}')
+  assert.deepEqual(openai, { input: 10, output: 4, total: 14 })
+  const unknown = {}
+  for (const data of ['plain text', null, { usage: { total_tokens: -1 } }]) recordUsage(unknown, data)
+  assert.deepEqual(unknown, {})
+})
+
+test('CLI turns add, cached Codex tokens are already included and Gemini totals include reasoning', () => {
+  const call = {}
+  for (let i = 0; i < 2; i++) recordUsage(call, { type: 'turn.completed',
+    usage: { input_tokens: 12, cached_input_tokens: 8, output_tokens: 2 } })
+  assert.deepEqual(call, { input: 24, output: 4, total: 28 })
+  const gemini = {}
+  recordUsage(gemini, { stats: { models: { a: { tokens: { prompt: 8, total: 13 } },
+    b: { tokens: { prompt: 7, total: 9 } } } } })
+  assert.deepEqual(gemini, { input: 15, output: 7, total: 22 })
+  const step = {}
+  recordUsage(step, { type: 'step_finish', part: { tokens: { input: 4, output: 2, reasoning: 1, cache: { read: 3 } } } })
+  assert.deepEqual(step, { input: 7, output: 3, total: 10 })
+})
+
+test('usage separates roles, engines and spaces, preserving unknown counts and local dates', () => {
+  const item = { role: 0, spaceId: 'a', engine: 'one', name: 'lead' }
+  const rows = byAgent([item, { ...item, total: 7 }, { ...item, engine: 'two' },
+    { ...item, role: 1 }, { ...item, spaceId: 'b' }])
+  assert.equal(rows.length, 4)
+  assert.equal(rows[0].count, 2)
+  assert.equal(rows[0].total.text, '≥ 7')
+  assert.equal(sum([item]).text, '未知')
+  assert.equal(since(7, new Date(2026, 0, 2, 8)), new Date(2025, 11, 27).getTime())
+})
+
+test('Git snapshots support empty, dirty, detached and non-repository projects', async t => {
+  const { space: { projects } } = fixture(t)
+  const git = (...args) => execFileSync('git', ['-C', projects[0], ...args], { windowsHide: true })
+  assert.equal((await workspaceGit(projects))[0].error, '非 Git 仓库')
+  git('init', '-q', '-b', 'feature/test')
+  const [before] = await workspaceGit(projects)
+  assert.equal(before.branch, 'feature/test')
+  assert.equal(before.added, 2)
+  assert.equal(before.commit, undefined)
+  git('add', '.')
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-q', '--no-gpg-sign', '-m', 'setup')
+  git('checkout', '-q', '--detach')
+  writeFileSync(join(projects[0], 'app.ts'), 'changed')
+  const [after] = await workspaceGit(projects)
+  assert.match(after.branch, /分离 HEAD/)
+  assert.match(after.commit, /setup/)
+  assert.equal(after.changed, 1)
+  assert.equal(after.added, 0)
+  assert.equal(before.branch, 'feature/test')
 })
