@@ -150,7 +150,6 @@ export async function operateGit(path: string, request: GitRequest) {
   if (action === 'diff') return { info, diff: await diffFiles(path, info, request.files) }
   if (action === 'fetch') await git('fetch', '--all', '--no-recurse-submodules')
   else if (action === 'create' || action === 'switch' || action === 'track') {
-    if (info.files.length) throw Error('请先处理未提交的变更，再切换分支')
     if (!name || name.startsWith('-') || name.includes('@{')) throw Error('分支名无效')
     if (action === 'create') {
       if (info.head === '(initial)') throw Error('请先创建首次提交')

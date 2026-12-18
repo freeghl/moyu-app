@@ -6,6 +6,7 @@ import type { ProjectGit } from '@shared/agent'
 const props = defineProps<{ spaceId?: string; snapshot?: ProjectGit[] }>()
 const projects = ref<ProjectGit[]>([])
 const loading = ref(false)
+const revision = ref(0)
 const error = ref('')
 let request = 0
 async function refresh() {
@@ -32,26 +33,28 @@ function changes(p: ProjectGit) {
 <template>
   <div class="git-overview">
     <div v-if="spaceId" class="row">
-      <h3>项目分支</h3><small>基于本地 Git 记录</small>
-      <button type="button" :disabled="loading" @click="refresh">{{ loading ? '读取中…' : '刷新 Git' }}</button>
+      <h3>源代码管理</h3><small>{{ projects.length }} 个项目</small>
+      <button type="button" :disabled="loading" @click="revision++; refresh()">{{ loading ? '读取中…' : '刷新 Git' }}</button>
     </div>
     <p v-if="error" role="alert">{{ error }}</p>
-    <div class="repositories">
+    <div class="repositories" :class="{ live: spaceId }">
       <div v-for="p in snapshot ?? projects" :key="p.path" class="lane">
-        <div class="row">
-          <strong>{{ p.path.split(/[\\/]/).pop() || p.path }}</strong>
-          <code v-if="p.branch" class="badge">{{ p.branch }}</code>
-        </div>
-        <small>{{ p.path }}</small>
-        <p v-if="p.error">{{ p.error }}</p>
+        <GitActions v-if="spaceId && !p.error" :space-id="spaceId" :project="p" :revision="revision" @refresh="refresh" />
         <template v-else>
-          <p>上游 · {{ p.upstream || '未设置' }}
-            <span v-if="p.ahead != null"> · 领先 {{ p.ahead }} / 落后 {{ p.behind }}</span>
-            <span v-else-if="p.upstream"> · 同步状态未知</span>
-          </p>
-          <div :class="{ warn: p.conflicts }">{{ changes(p) }}</div>
-          <small>{{ p.commit || '暂无提交' }}</small>
-          <GitActions v-if="spaceId" :space-id="spaceId" :project="p" @refresh="refresh" />
+          <div class="row">
+            <strong>{{ p.path.split(/[\\/]/).pop() || p.path }}</strong>
+            <code v-if="p.branch" class="badge">{{ p.branch }}</code>
+          </div>
+          <small>{{ p.path }}</small>
+          <p v-if="p.error">{{ p.error }}</p>
+          <template v-else>
+            <p>上游 · {{ p.upstream || '未设置' }}
+              <span v-if="p.ahead != null"> · 领先 {{ p.ahead }} / 落后 {{ p.behind }}</span>
+              <span v-else-if="p.upstream"> · 同步状态未知</span>
+            </p>
+            <div :class="{ warn: p.conflicts }">{{ changes(p) }}</div>
+            <small>{{ p.commit || '暂无提交' }}</small>
+          </template>
         </template>
       </div>
     </div>

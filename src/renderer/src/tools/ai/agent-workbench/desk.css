@@ -91,7 +91,8 @@
   & .metrics { grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr)); font-variant-numeric:tabular-nums }
   & .metrics > div { padding:.7rem 1rem; border-radius:.6rem; background:var(--color-accent-subtle) }
   & .metrics strong { display:block; font-size:1.3rem }
-  & .git-overview button { margin-inline-start:auto }
+  & .git-overview > .row button { margin-inline-start:auto }
+  & .git-overview .repositories.live { grid-template-columns:minmax(0,1fr) }
   & .repositories { margin-top:.5rem }
   & .repositories .lane { display:grid; gap:.25rem; align-content:start; padding:.85rem; user-select:text }
   & .usage-table { overflow:auto; max-block-size:55vh; min-width:0; font-variant-numeric:tabular-nums }
