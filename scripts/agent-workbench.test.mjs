@@ -8,9 +8,42 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { snapshot, applySources } from '../src/main/services/agentFiles.ts'
-import { agentPrompt, currentRole, receive, updateAssignments } from '../src/main/services/agentWorkflow.ts'
+import { composeTeams, parallelCount, agentPrompt, currentRole, receive, updateAssignments } from '../src/main/services/agentWorkflow.ts'
 import { agentEnvironment, expandArgs, extract, httpBody, validateEngine } from '../src/main/services/agentProtocol.ts'
-import { blankEngine, templates } from '../src/shared/agentEngines.ts'
+import { blankEngine, templates, projectArgs } from '../src/shared/agentEngines.ts'
+import { cliModels, codexModels, withModel } from '../src/shared/agentModels.ts'
+
+test('Codex uses visible model IDs and keeps stdin last in preview and direct mode', () => {
+  const models = codexModels([{ id: 'hidden', hidden: true }, { id: 'duplicate' }, { model: 'duplicate' },
+    { model: 'astra', displayName: 'Astra', isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }])
+  assert.deepEqual(models.map(m => m.id), ['duplicate', 'astra'])
+  assert.deepEqual(models[1], { id: 'astra', name: 'Astra', efforts: ['high'], default: true })
+  for (const args of [templates.find(t => t.id === 'codex').args, projectArgs('codex')]) {
+    assert.deepEqual(withModel('codex', args), args)
+    const selected = withModel('codex', args, { model: 'astra', effort: 'high' })
+    assert.deepEqual(selected.slice(0, 5), ['exec', '--model', 'astra', '-c', 'model_reasoning_effort="high"'])
+    assert.equal(selected.at(-1), '-')
+    assert.ok(selected.includes('--sandbox'))
+  }
+  assert.throws(() => withModel('codex', [], { model: '--help' }))
+  assert.throws(() => withModel('codex', [], { model: 'astra', effort: 'bad"\n' }))
+})
+
+test('group Antigravity variants while preserving distinct orchestrators and OpenCode IDs', () => {
+  const models = cliModels('agy', 'Fetching available models...\na-low\tModel A (Low)\na-high\tModel A (High)\nb\tOrchestrator (Carbon)')
+  assert.deepEqual(models[0], { id: 'a', name: 'Model A', efforts: ['low', 'high'] })
+  assert.equal(models[1].name, 'Orchestrator (Carbon)')
+  assert.deepEqual(withModel('agy', [], { model: 'a', effort: 'high' }), ['--model', 'a-high'])
+  assert.deepEqual(withModel('opencode', ['run'], { model: 'vendor/model' }), ['run', '--model', 'vendor/model'])
+})
+
+test('commander and team members retain independent model choices', () => {
+  const roles = ['lead', 'worker'].map(name => ({ name, engine: 'codex', choice: { model: name } }))
+  const result = composeTeams([{ id: 'a', name: 'A', roles }], {
+    commander: 'codex', commanderChoice: { model: 'chief' }, orders: [{ id: 'a' }], mode: 'review'
+  })
+  assert.deepEqual(result.roles.map(r => r.choice.model), ['chief', 'lead', 'worker'])
+})
 
 function fixture(t, mode = 'review') {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'agent-test-')))
@@ -351,4 +384,81 @@ test('task center Git actions use explicit branches, selected paths and fast-for
   await assert.rejects(run('push'))
   assert.equal(git(path, 'rev-parse', 'HEAD'), head)
   assert.equal(git(remote, 'rev-parse', 'main'), git(peer, 'rev-parse', 'HEAD'))
+})
+
+function multiTeam(t, mode = 'review') {
+  const job = fixture(t, mode)
+  const teams = ['backend', 'frontend'].map(id => ({
+    id, name: id, roles: [{ name: 'lead', engine: id + '-lead' }, { name: 'dev', engine: id }]
+  }))
+  const orders = teams.map(t => ({ id: t.id, task: 'manual-' + t.id }))
+  const { roles, groups } = composeTeams(teams, { commander: 'chief', orders, mode })
+  teams[0].roles[1].engine = 'edited'
+  job.space.roles = roles
+  job.groups = groups
+  return job
+}
+const teamPlan = (dependsOn = []) => JSON.stringify({ plan: 'build', steps: [
+  { role: 1, task: 'api', fileIds: [0] }, { role: 3, task: 'ui', fileIds: [1], dependsOn }
+] })
+const split = (role, fileIds) => JSON.stringify({ steps: [{ role, task: 'implement', fileIds }] })
+
+test('global teams retain snapshots, restrict delegation and report to the commander', t => {
+  const j = multiTeam(t)
+  assert.deepEqual(j.space.roles.map(r => r.engine), ['chief', 'backend-lead', 'backend', 'frontend-lead', 'frontend'])
+  assert.throws(() => receive(j, plan), /遗漏/)
+  receive(j, teamPlan([1]))
+  assert.equal(currentRole(j), 1)
+  assert.doesNotMatch(agentPrompt(j, 1), /dir\/new.ts/)
+  assert.throws(() => receive(j, split(4)), /本队/)
+  assert.throws(() => receive(j, split(2, [1])), /范围/)
+  receive(j, split(2))
+  assert.equal(currentRole(j), 3)
+  receive(j, split(4))
+  assert.equal(j.phase, 'approval')
+  assert.deepEqual(j.steps.map(s => s.role), [2, 1, 4, 3])
+  assert.throws(() => updateAssignments(j, j.steps.map(s => ({ ...s, role: 4 }))), /本队/)
+  receive(j, '{"result":"api-ready"}')
+  assert.match(agentPrompt(j, 1), /api-ready/)
+  assert.throws(() => receive(j, '{"result":"x","edits":[{"id":0,"content":"write"}]}'), /越权/)
+  receive(j, '{"result":"contract-v1"}')
+  assert.match(agentPrompt(j, 4), /contract-v1/)
+  receive(j, '{"result":"ui-ready"}')
+  receive(j, '{"result":"reported"}')
+  assert.equal(currentRole(j), 0)
+  receive(j, '{"review":"fix","pass":false,"steps":[{"role":3,"task":"repair","fileIds":[1],"dependsOn":[4]}]}')
+  assert.equal(currentRole(j), 3)
+  receive(j, split(4))
+  assert.deepEqual(j.steps[4].dependsOn, [4])
+  assert.equal(j.phase, 'approval')
+})
+
+test('manual orders override proposed tasks and serialize team work', t => {
+  const j = multiTeam(t, 'manual')
+  receive(j, teamPlan())
+  assert.match(agentPrompt(j, 1), /manual-backend/)
+  receive(j, split(2))
+  receive(j, split(4))
+  assert.deepEqual(j.steps[2].dependsOn, [2])
+  assert.equal(parallelCount(j), 1)
+})
+
+test('parallel work respects file overlap, direct mode and partial completion', t => {
+  const j = multiTeam(t, 'auto')
+  receive(j, teamPlan())
+  receive(j, split(2))
+  receive(j, split(4))
+  assert.equal(parallelCount(j), 2)
+  assert.equal(parallelCount({ ...j, directProject: 0 }), 1)
+  j.steps[1].fileIds.push(0)
+  assert.equal(parallelCount(j), 1)
+  j.steps[1].fileIds.pop()
+  receive(j, '{"result":"ui"}', 1)
+  assert.equal(parallelCount(j), 1)
+  receive(j, '{"result":"api"}', 0)
+  assert.equal(parallelCount(j), 2)
+  receive(j, '{"result":"api-report"}', 2)
+  receive(j, '{"result":"ui-report"}', 3)
+  receive(j, review)
+  assert.equal(j.phase, 'done')
 })

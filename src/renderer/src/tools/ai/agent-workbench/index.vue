@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import type { AgentState, Workspace, Mission, AgentRole, Decision } from '@shared/agent'
+import type { AgentTeam, AgentState, Workspace, Mission, AgentRole, Decision } from '@shared/agent'
 import { useAiStore } from '@/stores/aiStore'
 import { useAi } from '@/utils/useAi'
 import GitOverview from './GitOverview.vue'
 import UsagePanel from './UsagePanel.vue'
 import { since, sum } from './usage'
 import JobDetail from './JobDetail.vue'
+import ModelPicker from './ModelPicker.vue'
 import EngineManager from './EngineManager.vue'
 import WorkbenchGuide from './WorkbenchGuide.vue'
 import { templates } from '@shared/agentEngines'
@@ -50,10 +51,6 @@ const groups = [
 ]
 const selected = ref('')
 const space = ref(fresh())
-watch(() => JSON.stringify([space.value.projects, space.value.roles, state.value.engines]), () => {
-  consent.value = false
-  auto.value = false
-})
 const files = ref<string[]>([])
 const goal = ref('')
 const mode = ref<Mission['mode']>('review')
@@ -73,24 +70,78 @@ const engines = computed<EngineOption[]>(() => [
   }),
   ...ai.enabledProfiles.map(p => ({ id: 'api:' + p.id, name: p.name + ' · ' + p.model, available: true, cli: false }))
 ])
-const invalid = computed(() => space.value.roles.some(r => !engines.value.some(e => e.id === r.engine && e.available)))
+const teams = computed(() => state.value.teams ?? [])
+const draft = ref(newTeam())
+const removing = ref(false)
+const chosen = ref<string[]>([])
+const tasks = ref<Record<string, string>>({})
+const commander = ref('')
+const commanderChoice = ref<AgentRole['choice']>()
+const roster = computed(() => chosen.value.flatMap(id => teams.value.filter(t => t.id === id)))
+const available = (id: string) => engines.value.some(e => e.id === id && e.available)
+const engineName = (id: string) => engines.value.find(e => e.id === id)?.name ?? '不可用'
+const invalid = computed(() => !available(commander.value) || roster.value.some(t => t.roles.some(r => !available(r.engine))))
 const canDirect = computed(() => {
-  const workers = space.value.roles.slice(1).filter(r => !r.readOnly)
+  const workers = roster.value.flatMap(t => t.roles.slice(1)).filter(r => !r.readOnly)
   return workers.length && workers.every(r => engines.value.some(e => e.id === r.engine && e.cli))
+})
+watch(() => JSON.stringify([space.value.projects, roster.value, commander.value, commanderChoice.value, state.value.engines]), () => {
+  consent.value = false
+  auto.value = false
 })
 
 function fresh(): Workspace {
+  return { id: crypto.randomUUID(), name: '', projects: [], rules: '', memory: '', roles: [] }
+}
+function newTeam(): AgentTeam {
   return {
-    id: crypto.randomUUID(), name: '', projects: [], rules: '', memory: '',
+    id: crypto.randomUUID(), name: '',
     roles: [
-      { name: '技术负责人', engine: 'claude', prompt: '规划任务、分配角色并审核交付质量', skill: '' },
+      { name: '技术负责人', engine: 'claude', prompt: '分配队内任务，核对并汇报交付结果', skill: '' },
       { name: '开发工程师', engine: 'codex', prompt: '实现最小变更，说明验证方法', skill: '' }
     ]
   }
 }
+function editTeam(team?: AgentTeam) {
+  draft.value = team ? clone(team) : newTeam()
+  removing.value = false
+  error.value = ''
+}
+function saveTeam(action: 'join' | 'save' | 'remove' = 'join') {
+  perform(async () => {
+    const item = clone(draft.value)
+    const remove = action === 'remove'
+    await api!.team(remove ? 'remove' : 'save', item)
+    if (action === 'save') {
+      editTeam()
+      return
+    }
+    if (remove) {
+      chosen.value = chosen.value.filter(id => id !== item.id)
+      delete tasks.value[item.id]
+      editTeam()
+    } else {
+      if (!chosen.value.includes(item.id)) chosen.value.push(item.id)
+      if (!available(commander.value)) {
+        commander.value = item.roles[0].engine
+        commanderChoice.value = item.roles[0].choice
+      }
+      page.value = 'publish'
+    }
+  })
+}
+function moveUp(index: number) {
+  const [id] = chosen.value.splice(index, 1)
+  chosen.value.splice(index - 1, 0, id)
+}
 function clone<T>(input: T): T { return JSON.parse(JSON.stringify(input)) }
 function switchSpace(item?: Workspace) {
   space.value = item ? clone(item) : fresh()
+  const migrated = teams.value.find(t => t.id === item?.id)
+  chosen.value = migrated ? [migrated.id] : []
+  commander.value = migrated?.roles[0].engine ?? ''
+  commanderChoice.value = migrated?.roles[0].choice
+  tasks.value = {}
   files.value = space.value.projects.map(() => '')
   goal.value = error.value = ''
   auto.value = consent.value = false
@@ -140,12 +191,15 @@ function show(id: string) {
 }
 function publish() {
   perform(async () => {
-    if (changed.value) throw Error('请先保存工作空间和团队设置')
+    if (changed.value) throw Error('请先保存工作空间')
+    if (!chosen.value.length) throw Error('请选择参与团队')
     if (direct.value >= 0 && (!canDirect.value || !consent.value)) throw Error('请选择可写的 CLI 并确认项目权限')
-    if (invalid.value) throw Error('团队中有不可用的 Agent，请在工作空间设置中更换')
+    if (invalid.value) throw Error('请检查总指挥和参与团队的运行方式')
     if (newBranch.value && !branchName.value.trim()) throw Error('请输入新分支名')
     if (autoCommit.value && !commitMessage.value.trim()) throw Error('请输入自动提交信息')
     show(await api!.start(clone({
+      commander: commander.value, commanderChoice: commanderChoice.value,
+      orders: chosen.value.map(id => ({ id, task: mode.value === 'manual' ? tasks.value[id] : undefined })),
       goal: goal.value, space: space.value, mode: mode.value, files: files.value.map(f => direct.value < 0 ? f.split('\n') : []),
       gitTask: newBranch.value || autoCommit.value ? {
         project: direct.value >= 0 ? direct.value : gitProject.value,
@@ -157,6 +211,7 @@ function publish() {
       write: direct.value >= 0 || write.value, autoApply: direct.value < 0 && mode.value === 'auto' && write.value && auto.value
     })))
     goal.value = ''
+    tasks.value = {}
     clearGitOptions()
     auto.value = consent.value = false
   })
@@ -178,6 +233,7 @@ onMounted(() => perform(async () => {
   })
   state.value = await api.load()
   switchSpace(state.value.spaces[0])
+  editTeam(teams.value[0])
   await ai.init()
   ready.value = true
 }))
@@ -213,7 +269,7 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
         <WorkbenchGuide v-if="page === 'guide'" />
         <UsagePanel v-else-if="page === 'usage'" :state="state" :space-id="draftSpace ? '' : space.id" :today="today" :engines="engines" />
         <EngineManager v-else-if="page === 'engines'" :state="state" />
-        <form v-else-if="page === 'setup'" aria-label="工作空间设置" @submit.prevent="save('team')">
+        <form v-else-if="page === 'setup'" aria-label="工作空间设置" @submit.prevent="save(teams.length ? 'publish' : 'team')">
           <header><h2>工作空间</h2><span class="badge">{{ space.projects.length }} 个项目</span></header>
           <label>工作空间名称<input v-model.trim="space.name" name="space" required maxlength="60" placeholder="例如，商城开发组"></label>
           <fieldset>
@@ -230,19 +286,26 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
             <label>长期记忆<textarea v-model="space.memory" rows="3" placeholder="填写需要在后续任务中保留的约定"></textarea></label>
           </div>
 
-          <button class="primary" :disabled="busy">保存并设置团队</button>
+          <button class="primary" :disabled="busy">保存工作空间</button>
         </form>
-        <form v-else-if="page === 'team'" aria-label="团队管理" @submit.prevent="save('publish')">
+        <form v-else-if="page === 'team'" aria-label="团队管理" @submit.prevent="saveTeam(($event.submitter as HTMLButtonElement)?.value === 'save' ? 'save' : 'join')">
           <header><h2>团队管理</h2><button type="button" @click="page = 'engines'">管理运行方式</button></header>
-          <p>主 Agent 负责规划与复核。执行角色可复用同一配置，也可分别绑定本地程序或远程模型。</p>
-          <header><h2>团队成员</h2><button type="button" @click="space.roles.push({ name: '', prompt: '', skill: '', engine: 'codex' })">＋ 添加角色</button></header>
-          <fieldset v-for="(role, i) in space.roles" :key="i">
-            <legend>{{ i === 0 ? '主 Agent' : '执行 Agent ' + i }}</legend>
+          <p>团队可跨工作空间复用。每队由一名指挥拆分任务并汇报结果，至少配置一名执行成员。</p>
+          <div class="row">
+            <button v-for="t in teams" :key="t.id" type="button" :aria-pressed="draft.id === t.id"
+              @click="editTeam(t)">{{ t.name }} · {{ t.roles.length }} 人</button>
+            <button type="button" @click="editTeam()">＋ 新建团队</button>
+          </div>
+          <label>团队名称（必填）<input v-model.trim="draft.name" name="teamName" required maxlength="60" placeholder="例如，后端团队"></label>
+          <header><h2>团队成员</h2><button type="button" @click="draft.roles.push({ name: '', prompt: '', skill: '', engine: 'codex' })">＋ 添加角色</button></header>
+          <fieldset v-for="(role, i) in draft.roles" :key="i">
+            <legend>{{ i === 0 ? '团队指挥 · 只读' : '执行 Agent ' + i }}</legend>
             <div class="columns">
               <label>角色名称<input v-model.trim="role.name" required></label>
-              <label>运行方式<select v-model="role.engine" required>
+              <label>运行方式<select v-model="role.engine" required @change="role.choice = undefined">
                 <option v-for="e in engines" :key="e.id" :value="e.id" :disabled="!e.available">{{ e.name }}</option>
               </select></label>
+              <ModelPicker v-model="role.choice" :engine="role.engine" />
             </div>
             <label>职责与提示词<textarea v-model="role.prompt" rows="2"></textarea></label>
             <label v-if="i" class="check"><input v-model="role.readOnly" type="checkbox">只读角色，仅允许提交分析和交接消息</label>
@@ -258,15 +321,23 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
               </section>
             </details>
             <div class="row">
-              <button type="button" @click="space.roles.push({ ...role, name: role.name + ' 副本' })">复制为执行角色</button>
-              <button v-if="i && space.roles.length > 2" type="button" @click="space.roles.splice(i, 1)">移除角色</button>
+              <button type="button" @click="draft.roles.push({ ...role, name: role.name + ' 副本' })">复制为执行角色</button>
+              <button v-if="i && draft.roles.length > 2" type="button" @click="draft.roles.splice(i, 1)">移除角色</button>
             </div>
           </fieldset>
-          <p v-if="invalid">未检测到部分引擎。可改选全局 AI 模型，或安装对应 CLI 并重启应用。</p>
+          <p v-if="draft.roles.some(r => !available(r.engine))">未检测到部分引擎。可改选全局 AI 模型，或安装对应 CLI 并重启应用。</p>
 
           <div class="row">
-            <button v-if="!space.projects.length || !space.name" type="button" @click="page = 'setup'">先设置工作空间</button>
-            <button v-else class="primary" :disabled="busy">保存并前往发布</button>
+            <button class="primary" :disabled="busy">保存并加入本次任务</button>
+            <button type="submit" value="save" :disabled="busy">保存并新建下一个团队</button>
+            <template v-if="teams.some(t => t.id === draft.id)">
+              <button v-if="!removing" type="button" @click="removing = true">删除团队</button>
+              <template v-else>
+                <span>从所有工作空间移除？历史任务保留。</span>
+                <button type="button" :disabled="busy" @click="saveTeam('remove')">确认删除</button>
+                <button type="button" @click="removing = false">取消</button>
+              </template>
+            </template>
             <button type="button" @click="openConfig">AI 模型配置</button>
           </div>
         </form>
@@ -288,9 +359,49 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
           <header><h2>任务中心</h2><button type="button" @click="page = 'team'">编辑团队</button></header>
           <UsagePanel v-if="!draftSpace" overview :state="state" :space-id="space.id" :today="today" :engines="engines" />
           <GitOverview v-if="!changed" :space-id="space.id" />
-          <div v-if="changed" class="notice">请先保存工作空间和团队设置。 <button type="button" @click="page = draftSpace ? 'setup' : 'team'">前往设置</button></div>
-          <div class="row"><span v-for="(r,i) in space.roles" :key="i" class="badge">{{ i ? '执行' : '主控' }} · {{ r.name }} / {{ engines.find(e => e.id === r.engine)?.name || '不可用' }}</span></div>
-          <p v-if="invalid" class="warn">有运行方式不可用，请在团队管理中更换。</p>
+          <div v-if="changed" class="notice">请先保存工作空间。 <button type="button" @click="page = 'setup'">前往设置</button></div>
+          <div class="columns">
+            <label>总指挥运行方式（必选）
+              <select v-model="commander" name="commander" required @change="commanderChoice = undefined">
+                <option value="" disabled>选择负责全局规划和验收的模型</option>
+                <option v-for="e in engines" :key="e.id" :value="e.id" :disabled="!e.available">{{ e.name }}</option>
+              </select>
+            </label>
+            <ModelPicker v-model="commanderChoice" :engine="commander" />
+          <label>执行模式
+            <select v-model="mode">
+              <option value="manual">手动 · 指定各队任务和顺序，逐步确认</option>
+              <option value="review">半自动 · 审批方案和最终验收</option>
+              <option value="auto">全自动 · 自动规划、执行和复核</option>
+            </select>
+          </label>
+          </div>
+          <fieldset>
+            <legend>参与团队 · 已选 {{ roster.length }} 队</legend>
+            <button v-if="!teams.length" type="button" @click="editTeam(); page = 'team'">＋ 创建首个团队</button>
+            <div v-for="t in teams" :key="t.id" class="team-choice">
+              <label class="check">
+                <input v-model="chosen" name="teams" type="checkbox" :value="t.id">
+                <strong>{{ t.name }}</strong> · {{ t.roles.length }} 人 · 指挥 {{ engineName(t.roles[0].engine) }}
+              </label>
+              <details>
+                <summary>查看成员</summary>
+                <p v-for="(r,i) in t.roles" :key="i">{{ i ? (r.readOnly ? '只读' : '执行') : '指挥' }} · {{ r.name }} / {{ [engineName(r.engine), r.choice?.model, r.choice?.effort].filter(Boolean).join(' · ') }}</p>
+                <button type="button" @click="editTeam(t); page = 'team'">编辑此团队</button>
+              </details>
+            </div>
+            <p v-if="!chosen.length">至少选择一个团队。可同时选择多个团队协作。</p>
+          </fieldset>
+          <fieldset v-if="mode === 'manual' && roster.length">
+            <legend>按以下顺序执行</legend>
+            <div v-for="(t,i) in roster" :key="t.id">
+              <label>{{ i + 1 }} · {{ t.name }} 的任务（必填）
+                <textarea v-model.trim="tasks[t.id]" :name="'task-' + t.id" required rows="2"></textarea>
+              </label>
+              <button v-if="i" type="button" @click="moveUp(i)">上移 {{ t.name }}</button>
+            </div>
+          </fieldset>
+          <p v-if="invalid && commander" class="warn">总指挥或参与团队有不可用的运行方式，请更换。</p>
           <label>任务目标<textarea v-model.trim="goal" required rows="5" placeholder="描述需求、限制条件和验收标准"></textarea></label>
 
           <label>项目操作方式
@@ -315,13 +426,6 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
           </fieldset>
 
           </div>
-          <label>执行模式
-            <select v-model="mode">
-              <option value="manual">手动 · 审批方案、逐步确认、最终验收</option>
-              <option value="review">半自动 · 审批方案和最终验收</option>
-              <option value="auto">全自动 · 自动规划、执行和复核</option>
-            </select>
-          </label>
           <label v-if="direct < 0" class="check"><input v-model="write" type="checkbox">允许生成文件变更，验收后写入</label>
           <label v-if="direct < 0 && write && mode === 'auto'" class="check"><input v-model="auto" type="checkbox">复核通过后自动写入授权文件，跳过人工验收</label>
 
@@ -346,7 +450,7 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
           </details>
 
           <p>所选模型将收到任务、项目规则、记忆、角色及上下文。记录保存在本机。仅使用可信程序，临时目录无法隔离程序的系统权限。</p>
-          <button class="primary" :disabled="busy || invalid || changed || (direct >= 0 && !canDirect)">发布并生成方案</button>
+          <button class="primary" :disabled="busy || !chosen.length || invalid || changed || (direct >= 0 && !canDirect)">发布并生成方案</button>
         </form>
         <JobDetail v-else-if="job" :job="job" :engines="engines" :busy="busy" @decide="decide">
           <details>

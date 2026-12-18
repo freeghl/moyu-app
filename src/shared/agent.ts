@@ -19,12 +19,42 @@ export interface EngineOption {
   available: boolean
 }
 
+export interface AgentModel {
+  id: string
+  name: string
+  efforts: string[]
+  default?: boolean
+}
+
+export interface ModelChoice {
+  model: string
+  effort?: string
+}
+
 export interface AgentRole {
+  choice?: ModelChoice
   name: string
   engine: string
   prompt: string
   skill: string
   readOnly?: boolean
+}
+
+export interface AgentTeam {
+  id: string
+  name: string
+  roles: AgentRole[]
+}
+
+export interface TeamOrder {
+  id: string
+  task?: string
+}
+
+export interface TeamGroup extends TeamOrder {
+  name: string
+  lead: number
+  workers: number[]
 }
 
 export interface Workspace {
@@ -65,6 +95,9 @@ export interface GitRequest {
 }
 
 export interface Mission {
+  commanderChoice?: ModelChoice
+  commander?: string
+  orders?: TeamOrder[]
   gitTask?: GitTask
   directProject?: number
   space: Workspace
@@ -126,6 +159,8 @@ export interface ProjectGit {
 }
 
 export interface Job extends Mission {
+  groups?: TeamGroup[]
+  dispatch?: (Step & { workers?: Step[] })[]
   git?: ProjectGit[]
   engines?: AgentEngine[]
   output?: string
@@ -155,6 +190,7 @@ export interface Decision {
 }
 
 export interface AgentState {
+  teams?: AgentTeam[]
   calls?: AgentCall[]
   engines: AgentEngine[]
   spaces: Workspace[]
@@ -177,6 +213,7 @@ export interface AgentCliStatus {
 }
 
 export interface AgentAPI {
+  catalog(id: string): Promise<{ models: AgentModel[]; status?: AgentCliStatus; subscription?: AgentSubscription }>
   cliStatus(id: string): Promise<AgentCliStatus>
   subscription(provider: SubscriptionProvider): Promise<AgentSubscription>
   gitAction(input: GitRequest): Promise<{ info: GitInfo; diff?: string }>
@@ -184,6 +221,7 @@ export interface AgentAPI {
   configure(action: 'save' | 'remove' | 'scan' | 'test' | 'export' | 'import', engine?: AgentEngine): Promise<string | AgentEngine>
   load(): Promise<AgentState>
   pick(kind: 'project' | 'files' | 'skill' | 'program', root?: string): Promise<string[]>
+  team(action: 'save' | 'remove', team: AgentTeam): Promise<void>
   save(space: Workspace): Promise<void>
   start(mission: Mission): Promise<string>
   decide(input: Decision): Promise<void>

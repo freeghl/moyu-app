@@ -48,6 +48,32 @@ export function extract(raw: string, field: string, optional = false): string {
   throw Error('输出缺少字段 ' + field)
 }
 
+export function usesAgyStream(config: AgentEngine) {
+  // Match copied templates too, including installations selected by absolute path.
+  const index = config.args.indexOf('--input-format')
+  return config.input === 'stdin' && config.output === 'stream' && config.field === 'result.response' &&
+    index >= 0 && config.args[index + 1] === 'stream-json'
+}
+
+export function agyMessage(prompt: string) {
+  return JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n'
+}
+
+export function agyResponse(raw: string, observe?: (data: unknown) => void) {
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const event = JSON.parse(line)
+    if (event.event !== 'result') continue
+    const result = event.result
+    observe?.(result)
+    if (result?.status !== 'SUCCESS' || typeof result.response !== 'string') {
+      throw Error('Antigravity 执行失败：' + (result?.error?.message || result?.status || '无效结果'))
+    }
+    return result.response as string
+  }
+  throw Error('Antigravity 未返回最终结果')
+}
+
 export function expandArgs(args: string[], prompt: string, cwd: string, output: string) {
   return args.map(a => a.replace(/\{(prompt|cwd|output)\}/g, k =>
     k === '{prompt}' ? prompt : k === '{cwd}' ? cwd : output))

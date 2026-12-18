@@ -13,6 +13,7 @@ function subscribe<T>(channel: string, callback: (payload: T) => void): () => vo
 const api: AppAPI = {
   agents: {
     cliStatus: id => ipcRenderer.invoke('agents:cli-status', id),
+    catalog: id => ipcRenderer.invoke('agents:catalog', id),
     subscription: provider => ipcRenderer.invoke('agents:subscription', provider),
     gitAction: input => ipcRenderer.invoke('agents:git-action', input),
     git: id => ipcRenderer.invoke('agents:git', id),
@@ -20,6 +21,7 @@ const api: AppAPI = {
     onOutput: (fn) => subscribe('agents:output', fn),
     load: () => ipcRenderer.invoke('agents:load'),
     pick: (kind, root) => ipcRenderer.invoke('agents:pick', kind, root),
+    team: (action, team) => ipcRenderer.invoke('agents:team', action, team),
     save: (space) => ipcRenderer.invoke('agents:save', space),
     start: (mission) => ipcRenderer.invoke('agents:start', mission),
     decide: (input) => ipcRenderer.invoke('agents:decide', input),

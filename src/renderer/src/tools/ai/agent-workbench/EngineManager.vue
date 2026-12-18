@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import type { AgentCliStatus, AgentEngine, AgentState, AgentSubscription, SubscriptionProvider } from '@shared/agent'
+import type { AgentModel, AgentCliStatus, AgentEngine, AgentState, AgentSubscription, SubscriptionProvider } from '@shared/agent'
 import { blankEngine, templates } from '@shared/agentEngines'
 import { useAiStore } from '@/stores/aiStore'
 import { useAi } from '@/utils/useAi'
@@ -19,13 +19,24 @@ const removing = ref('')
 const kinds = { cli: '本地 CLI', api: '全局 API', http: '自定义 HTTP' }
 const profile = computed(() => ai.enabledProfiles.find(p => p.id === draft.value?.profile))
 
+const catalog = ref<Record<string, AgentModel[]>>({})
 const checks = ref<Record<string, AgentCliStatus | undefined>>({})
 const loginCommands: Record<string, string> = { codex: 'codex login', agy: 'agy login', claude: 'claude auth login' }
 function detectCli() {
   checks.value = {}
+  catalog.value = {}
   const current = checks.value
   for (const item of templates) {
     if (!props.state.available.includes(item.id)) continue
+    if (item.id === 'agy' || item.id === 'opencode') {
+      catalog.value[item.id] = []
+      api.catalog(item.id).then(result => {
+        if (current !== checks.value) return
+        current[item.id] = result.status
+        catalog.value[item.id] = result.models
+      }).catch(() => { current[item.id] = {} })
+      continue
+    }
     api.cliStatus(item.id).catch(() => ({})).then(result => {
       current[item.id] = result
     })
@@ -39,7 +50,7 @@ const subscriptions = ref<{
   { id: 'agy', name: 'Antigravity', loading: false }
 ])
 function modelList(id: string) {
-  return checks.value[id]?.models ?? subscriptions.value.find(s => s.id === id)?.data?.models ?? []
+  return catalog.value[id] ?? []
 }
 const resetTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 const percent = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
@@ -47,10 +58,15 @@ function refreshSubscriptions() {
   for (const item of subscriptions.value) {
     if (item.loading) continue
     item.loading = true
-    api.subscription(item.id).then(data => {
+    const request = item.id === 'codex' ? api.catalog('codex').then(result => {
+      catalog.value.codex = result.models
+      return result.subscription!
+    }) : api.subscription(item.id)
+    request.then(data => {
       item.data = data
       item.updated = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
     }).catch(() => {
+      if (item.id === 'codex') catalog.value.codex = []
       item.data = { windows: [], error: '查询失败，请重试' }
     }).finally(() => { item.loading = false })
   }
@@ -61,7 +77,10 @@ onMounted(() => {
   detectCli()
   refreshSubscriptions()
   timer = window.setInterval(() => {
-    if (!document.hidden && list.value?.getClientRects().length) refreshSubscriptions()
+    if (!document.hidden && list.value?.getClientRects().length) {
+      detectCli()
+      refreshSubscriptions()
+    }
   }, 300000)
 })
 onUnmounted(() => window.clearInterval(timer))
@@ -202,7 +221,7 @@ async function browse() {
       <div class="columns templates">
         <section v-for="item in templates" :key="item.id" class="lane">
           <div class="row"><strong>{{ item.name }}</strong><small v-if="checks[item.id]?.version">v{{ checks[item.id]?.version }}</small></div>
-          <p v-if="!state.available.includes(item.id)">未在 PATH 找到</p>
+          <p v-if="!state.available.includes(item.id)">未找到程序</p>
           <p v-else-if="!checks[item.id]">正在检测…</p>
           <p v-else-if="checks[item.id]?.loggedIn === false" class="warn">未登录 · <code>{{ loginCommands[item.id] }}</code></p>
           <p v-else-if="checks[item.id]?.loggedIn" class="detected">已登录</p>
@@ -210,8 +229,16 @@ async function browse() {
           <p v-else>已安装 · 登录状态未知</p>
           <details v-if="modelList(item.id).length">
             <summary>模型列表 · {{ modelList(item.id).length }}</summary>
-            <div class="model-list"><code v-for="model in modelList(item.id)" :key="model">{{ model }}</code></div>
+            <div class="model-list">
+              <div v-for="model in modelList(item.id)" :key="model.id">
+                <span>{{ model.name }}{{ model.default ? '（默认）' : '' }}</span>
+                <small v-if="model.efforts.length">{{ model.efforts.join(' / ') }}</small>
+              </div>
+            </div>
           </details>
+          <small v-else-if="item.id === 'codex' && checks.codex?.loggedIn">
+            {{ subscriptions.some(s => s.id === 'codex' && s.loading) ? '正在读取模型…' : '已登录，未获取到模型。请重新检测或检查 CLI 版本。' }}
+          </small>
           <button @click="edit(item,true)">复制并自定义</button>
         </section>
       </div>

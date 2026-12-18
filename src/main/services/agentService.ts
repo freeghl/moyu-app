@@ -3,22 +3,27 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import initSqlJs from 'sql.js'
-import type { GitRequest, AgentCall, AgentEngine, AgentState, Decision, Job, Mission, Workspace } from '../../shared/agent'
-import { agentPrompt, currentRole, receive, updateAssignments } from './agentWorkflow'
+import type { GitRequest, AgentTeam, AgentCall, AgentEngine, AgentState, Decision, Job, Mission, Workspace } from '../../shared/agent'
+import { parallelCount, composeTeams, agentPrompt, currentRole, receive, updateAssignments } from './agentWorkflow'
 import { applySources, snapshot } from './agentFiles'
 import { availableAgents, engineById, runAgent } from './agentRunner'
 import { recordUsage } from './agentUsage'
 import { operateGit, workspaceGit } from './agentGit'
 import { validateEngine } from './agentProtocol'
+import { discoverDesktopCodex } from './agentProgram'
 
 export async function openWorkbench(notify: (state: AgentState) => void,
   output: (chunk: { id: string; output: string }) => void = () => {}) {
+  await discoverDesktopCodex()
   const path = join(app.getPath('userData'), 'agent-workbench.sqlite')
   const SQL = await initSqlJs({ locateFile: file => join(dirname(require.resolve('sql.js')), file) })
   const db = new SQL.Database(existsSync(path) ? readFileSync(path) : undefined)
   db.run('CREATE TABLE IF NOT EXISTS workspace_state (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
   const saved = db.exec('SELECT payload FROM workspace_state WHERE id=1')[0]?.values[0][0]
   const state: AgentState = saved ? JSON.parse(String(saved)) : { spaces: [], jobs: [] }
+  const teams = state.teams ??= state.spaces.map(s => ({
+    id: s.id, name: s.name + '团队', roles: structuredClone(s.roles)
+  }))
   const calls = state.calls ??= []
   state.engines ??= []
   state.available = availableAgents(state.engines)
@@ -44,17 +49,38 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       if (!state.engines.some(e => e.id === engine.id)) engine.id = 'custom:' + randomUUID()
       state.engines = [engine, ...state.engines.filter(e => e.id !== engine.id)]
     } else if (action === 'remove' && config) {
-      if (state.spaces.some(s => s.roles.some(r => r.engine === config.id))) throw Error('请先从团队移除此配置')
+      if (teams.some(s => s.roles.some(r => r.engine === config.id))) throw Error('请先从团队移除此配置')
       state.engines = state.engines.filter(e => e.id !== config.id)
     } else if (action !== 'scan') throw Error('未知配置操作')
     state.available = availableAgents(state.engines)
+    if (action === 'scan') {
+      notify(state)
+      return '已重新检测本机程序'
+    }
     persist()
-    return action === 'scan' ? '已检测到 ' + state.available.length + ' 个 CLI 配置' : '已更新运行配置'
+    return '已更新运行配置'
+  }
+
+  function team(action: 'save' | 'remove', input: AgentTeam) {
+    const index = teams.findIndex(t => t.id === input.id)
+    if (action === 'remove') {
+      if (index < 0) throw Error('团队已不存在')
+      teams.splice(index, 1)
+    } else if (action === 'save') {
+      const name = input.name.trim()
+      if (!input.id || !name || input.roles.length < 2 ||
+        input.roles.some(r => !r.name.trim() || !r.engine)) throw Error('请填写团队名称、指挥和执行角色')
+      if (teams.some(t => t.id !== input.id && t.name === name)) throw Error('团队名称已存在')
+      const item = { id: input.id, name, roles: input.roles }
+      if (index < 0) teams.push(item)
+      else teams[index] = item
+    } else throw Error('未知团队操作')
+    persist()
   }
 
   function save(space: Workspace) {
-    if (!space.id || !space.name.trim() || !space.projects.length || space.roles.length < 2 ||
-      space.roles.some(r => !r.name.trim() || !r.engine)) throw Error('请填写工作空间、项目与角色')
+    if (!space.id || !space.name.trim() || !space.projects.length) throw Error('请填写工作空间并选择项目')
+    space.roles = []
     state.spaces = [space, ...state.spaces.filter(s => s.id !== space.id)]
     persist()
   }
@@ -138,54 +164,75 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     active.set(job.id, control)
     try {
       while (running(job)) {
-        const next = job.steps.find(s => !s.result)
-        const role = currentRole(job)
-        const member = job.space.roles[role]
-        const config = engineById(member.engine, job.engines ?? [])
-        const direct = job.directProject != null && role !== 0 && !member.readOnly
-        if (direct && config.kind !== 'cli') throw Error('项目直连的执行角色需要使用 CLI')
-        if (direct && job.gitTask) {
-          await checkTaskBranch(job)
-          if (active.get(job.id) !== control) return
-        }
-        const prompt = agentPrompt(job, role)
-        const call: AgentCall = { at: Date.now(), jobId: job.id, spaceId: job.space.id, role, name: member.name,
-          engine: config.id, engineName: config.name }
-        calls.push(call)
+        const first = job.steps.findIndex(s => !s.result)
+        const count = parallelCount(job)
         job.output = ''
-        log(job, member.name + ' [' + config.name + '] ' +
-          (job.stage === 'planning' ? '设计方案' : job.stage === 'reviewing' ? '复核' :
-            next!.contextRequest ? '分配补充上下文' : next!.task))
-        persist()
-        const timer = setTimeout(() => control.abort(), 300000)
-        const activity = () => {
-          if (!control.signal.aborted) timer.refresh()
-        }
-        try {
-          let last = 0
-          const raw = await runAgent(config, prompt, control.signal, chunk => {
+        const invoke = async (index: number) => {
+          const next = job.steps[index]
+          const role = count === 1 ? currentRole(job) : next.role
+          const member = job.space.roles[role]
+          const config = engineById(member.engine, job.engines ?? [])
+          const direct = job.directProject != null && role !== 0 && !member.readOnly
+          if (direct && config.kind !== 'cli') throw Error('项目直连的执行角色需要使用 CLI')
+          if (direct && job.gitTask) {
+            await checkTaskBranch(job)
             if (active.get(job.id) !== control) return
-            if (chunk) activity()
-            job.output = (job.output + chunk).slice(-16000)
-            if (Date.now() - last >= 120) {
-              last = Date.now()
-              output({ id: job.id, output: job.output })
-            }
-          }, direct ? job.space.projects[job.directProject!] : undefined, data => {
+          }
+          const prompt = agentPrompt(job, role, index)
+          const call: AgentCall = { at: Date.now(), jobId: job.id, spaceId: job.space.id, role, name: member.name,
+            engine: config.id, engineName: [config.name, member.choice?.model, member.choice?.effort].filter(Boolean).join(' · ') }
+          calls.push(call)
+          log(job, member.name + ' [' + call.engineName + '] ' +
+            (job.stage === 'planning' ? (role ? '分配队内任务' : '设计方案') : job.stage === 'reviewing' ? '复核' :
+              next!.contextRequest ? '分配补充上下文' : next!.task))
+          persist()
+          const timer = setTimeout(() => control.abort(), 300000)
+          const activity = () => {
+            if (!control.signal.aborted) timer.refresh()
+          }
+          try {
+            let last = 0
+            const raw = await runAgent(config, prompt, control.signal, chunk => {
+              if (active.get(job.id) !== control) return
+              if (chunk) activity()
+              job.output = (job.output + (count > 1 ? '[' + member.name + '] ' : '') + chunk).slice(-16000)
+              if (Date.now() - last >= 120) {
+                last = Date.now()
+                output({ id: job.id, output: job.output })
+              }
+            }, direct ? job.space.projects[job.directProject!] : undefined, data => {
+              if (active.get(job.id) !== control) return
+              activity()
+              recordUsage(call, data)
+            }, activity, member.choice)
+            clearTimeout(timer)
             if (active.get(job.id) !== control) return
-            activity()
-            recordUsage(call, data)
-          }, activity)
-          clearTimeout(timer)
-          if (active.get(job.id) !== control) return
-          control.signal.throwIfAborted()
-          if (!job.output) job.output = raw.slice(-16000)
-          receive(job, raw)
-          log(job, member.name + ' 完成，返回 ' + raw.length + ' 字符')
-          if (job.phase === 'done') await finish(job)
-        } finally {
-          clearTimeout(timer)
+            control.signal.throwIfAborted()
+            return { raw, member, index }
+          } finally {
+            clearTimeout(timer)
+          }
         }
+        const results = await Promise.allSettled(Array.from({ length: count }, (_, i) => invoke(first + i)))
+        if (active.get(job.id) !== control) return
+        let failure: Error | undefined
+        for (const result of results) {
+          if (result.status === 'rejected') {
+            failure ??= result.reason instanceof Error ? result.reason : Error(String(result.reason))
+            continue
+          }
+          if (!result.value) continue
+          const { raw, member, index } = result.value
+          try {
+            if (!job.output) job.output = raw.slice(-16000)
+            receive(job, raw, index)
+            log(job, member.name + ' 完成，返回 ' + raw.length + ' 字符')
+          } catch (error) {
+            failure ??= Error(member.name + ' · ' + String(error))
+          }
+        }
+        if (failure) throw failure
+        if (job.phase === 'done') await finish(job)
       }
     } catch (error) {
       if (active.get(job.id) !== control) return
@@ -216,7 +263,9 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       throw Error('请先保存工作空间并填写任务')
     }
     space.projects.forEach(ensureIdle)
-    const engines = resolveTeam(space, mission.directProject)
+    const { roles, groups } = composeTeams(teams, mission)
+    const roster = { ...space, roles }
+    const engines = resolveTeam(roster, mission.directProject)
     const sources = snapshot({ ...mission, space })
     const task = mission.gitTask
     space.projects.forEach(p => ensureTaskAccess(p, !!task && p === space.projects[task.project]))
@@ -246,7 +295,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     }
     if (!state.spaces.includes(space)) throw Error('工作空间已更新，请重新发布')
     const job: Job = {
-      ...mission, git, space: structuredClone(space), engines,
+      ...mission, git, space: structuredClone(roster), engines, groups, dispatch: undefined,
       id: randomUUID(), version: 0, created: Date.now(),
       stage: 'planning', phase: 'planning', sources,
       plan: '', steps: [], logs: [], messages: [], review: '', error: '', revisions: 0
@@ -288,7 +337,10 @@ export async function openWorkbench(notify: (state: AgentState) => void,
         throw Error('当前无法更换运行方式')
       }
       const team = structuredClone(job.space)
-      team.roles.forEach((r,i) => { r.engine = engines[i] })
+      team.roles.forEach((r,i) => {
+        if (r.engine !== engines[i]) delete r.choice
+        r.engine = engines[i]
+      })
       const chosen = resolveTeam(team, job.directProject)
       job.engines = chosen
       job.space = team
@@ -296,6 +348,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     }
     if (action === 'revise' && note?.trim()) {
       job.stage = 'planning'
+      delete job.dispatch
       job.plan = ''
       job.steps = []
       job.review = ''
@@ -304,8 +357,8 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     } else if (action !== 'continue' || job.phase === 'acceptance' ||
       (job.phase === 'question' && !note?.trim())) throw Error('请检查任务状态或填写反馈')
     if (pending) {
-      const completed = job.steps.filter(s => s.result)
-      job.steps = completed.concat(pending)
+      let cursor = 0
+      job.steps = job.steps.map(step => step.result ? step : pending[cursor++])
     }
     if (note?.trim()) job.messages.push('用户 · ' + note.trim())
     job.error = ''
@@ -317,5 +370,5 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     active.forEach(c => c.abort())
     active.clear()
   })
-  return { state, save, start, decide, configure, gitAction }
+  return { state, team, save, start, decide, configure, gitAction }
 }

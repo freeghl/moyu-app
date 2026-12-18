@@ -2,10 +2,12 @@ import { dialog, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, relative } from 'node:path'
 import { writeFile } from 'node:fs/promises'
-import type { GitRequest, AgentEngine, Decision, Mission, Workspace } from '../../shared/agent'
+import type { GitRequest, AgentTeam, AgentEngine, Decision, Mission, Workspace } from '../../shared/agent'
 import { validateEngine } from '../services/agentProtocol'
 import { runAgent } from '../services/agentRunner'
-import { readSubscription } from '../services/agentSubscription'
+import { readSnapshot, readSubscription } from '../services/agentSubscription'
+import type { AgentModel } from '../../shared/agent'
+import { discoverDesktopCodex } from '../services/agentProgram'
 import { cliStatus } from '../services/agentCli'
 import { workspaceGit } from '../services/agentGit'
 import { openWorkbench } from '../services/agentService'
@@ -38,6 +40,14 @@ export function registerAgentIpc() {
     return space ? workspaceGit(space.projects) : []
   })
   ipcMain.handle('agents:load', async event => (await service(event)).state)
+  ipcMain.handle('agents:catalog', async (event, id: string) => {
+    await service(event)
+    if (id === 'codex') return readSnapshot(id)
+    if (id !== 'agy' && id !== 'opencode') throw Error('不支持查询该模型列表')
+    const models: AgentModel[] = []
+    const status = await cliStatus(id, models)
+    return { models, status }
+  })
   ipcMain.handle('agents:cli-status', async (event, id: string) => {
     await service(event)
     return cliStatus(id)
@@ -49,6 +59,7 @@ export function registerAgentIpc() {
   })
   ipcMain.handle('agents:configure', async (event, action: string, input: AgentEngine) => {
     const workbench = await service(event)
+    if (action === 'scan') await discoverDesktopCodex()
     const parent = windowService.getMainWindow()!
     const filters = [{ name: 'Agent JSON', extensions: ['json'] }]
     if (action === 'import') {
@@ -73,6 +84,8 @@ export function registerAgentIpc() {
     }
     return workbench.configure(action, input)
   })
+  ipcMain.handle('agents:team', async (event, action: 'save' | 'remove', team: AgentTeam) =>
+    (await service(event)).team(action, team))
   ipcMain.handle('agents:save', async (event, space: Workspace) => {
     const workbench = await service(event)
     if (space.projects.some(p => !roots.has(p))) throw Error('请通过目录选择器添加项目')

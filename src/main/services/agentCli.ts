@@ -1,54 +1,22 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { resolveProgram } from './agentProgram'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
-import type { AgentCliStatus, AgentEngine } from '../../shared/agent'
+import { join } from 'node:path'
+import type { AgentCliStatus, AgentEngine, AgentModel } from '../../shared/agent'
+import { cliModels } from '../../shared/agentModels'
 import { templates } from '../../shared/agentEngines'
 import { agentEnvironment, expandArgs, extract } from './agentProtocol'
 
 const win = process.platform === 'win32'
-function search(name: string) {
-  if (isAbsolute(name)) return statSync(name, { throwIfNoEntry: false })?.isFile() ? name : undefined
-  if (/[\\/]/.test(name)) return
-  for (const dir of (process.env.PATH ?? '').split(delimiter).filter(isAbsolute)) {
-    for (const ext of win && !/\.(cmd|exe)$/i.test(name) ? ['.exe', '.cmd'] : ['']) {
-      const path = join(dir, name + ext)
-      if (statSync(path, { throwIfNoEntry: false })?.isFile()) return path
-    }
-  }
+export function resolveAgentCommand(name: string, builtin = true) {
+  return resolveProgram(name, builtin && templates.some(t => t.command === name))
 }
 
-// Resolve npm launchers to a native binary or Node entry point without invoking cmd.exe.
-export function resolveProgram(name: string): string[] {
-  const path = search(name)
-  if (!path) throw Error('未找到程序 ' + name + '，请检查 PATH 或使用绝对路径')
-  if (!win || /\.exe$/i.test(path)) return [path]
-  if (!/\.cmd$/i.test(path) || statSync(path).size > 16384) throw Error('请选择 .exe 或 npm 生成的 .cmd')
-  const source = readFileSync(path, 'utf8')
-  const entry = source.match(/"%dp0%[\\/]node_modules[\\/]([^"%\r\n]+\.(?:exe|[cm]?js))"\s+%\*/i)?.[1]
-  if (!entry || entry.split(/[\\/]/).includes('..')) throw Error('无法解析此启动器，请直接选择可执行文件')
-  const dir = dirname(path)
-  const target = join(dir, 'node_modules', entry)
-  if (!existsSync(target)) throw Error('启动器目标文件不存在')
-  if (/\.exe$/i.test(target)) return [target]
-  if (basename(path).toLowerCase() === 'codex.cmd') {
-    const vendor = join(dir, 'node_modules/@openai/codex/node_modules/@openai/codex-win32-' + process.arch,
-      'vendor', (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc')
-    for (const folder of ['bin','codex']) {
-      const exe = join(vendor, folder, 'codex.exe')
-      if (existsSync(exe)) return [exe]
-    }
-  }
-  const node = search(join(dir, 'node.exe')) ?? search('node.exe')
-  if (!node) throw Error('此程序需要 Node.js')
-  return [node, target]
-}
-
-export async function cliStatus(id: string): Promise<AgentCliStatus> {
+export async function cliStatus(id: string, catalog?: AgentModel[]): Promise<AgentCliStatus> {
   const template = templates.find(item => item.id === id)
   if (!template) throw Error('仅支持检测内置 CLI')
-  const [exe, ...prefix] = resolveProgram(template.command)
+  const [exe, ...prefix] = resolveAgentCommand(template.command)
   function read(...args: string[]) {
     return new Promise<{ text: string; code?: number }>(resolve => {
       const child = execFile(exe, prefix.concat(args), {
@@ -83,6 +51,7 @@ export async function cliStatus(id: string): Promise<AgentCliStatus> {
   if ((id === 'agy' && status.loggedIn) || id === 'opencode') {
     const result = await read('models')
     if (result.code === 0) {
+      catalog?.push(...cliModels(id, result.text))
       status.models = result.text.split(/\r?\n/).map(line => line.split('\t')[0].trim())
         .filter(name => /^[\w./:@-]+$/.test(name)).slice(0, 200)
     }
@@ -101,7 +70,7 @@ export function stopCli(child: ChildProcess) {
 
 export async function callCli(config: AgentEngine, prompt: string, signal: AbortSignal,
   emit: (text: string) => void, project?: string, observe?: (data: unknown) => void, activity?: () => void) {
-  const [exe, ...prefix] = resolveProgram(config.command)
+  const [exe, ...prefix] = resolveAgentCommand(config.command, templates.some(t => t.id === config.id))
   const env = agentEnvironment(config.env, process.env)
   const temp = await mkdtemp(join(tmpdir(), 'moyu-agent-'))
   const cwd = project ?? temp

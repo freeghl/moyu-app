@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import type { AgentEngine } from '../../shared/agent'
+import type { AgentEngine, ModelChoice } from '../../shared/agent'
+import { withModel } from '../../shared/agentModels'
 import { blankEngine, projectArgs, templates } from '../../shared/agentEngines'
 import { aiClientService } from './aiClientService'
-import { callCli, resolveProgram } from './agentCli'
+import { callCli, resolveAgentCommand } from './agentCli'
 import { extract, httpBody } from './agentProtocol'
 
 export function availableAgents(custom: AgentEngine[]) {
   return [...templates, ...custom].filter(e => {
     if (e.kind !== 'cli') return false
-    try { resolveProgram(e.command); return true } catch { return false }
+    try { resolveAgentCommand(e.command, templates.includes(e)); return true } catch { return false }
   }).map(e => e.id)
 }
 
@@ -23,13 +24,15 @@ export function engineById(id: string, engines: AgentEngine[]): AgentEngine {
 }
 
 export async function runAgent(config: AgentEngine, prompt: string, signal: AbortSignal,
-  emit: (text: string) => void, project?: string, observe?: (data: unknown) => void, activity?: () => void) {
+  emit: (text: string) => void, project?: string, observe?: (data: unknown) => void, activity?: () => void,
+  choice?: ModelChoice) {
   signal.throwIfAborted()
   let result = ''
   if (config.kind === 'cli') {
     if (project && realpathSync.native(project) !== project) throw Error('项目路径已发生变化')
     const direct = project && templates.some(t => t.id === config.id)
-    result = await callCli(direct ? { ...config, args: projectArgs(config.id) } : config, prompt, signal, emit, project, observe, activity)
+    const args = withModel(config.id, direct ? projectArgs(config.id) : config.args, choice)
+    result = await callCli({ ...config, args }, prompt, signal, emit, project, observe, activity)
   } else if (config.kind === 'http') {
     const stream = config.output === 'stream'
     const text = await aiClientService.agentHttp(config.profile, httpBody(config.body, prompt), signal,

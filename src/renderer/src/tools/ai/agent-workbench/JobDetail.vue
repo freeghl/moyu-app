@@ -12,7 +12,11 @@ const note = ref('')
 const removing = ref(false)
 const views = ['看板', '流程图', '对话', '终端', '变更']
 const view = ref(views[0])
+function canAssign(from: number, to: number) {
+  return !props.job.groups || from === to || props.job.groups.some(g => g.workers.includes(from) && g.workers.includes(to))
+}
 const pending = ref<Step[]>([])
+const pendingNumbers = computed(() => props.job.steps.flatMap((step, i) => step.result ? [] : [i + 1]))
 const running = computed(() => ['planning', 'executing', 'reviewing'].includes(props.job.phase))
 const finished = computed(() => ['cancelled', 'done'].includes(props.job.phase))
 const editable = computed(() => !running.value && !finished.value && props.job.stage === 'executing')
@@ -54,6 +58,10 @@ function diff(source: Source) {
     <pre>{{ job.goal }}</pre>
     <slot />
     <p v-if="direct" class="notice">项目直连 · {{ job.space.projects[job.directProject!] }}。文件修改即时生效，取消和重新规划都不会撤销修改。</p>
+    <div v-if="job.groups" class="row">
+      <span class="badge">{{ engines.find(e => e.id === job.space.roles[0].engine)?.name ?? job.space.roles[0].engine }}</span>
+      <span v-for="g in job.groups" :key="g.id" class="badge">{{ g.name }} · {{ g.workers.length + 1 }} 人</span>
+    </div>
     <p>{{ job.space.roles[0].name }} · {{ { manual: '手动', review: '半自动', auto: '全自动' }[job.mode] }} · 已完成 {{ completed }} / {{ job.steps.length }} 步</p>
     <progress v-if="job.steps.length" :value="completed" :max="job.steps.length" aria-label="任务进度" />
     <pre v-if="job.plan">{{ job.plan }}</pre>
@@ -117,9 +125,9 @@ function diff(source: Source) {
     <fieldset v-if="editable">
       <legend>调整剩余步骤与执行角色</legend>
       <div v-for="(step, i) in pending" :key="i" class="columns">
-        <label>步骤 {{ completed + i + 1 }}<textarea v-model="step.task" rows="2"></textarea></label>
+        <label>步骤 {{ pendingNumbers[i] }}<textarea v-model="step.task" rows="2"></textarea></label>
         <label>执行角色<select v-model="step.role">
-          <option v-for="(role, j) in job.space.roles.slice(1)" :key="j" :value="j + 1">{{ role.name }} · {{ role.engine }}</option>
+          <option v-for="(role, j) in job.space.roles.slice(1)" :key="j" :value="j + 1" :disabled="!canAssign(step.role, j + 1)">{{ role.name }} · {{ role.engine }}</option>
         </select></label>
       </div>
     </fieldset>

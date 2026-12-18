@@ -1,0 +1,54 @@
+import type { AgentModel, ModelChoice } from './agent'
+
+const validId = (id: unknown): id is string =>
+  typeof id === 'string' && /^[a-zA-Z0-9_][\w./:@+-]{0,199}$/.test(id)
+
+interface CodexModel {
+  model?: string
+  id?: string
+  displayName?: string
+  isDefault?: boolean
+  hidden?: boolean
+  supportedReasoningEfforts?: { reasoningEffort: string }[]
+}
+
+export function codexModels(entries: CodexModel[]): AgentModel[] {
+  const models = new Map<string, AgentModel>()
+  for (const entry of entries) {
+    const id = entry?.model ?? entry?.id
+    if (!validId(id) || entry.hidden) continue
+    const efforts = (entry.supportedReasoningEfforts ?? []).map(e => e.reasoningEffort).filter(validId)
+    models.set(id, { id, name: entry.displayName || id, efforts, default: !!entry.isDefault })
+  }
+  return [...models.values()]
+}
+
+export function cliModels(engine: string, text: string): AgentModel[] {
+  const models = new Map<string, AgentModel>()
+  for (const line of text.split(/\r?\n/)) {
+    const [id, label] = line.trim().split('\t')
+    if (!validId(id)) continue
+    const variant = engine === 'agy' && label?.match(/^(.+) \((Low|Medium|High|XHigh|Max|Ultra)\)$/i)
+    const effort = variant ? variant[2].toLowerCase() : ''
+    const family = effort && id.endsWith('-' + effort) ? id.slice(0, -effort.length - 1) : id
+    const item = models.get(family) ?? { id: family, name: variant ? variant[1] : label || id, efforts: [] as string[] }
+    if (family !== id && !item.efforts.includes(effort)) item.efforts.push(effort)
+    models.set(family, item)
+  }
+  return [...models.values()]
+}
+
+export function withModel(engine: string, args: string[], choice?: ModelChoice) {
+  if (!choice) return args
+  const { model, effort } = choice
+  if (!validId(model) || (effort !== undefined && !/^[a-z]{1,24}$/.test(effort)) ||
+      !['codex', 'agy', 'opencode'].includes(engine) || (engine === 'opencode' && effort)) {
+    throw Error('模型或推理强度无效，请重新选择')
+  }
+  const selected = engine === 'agy' && effort ? model + '-' + effort : model
+  const flags = ['--model', selected]
+  if (engine === 'codex' && effort) flags.push('-c', 'model_reasoning_effort="' + effort + '"')
+  // Keep the subcommand first and Codex's stdin marker last.
+  const offset = engine === 'agy' ? 0 : 1
+  return [...args.slice(0, offset), ...flags, ...args.slice(offset)]
+}

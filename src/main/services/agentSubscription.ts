@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
-import type { AgentSubscription, SubscriptionProvider } from '../../shared/agent'
-import { resolveProgram, stopCli } from './agentCli'
+import type { AgentModel, AgentSubscription, SubscriptionProvider } from '../../shared/agent'
+import { codexModels } from '../../shared/agentModels'
+import { resolveAgentCommand, stopCli } from './agentCli'
 
 type Windows = AgentSubscription['windows']
 function add(windows: Windows, label: string, remaining: number, resetsAt: number) {
@@ -53,10 +54,11 @@ function agyLimits(raw: string): AgentSubscription {
   return { windows }
 }
 
-function query(provider: SubscriptionProvider): Promise<AgentSubscription> {
+type Snapshot = { subscription: AgentSubscription; models: AgentModel[] }
+function query(provider: SubscriptionProvider): Promise<Snapshot> {
   let program: string[]
-  try { program = resolveProgram(provider) } catch {
-    return Promise.resolve({ windows: [], error: '未找到可用的 ' + provider + ' 命令' })
+  try { program = resolveAgentCommand(provider) } catch {
+    return Promise.resolve({ subscription: { windows: [], error: '未找到可用的 ' + provider + ' 命令' }, models: [] })
   }
   const [exe, ...prefix] = program
   const codex = provider === 'codex'
@@ -67,7 +69,8 @@ function query(provider: SubscriptionProvider): Promise<AgentSubscription> {
     let done = false
     let buffer = ''
     let quota: AgentSubscription | undefined
-    let models: string[] | undefined
+    let models: AgentModel[] | undefined
+    const pages = new Set<string>()
     const timer = setTimeout(() => finish(quota ?? { windows: [], error: '查询超时，请重试' }), 30000)
     function finish(value: AgentSubscription) {
       if (done) return
@@ -80,7 +83,7 @@ function query(provider: SubscriptionProvider): Promise<AgentSubscription> {
         }, 1000)
         child.once('close', () => clearTimeout(shutdown))
       }
-      resolve(models ? { ...value, models } : value)
+      resolve({ subscription: models ? { ...value, models: models.map(m => m.id) } : value, models: models ?? [] })
     }
     function send(message: object) {
       child.stdin.write(JSON.stringify(message) + '\n')
@@ -113,10 +116,17 @@ function query(provider: SubscriptionProvider): Promise<AgentSubscription> {
             quota = msg.result ? codexLimits(msg.result) : failure
           } else if (msg.id === 3) {
             const entries = msg.result?.data
-            models = Array.isArray(entries) ? entries.map(entry => entry?.model ?? entry?.id)
-              .filter(name => typeof name === 'string' && name.length <= 120) : []
+            models = [...(models ?? []), ...codexModels(Array.isArray(entries) ? entries : [])]
+            const cursor = msg.result?.nextCursor
+            if (cursor && !pages.has(cursor) && pages.size < 20) {
+              pages.add(cursor)
+              send({ method: 'model/list', id: 3, params: { limit: 100, cursor } })
+              continue
+            }
+            models = [...new Map(models.map(m => [m.id, m])).values()]
+            pages.clear()
           }
-          if (quota && models) return finish(quota)
+          if (quota && models && !pages.size) return finish(quota)
         } catch { return finish(failure) }
       }
     })
@@ -125,11 +135,15 @@ function query(provider: SubscriptionProvider): Promise<AgentSubscription> {
   })
 }
 
-const pending = new Map<SubscriptionProvider, Promise<AgentSubscription>>()
-export function readSubscription(provider: SubscriptionProvider) {
+const pending = new Map<SubscriptionProvider, Promise<Snapshot>>()
+export function readSnapshot(provider: SubscriptionProvider) {
   const current = pending.get(provider)
   if (current) return current
   const request = query(provider).finally(() => pending.delete(provider))
   pending.set(provider, request)
   return request
+}
+
+export async function readSubscription(provider: SubscriptionProvider) {
+  return (await readSnapshot(provider)).subscription
 }
