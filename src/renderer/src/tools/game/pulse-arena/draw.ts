@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { eye, goal, muzzle, recoil, type Match, type Control } from '@shared/pulseArena'
+import { eye, goal, height, muzzle, recoil, width, type Match, type Control } from '@shared/pulseArena'
 import { Mesh } from './mesh'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import operatorUrl from './operators.glb?inline&url'
@@ -104,8 +104,8 @@ function light(scene: THREE.Scene) {
   const fill = new THREE.HemisphereLight(0xb9dcff,0xe2c0a4,1.48)
   fill.position.set(0,0,1)
   const sun = new THREE.DirectionalLight(0xffe2b9,3.4)
-  sun.target.position.set(18,-13,2)
-  sun.position.set(-8,19,52)
+  sun.target.position.set(width/2,-height/2,2)
+  sun.position.copy(sun.target.position).add(new THREE.Vector3(-26,32,50))
   scene.add(fill,sun,sun.target)
   return sun
 }
@@ -122,7 +122,7 @@ export async function createView(canvas: HTMLCanvasElement) {
   light(hands)
   sun.castShadow = true
   sun.shadow.mapSize.set(2048,2048)
-  Object.assign(sun.shadow.camera,{ left:-26,right:26,top:26,bottom:-26,near:20,far:100 })
+  Object.assign(sun.shadow.camera,{ left:-31,right:31,top:31,bottom:-31,near:20,far:100 })
   sun.shadow.camera.updateProjectionMatrix()
   sun.shadow.normalBias = .022
   sun.shadow.bias = -.0002

@@ -1,4 +1,4 @@
-import { contact, dodging, perfectGuard, roster, starRadius, technique, type Player } from '@shared/pixelDuel'
+import { contact, dodging, perfectGuard, punchBox, punchFrames, roster, starRadius, technique, type Player } from '@shared/pixelDuel'
 import { colors } from './fighters'
 
 const tau = Math.PI * 2
@@ -54,6 +54,7 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
   if (p.wall) {
     const x = (p.wallX - p.x) * p.dir
     c.save()
+    c.translate(0, p.y - p.wallY)
     c.globalAlpha = Math.min(1, p.wall / 12)
     for (let i = -2; i <= 2; i++) {
       shard(x + i * 3, 0, -1.57 + i * .09, 50 - Math.abs(i) * 9, 6, '#3689df')
@@ -99,27 +100,58 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
     arc(1, y, 24, -1, 1, 1, '#abffff')
     if (perfectGuard(p)) glow(22, y, 21, '#ffdc62')
   }
-  if (p.attack && p.move !== 3 && age >= -3 && age < 6) {
-    c.globalAlpha = Math.min(1, (6 - age) / 6)
+  if (p.attack && p.move !== 3 && age >= 0 && age < punchFrames) {
+    const box = punchBox(p)
+    c.globalAlpha = 1 - age / (punchFrames + 1)
     if (p.launcher) {
-      arc(5, -39, 39, -1.12, .86, 8, main)
-      arc(5, -39, 42, -1.12, .72, 2, white)
+      arc(5, -39, box.front - 9, -1.12, .5, 8, main)
+      arc(5, -39, box.front - 6, -1.12, .5, 2, white)
     } else if (p.move === 0) {
       const angle = p.chain === 1 ? -.28 : p.chain === 2 ? .18 : 0
-      shard(26, -37, angle, 23 + p.chain * 6, 4 + p.chain * 2, main)
-      shard(26, -37, angle, 21 + p.chain * 6, 2, white)
+      const y = -(box.top + box.bottom) / 2
+      const length = (box.front - 18) / Math.cos(angle)
+      shard(18, y, angle, length, 4 + p.chain * 2, main)
+      shard(18, y, angle, length - 2, 2, white)
     } else {
-      const y = p.move === 1 ? -29 : -24
-      const angle = p.move === 1 ? 0 : .6
-      arc(8, y, 44, angle - .5, angle + .65, 6, main)
-      arc(8, y, 46, angle - .5, angle + .58, 2, white)
+      const y = p.move === 1 ? -17 : -24
+      const start = p.move === 1 ? -.25 : -.1
+      const end = p.move === 1 ? .25 : 1.15
+      arc(8, y, box.front - 11, start, end, 6, main)
+      arc(8, y, box.front - 9, start, end, 2, white)
     }
   }
-  if (p.attack && p.move === 3 && id === 'claude') {
+  if (p.attack && p.move === 3 && id === 'claude' && !p.super) {
+    c.save()
+    c.translate(0, -34)
+    if (age <= 0) {
+      const r = 32 + 6 * phase
+      glow(0, 0, r + 10, main)
+      arc(0, 0, r, 0, tau, 2, bright)
+      for (let i = 0; i < 6; i++) {
+        const a = i * tau / 6 + age * .08
+        const x = Math.cos(a) * r, y = Math.sin(a) * r
+        line(x, y, Math.cos(a + tau / 3) * r, Math.sin(a + tau / 3) * r, 1, main)
+        shard(x, y, a, 7, 3, white)
+      }
+    }
+    if (age >= 0 && age < 10) {
+      c.globalAlpha = 1 - age / 10
+      glow(move.reach - 14, 0, 42, main)
+      for (const side of [-1, 1]) {
+        const y = side * (26 + age)
+        line(9, 0, move.reach - 12, y, 4, main)
+        line(9, 0, move.reach - 12, y, 1, bright)
+      }
+      arc(move.reach - 44, 0, 42, -.98, .98, 5, main)
+      arc(move.reach - 44, 0, 44, -.98, .98, 2, white)
+      shard(12, 0, 0, move.reach - 12, 7, bright)
+    }
+    c.restore()
+  } else if (p.attack && p.move === 3 && id === 'claude') {
     const x = (p.aim - p.x) * p.dir
-    const radius = starRadius(p)
+    const radius = starRadius
     const charge = Math.min(1, 1 + age / move.windup)
-    const finalHit = p.super ? 9 : 6
+    const finalHit = 9
     c.save()
     c.translate(x, p.y)
     c.globalAlpha = Math.min(1, p.attack / 5)
@@ -150,7 +182,7 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
     } else {
       const burst = age >= finalHit
       const pulse = burst ? 1 : 1 - age % 3 / 3
-      const top = p.super ? -220 : -138
+      const top = -220
       const width = radius * (burst ? 1.6 : .45 + pulse * .42)
       glow(0, -12, radius * (burst ? 3 : 1.6), main)
       line(0, top, 0, 0, width, '#b33b18')

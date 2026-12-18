@@ -84,6 +84,7 @@ export interface AppAPI {
   }
   agents: import('./agent').AgentAPI
   duel: {
+    discover: () => void
     addresses: () => Promise<{ name: string; address: string }[]>
     host: (address: string, hero: number) => void
     join: (code: string, hero: number) => void

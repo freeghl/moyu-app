@@ -1,3 +1,5 @@
+import { createSocket, type Socket as Datagram } from 'node:dgram'
+import { networkInterfaces } from 'node:os'
 import { randomInt } from 'node:crypto'
 import type { Socket } from 'node:net'
 import { networkInterfaces } from 'node:os'
@@ -71,4 +73,80 @@ export function listenLines(socket: Socket, receive: (line: string) => void) {
     }
     if (buffer.length > 4096) socket.destroy()
   })
+}
+
+type DiscoveryEvent =
+  | { type: 'nearby'; rooms: { address: string; code: string }[] }
+  | { type: 'discoveryError'; reason: string }
+
+export class RoomDiscovery {
+  private udp?: Datagram
+  private beacon?: NodeJS.Timeout
+
+  constructor(private port: number, private prefix: string, private emit: (event: DiscoveryEvent) => void) {}
+
+  stop() {
+    clearInterval(this.beacon)
+    this.udp?.close()
+    this.udp = undefined
+  }
+
+  private discoverySocket(reason: string) {
+    const udp = this.udp = createSocket('udp4')
+    udp.on('error', () => {
+      if (this.udp !== udp) return
+      this.stop()
+      this.emit({ type: 'discoveryError', reason })
+    })
+    return udp
+  }
+
+  discover() {
+    const udp = this.discoverySocket(`无法监听 UDP ${this.port}，可用房间码加入`)
+    const { prefix } = this
+    const seen = new Map<string, { code: string; time: number }>()
+    let changed = false
+    const publish = () => this.emit({
+      type: 'nearby',
+      rooms: Array.from(seen, ([address, room]) => ({ address, code: room.code }))
+    })
+    udp.on('message', (data, from) => {
+      if (this.udp !== udp || data.length !== prefix.length + 8) return
+      const line = data.toString()
+      const code = line.slice(prefix.length)
+      if (!line.startsWith(prefix) || decode(code) !== from.address) return
+      const previous = seen.get(from.address)
+      if (!previous && seen.size >= 64) return
+      seen.set(from.address, { code, time: Date.now() })
+      if (previous?.code !== code) changed = true
+    })
+    this.beacon = setInterval(() => {
+      const count = seen.size
+      for (const [ip, room] of seen) if (Date.now() - room.time > 4000) seen.delete(ip)
+      if (changed || count !== seen.size) publish()
+      changed = false
+    }, 1000)
+    udp.bind(this.port)
+  }
+
+  advertise(address: string, code: string) {
+    const nic = Object.values(networkInterfaces()).flat().find(i => i?.address === address)
+    if (!nic) return this.emit({ type: 'discoveryError', reason: '网卡不可用，请重新选择网卡建房' })
+    const mask = nic.netmask.split('.').map(Number)
+    const broadcast = address.split('.').map((n,i) => Number(n) | (255 ^ mask[i])).join('.')
+    const udp = this.discoverySocket('广播失败，请把房间码发给对手')
+    udp.bind(0, address, () => {
+      if (this.udp !== udp) return
+      try {
+        udp.setBroadcast(true)
+      } catch {
+        this.stop()
+        this.emit({ type: 'discoveryError', reason: '广播失败，请把房间码发给对手' })
+        return
+      }
+      const send = () => udp.send(this.prefix + code, this.port, broadcast)
+      this.beacon = setInterval(send, 1200)
+      send()
+    })
+  }
 }

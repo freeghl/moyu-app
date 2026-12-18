@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useTabStore } from '@/stores'
-import { advance, blocks, goal, keys, match, reloadTicks, speed, tapKeys, type Control, type Match } from '@shared/pulseArena'
+import { advance, blocks, goal, height, keys, match, reloadTicks, speed, tapKeys, width, type Control, type Match } from '@shared/pulseArena'
 import { createView } from './draw'
 import { createSound } from './sound'
 
@@ -120,13 +120,18 @@ function receive(next: Match) {
   if (!ended && finished.value) clearInput()
 }
 
+function placePracticePlayers(next: Match) {
+  next.players[0].y = next.players[1].y = height/2
+  next.players[1].x = 20
+}
+
 function practice() {
   api.leave()
   training.value = true
   side.value = 0
   const next = match()
   next.countdown = 25
-  next.players[1].x = 12
+  placePracticePlayers(next)
   receive(next)
   void lock()
 }
@@ -136,7 +141,7 @@ function train() {
   const mask = Math.floor((4500-next.remaining+25)/50)%2 ? keys.KeyD : keys.KeyA
   advance(next,[{ ...aim, mask:aim.mask|practiceTaps },{ yaw:Math.PI, tilt:0, mask:mask|keys.ShiftLeft }])
   practiceTaps = 0
-  if (next.countdown) next.players[1].x = 12
+  if (next.countdown) placePracticePlayers(next)
   receive(next)
 }
 
@@ -326,7 +331,7 @@ onBeforeUnmount(() => {
       <div class="hud">
         <div v-if="me.hurt" class="damage" :style="{opacity:me.hurt/9}" />
         <div class="score"><b>{{ game.scores[side] }}</b><span>{{ clock }}</span><em>{{ game.scores[1-side] }}</em></div>
-        <svg class="map" viewBox="-1 -1 38 28">
+        <svg class="map" :viewBox="`-1 -1 ${width+2} ${height+2}`">
           <rect v-for="([x,y,w,h,z],i) in blocks" :key="i" :x="x" :y="y" :width="w" :height="h"
             :fill="z>3?'#bac1bd':'#747970'" />
           <g :transform="'translate('+me.x+' '+me.y+') rotate('+heading*180/Math.PI+')'">

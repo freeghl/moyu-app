@@ -1,4 +1,4 @@
-import { addresses, addressIndex, decode, listenLines, makeCode } from './lanRoom'
+import { addresses, addressIndex, decode, listenLines, makeCode, RoomDiscovery } from './lanRoom'
 import { createServer, Socket, type Server } from 'node:net'
 import { newFight, roster, step, stages, contact, technique, validHero, type DuelEvent, type Fight } from '@shared/pixelDuel'
 
@@ -6,6 +6,7 @@ import { newFight, roster, step, stages, contact, technique, validHero, type Due
 const heroIndex = (id: string) => roster.findIndex(hero => hero.id === id)
 const heroList = roster.map(hero => hero.id).sort().join(',')
 const port = 43990
+const prefix = 'MOYU6 ROOM '
 
 function validFrame(f: Fight) {
   return Number.isInteger(f.stage) && !!stages[f.stage] && typeof f.choosing === 'boolean'
@@ -39,11 +40,20 @@ export class DuelRoom {
   private taps = [0, 0]
   private closed = false
 
-  constructor(private emit: (event: DuelEvent) => void) {}
+  private discovery: RoomDiscovery
+
+  constructor(private emit: (event: DuelEvent) => void) {
+    this.discovery = new RoomDiscovery(port, prefix, emit)
+  }
+
+  discover() {
+    this.discovery.discover()
+  }
 
   close(reason = '') {
     if (this.closed) return
     this.closed = true
+    this.discovery.stop()
     clearInterval(this.timer)
     this.server?.close()
     for (const socket of this.sockets) socket.destroy()
@@ -69,13 +79,14 @@ export class DuelRoom {
       this.listen(socket, line => {
         if (socket !== this.peer) {
           const [version, room, id, list] = line.split(' ')
-          if (this.peer || version !== 'MOYU5' || room !== code) return void socket.destroy()
+          if (this.peer || version !== 'MOYU6' || room !== code) return void socket.destroy()
           if (list !== heroList) return void socket.end('roster-mismatch\n')
           const guest = heroIndex(id)
           if (!validHero(guest)) return void socket.destroy()
           this.fight = newFight(hero, guest)
           this.fight.choosing = true
           this.peer = socket
+          this.discovery.stop()
           server.close()
           this.start(() => {
             pingStart = performance.now()
@@ -97,7 +108,10 @@ export class DuelRoom {
     server.on('error', () => this.close('建房失败，请检查网卡及 TCP 43990 端口占用'))
     server.listen(port, address, () => {
       if (this.closed) server.close()
-      else this.emit({ type: 'room', code })
+      else {
+        this.emit({ type: 'room', code })
+        this.discovery.advertise(address, code)
+      }
     })
   }
 
@@ -117,7 +131,7 @@ export class DuelRoom {
       this.emit({ type: 'frame', fight })
       this.timer ??= setInterval(() => socket.write(this.inputs[0] + '\n'), 1000)
     })
-    socket.connect(port, address, () => socket.write('MOYU5 ' + code + ' ' + roster[hero].id + ' ' + heroList + '\n'))
+    socket.connect(port, address, () => socket.write('MOYU6 ' + code + ' ' + roster[hero].id + ' ' + heroList + '\n'))
   }
 
   private setInput(side: number, mask: number) {

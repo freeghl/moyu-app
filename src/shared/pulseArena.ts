@@ -1,17 +1,25 @@
 // 海关货场，单位为米。场景、移动和射线共用障碍物边界。
-export const width = 36, height = 26
+export const width = 50, height = 26
+const spawnY = height/2-1.2
 export type Block = [number, number, number, number, number, 'house'|'crate'|'cargo'|'wall']
 export const blocks: Block[] = [
-  [-1,-1,38,1,5,'wall'], [-1,26,38,1,5,'wall'],
-  [-1,0,1,26,5,'wall'], [36,0,1,26,5,'wall'],
-  [15,10,6,6,5.4,'house'],
-  [16.4,8.6,1.4,1.4,1.4,'crate'], [18.2,16,1.4,1.4,1.4,'crate']
+  [-1,-1,width+2,1,5,'wall'], [-1,height,width+2,1,5,'wall'],
+  [-1,0,1,height,5,'wall'], [width,0,1,height,5,'wall'],
+  [22,10,6,6,5.4,'house']
 ]
 for (const [x,y,w,h,z,kind] of [
+  // 出生区与中路，留出练枪靶横移空间。
+  [4.6,spawnY-.7,1.4,1.4,2.8,'crate'],
   [5,5,6,5,6.5,'house'], [6,16,5,5,4.8,'house'],
-  [4,13.6,1.4,1.4,1.4,'crate'], [8,10,1.4,1.4,2.8,'crate'],
-  [12.5,2.5,2.4,5,2.55,'cargo'], [14,18.5,2.4,5,2.55,'cargo'],
-  [8,22.6,1.4,1.4,1.4,'crate'], [18,4,1.4,1.4,1.4,'crate']
+  [4.6,16,1.4,1.4,2.8,'crate'], [8,10,1.4,1.4,1.4,'crate'],
+  [11,14.6,1.4,1.4,2.8,'crate'], [12.4,14.6,1.4,1.4,1.4,'crate'],
+  [15,6.5,2.4,5,2.55,'cargo'], [16,15,2.4,5,2.55,'cargo'],
+  [20.6,10,1.4,1.4,2.8,'crate'], [23.4,8.6,1.4,1.4,1.4,'crate'],
+  // 外侧长道，沿墙和转角交错布置掩体。
+  [6,3.6,1.4,1.4,2.8,'crate'], [9,21,1.4,1.4,1.4,'crate'],
+  [13,0,1.4,1.4,2.8,'crate'], [14.4,0,1.4,1.4,1.4,'crate'],
+  [20,3,2.4,5,2.55,'cargo'], [21,18,2.4,5,2.55,'cargo'],
+  [22.4,3,1.4,1.4,1.4,'crate'], [24.3,0,1.4,1.4,2.8,'crate']
 ] as Block[]) {
   blocks.push([x,y,w,h,z,kind], [width-x-w,height-y-h,w,h,z,kind])
 }
@@ -25,7 +33,7 @@ export type Control = { mask: number; yaw: number; tilt: number }
 
 function spawn(side: number) {
   return {
-    x: side ? 33 : 3, y: 13, z: 0, vx: 0, vy: 0, vz: 0, yaw: side * Math.PI, tilt: 0,
+    x: side ? width-3 : 3, y: side ? height-spawnY : spawnY, z: 0, vx: 0, vy: 0, vz: 0, yaw: side * Math.PI, tilt: 0,
     hp: 100, flash: 0, hurt: 0, ammo: magazine, reserve: 90, reload: 0,
     knife: false, swing: 0, inspect: 0, inspectHeld: false,
     kick: 0, burst: 0, crouch: 0, jumpHeld: false, headshot: false, stride: 0,

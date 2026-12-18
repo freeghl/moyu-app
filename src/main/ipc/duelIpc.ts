@@ -52,6 +52,9 @@ export function registerDuelIpc() {
     if (isTrustedSender(event)) arena.rooms.get(event.sender.id)?.close()
   })
   ipcMain.handle('duel:addresses', event => isTrustedSender(event) ? addresses() : [])
+  ipcMain.on('duel:discover', event => {
+    if (isTrustedSender(event)) open(event).discover()
+  })
   ipcMain.on('duel:host', (event, address, hero) => {
     if (isTrustedSender(event)) open(event).host(address, hero)
   })
