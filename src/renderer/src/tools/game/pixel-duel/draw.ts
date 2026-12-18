@@ -1,4 +1,4 @@
-import { contact, floorAt, levels, roster, starSpirit, terrain, type Fight, type Player } from '@shared/pixelDuel'
+import { beams, contact, levels, roster, starSpirit, type Fight, type Player } from '@shared/pixelDuel'
 import { loadFighters, colors } from './fighters'
 import { effects } from './effects'
 import roof from './roof.png'
@@ -101,6 +101,117 @@ export async function createStage(canvas: HTMLCanvasElement) {
     ctx.restore()
   }
 
+  function drawBeam(stage: number, x: number, y: number, w: number, t: number) {
+    ctx.save()
+    ctx.translate(x, y)
+    const rect = (color: string, left: number, top: number, width: number, height: number) => {
+      ctx.fillStyle = color
+      ctx.fillRect(left, top, width, height)
+    }
+    const line = (color: string, width: number, x1: number, y1: number, x2: number, y2: number) => {
+      ctx.strokeStyle = color
+      ctx.lineWidth = width
+      ctx.beginPath()
+      ctx.moveTo(x1, y1)
+      ctx.lineTo(x2, y2)
+      ctx.stroke()
+    }
+    const wave = Math.sin(t / 720 + x)
+    const night = stage === 1
+    const snow = stage === 3
+    if (stage < 2) {
+      // 天台的悬挑钢架和雨巷的吊装灯箱。
+      const light = night ? (x < 200 ? '#ff59c7' : '#51efff') : '#ffac65'
+      if (night) {
+        for (const post of [7, w - 7]) {
+          line('#0e1129b0', 1.2, post, 0, post + (post < 10 ? -20 : 20), -340)
+          rect('#20213a', post - 2, -3, 4, 4)
+          rect('#8083ae', post - 1, -2, 2, 1)
+        }
+      } else {
+        for (const side of [0, w - 19]) {
+          line('#362442', 3, side + 2, 5, side + 10, 13)
+          line('#362442', 3, side + 10, 13, side + 18, 5)
+          rect('#805675', side + 6, 11, 8, 2)
+          rect('#ffc381', side + 8, 11, 4, 1)
+        }
+      }
+      rect('#13132d', -1, 0, w + 2, 8)
+      rect(night ? '#343556' : '#72435a', 1, 1, w - 2, 5)
+      rect('#1a182e', 4, 2, w - 8, 4)
+      ctx.shadowColor = light
+      ctx.shadowBlur = night ? 9 : 5
+      rect(light, 0, 0, w, 1.2)
+      for (let i = 6; i < w - 10; i += 12) {
+        rect(light, i, 3, Math.min(9, w - 5 - i), night ? 1.8 : .9)
+      }
+      ctx.shadowBlur = 0
+      rect(night ? '#e5ffff' : '#fff1b9', 1, 0, w - 2, .55)
+      for (const end of [0, w - 5]) {
+        rect('#46405c', end, 1, 5, 6)
+        rect('#d4b8ab', end + 2, 3, 1, 1)
+      }
+      if (night) {
+        const drop = (t / 580 + x) % 1
+        rect('#a2eaffba', w - 6, 8 + drop * drop * 18, .8, 1 + drop * 3)
+        ctx.globalAlpha = .32 + wave * .12
+        rect(light, 5, 7, w - 10, 1)
+      }
+    } else {
+      // 朱漆斗拱、铜包角和分段木纹。
+      rect('#3a192a', -1, 0, w + 2, 7)
+      rect(snow ? '#8c3033' : '#be4633', 0, 1, w, 4)
+      rect('#ec8450', 0, 1, w, 1)
+      rect('#722230', 4, 4, w - 8, 1)
+      for (let i = 5; i < w - 9; i += 13) rect('#fba26c85', i, 2, 8, .65)
+      for (const post of [8, w - 8]) {
+        rect('#502434', post - 6, 6, 12, 3)
+        rect('#a73b31', post - 4, 8, 8, 3)
+        rect('#e8a34e', post - 3, 10, 6, 1)
+        rect('#572e31', post - 2, 0, 4, 7)
+        rect('#db9652', post - 1, 0, 2, 6)
+        rect('#ffdf8c', post - 1, 2, 2, 1)
+      }
+      if (snow) {
+        rect('#85b3d9', -1, 0, w + 2, 2)
+        rect('#e8f7ff', 0, -1, w, 2)
+        for (let i = 2; i < w - 4; i += 5) {
+          rect('#f5fbff', i, -1 - Math.sin(i + x) * .8, 5, 2)
+        }
+        ctx.strokeStyle = '#e3b579'
+        ctx.lineWidth = 1.5
+        ctx.beginPath()
+        ctx.moveTo(8, 10)
+        ctx.quadraticCurveTo(w / 2, 21, w - 8, 10)
+        ctx.stroke()
+        for (const u of [.25, .5, .75]) {
+          const px = 8 + (w - 16) * u, py = 10 + 22 * u * (1 - u)
+          line('#e1ebff', 2, px, py, px + 2 + wave, py + 4)
+          line('#ffffff', 2, px + wave, py + 3, px + 2 + wave, py + 7)
+        }
+      } else {
+        rect('#ffcf8c', 0, 0, w, 1)
+        for (let i = 0; i < 7; i++) {
+          const px = 3 + (x + i * 17) % (w - 6)
+          rect(i % 2 ? '#ffb4d2' : '#fff2f7', px, i % 3 - 2, 3, 1.5)
+        }
+        ctx.translate(x < 240 ? 8 : w - 8, 10)
+        ctx.rotate(wave * .1)
+        rect('#452137', -1, 0, 2, 5)
+        ctx.shadowColor = '#ff8557'
+        ctx.shadowBlur = 8
+        rect('#d93449', -4, 5, 8, 8)
+        rect('#ff925b', -3, 4, 6, 10)
+        rect('#ffebaa', -1, 5, 2, 8)
+        ctx.shadowBlur = 0
+        rect('#512235', -3, 3, 6, 2)
+        rect('#512235', -3, 13, 6, 2)
+        rect('#c9383e', -1, 15, 2, 4)
+      }
+    }
+    ctx.restore()
+  }
+
   return (fight: Fight, t: number) => {
     const [a,b] = fight.players
     const dt = Math.min(60, t - last)
@@ -108,14 +219,21 @@ export async function createStage(canvas: HTMLCanvasElement) {
     const ko = fight.ending && (!a.hp || !b.hp)
     const slam = fight.freeze && fight.players.some(p => p.spark === 17 && p.heavy && p.impact < 3)
     const target = ko ? 1.38 : 1 + .21 * Math.max(0, 1 - Math.abs(a.x - b.x) / 260) + (slam ? .055 : 0)
-    zoom += (target - zoom) * (1 - Math.exp(-dt / 115))
+    // 高处拉远对战层，背景始终铺满画布，给顶部血条留空。
+    const limit = 161 / (Math.max(a.y, b.y) + 81)
+    zoom += (Math.min(target, limit) - zoom) * (1 - Math.exp(-dt / 115))
+    zoom = Math.min(zoom, limit + .035)
     center += ((a.x + b.x) / 2 - center) * (1 - Math.exp(-dt / 80))
-    const scroll = Math.max(0, Math.min(480 * (zoom - 1), center * zoom - 240))
+    const scroll = zoom < 1 ? 240 * (zoom - 1) : Math.max(0, Math.min(480 * (zoom - 1), center * zoom - 240))
+    const offsetY = (1 - zoom) * (zoom < 1 ? 207 : 171)
     const shake = ko ? Math.max(0, fight.ending - 103) * .18 : fight.freeze && fight.players.some(p => p.spark === 17 && p.impact < 3) ? fight.freeze * (slam ? .55 : .32) : 0
     ctx.save()
     ctx.translate(shake * Math.sin(t * .24), shake * .5 * Math.cos(t * .16))
-    ctx.translate(-scroll, (1 - zoom) * 171)
-    ctx.scale(zoom, zoom)
+    ctx.save()
+    if (zoom > 1) {
+      ctx.translate(-scroll, offsetY)
+      ctx.scale(zoom, zoom)
+    }
     if (fight.stage === 0) ctx.drawImage(scenes[0], -6, -3, 492, 246)
     else ctx.drawImage(scenes[1], 0, (fight.stage - 1) * 512 + 2, 1024, 506, -6, -3, 492, 246)
     ctx.fillStyle = shade
@@ -138,37 +256,22 @@ export async function createStage(canvas: HTMLCanvasElement) {
       ctx.fillStyle = cold ? "#ffffffdc" : i % 2 ? '#ffbacec0' : '#ffefd7a0'
       ctx.fill()
     }
-    const edge = ['#ffb675', '#55e9ff', '#ffa7d2', '#c5f4ff'][fight.stage]
-    ctx.save()
-    ctx.beginPath()
-    for (const [x, height] of terrain[fight.stage]) ctx.lineTo(x, 207 - height)
-    ctx.lineTo(480, 217)
-    ctx.lineTo(0, 217)
-    const face = ctx.createLinearGradient(0, 185, 0, 217)
-    face.addColorStop(0, '#493a60')
-    face.addColorStop(.85, '#100f25ed')
-    face.addColorStop(1, '#100f2500')
-    ctx.fillStyle = face
-    ctx.fill()
-    ctx.strokeStyle = edge
-    ctx.shadowColor = edge
-    ctx.shadowBlur = 8
-    ctx.lineWidth = 1.2
-    ctx.beginPath()
-    for (const [x, height] of terrain[fight.stage]) ctx.lineTo(x, 207 - height)
-    ctx.stroke()
-    ctx.fillStyle = edge
-    for (let x = 8; x < 480; x += 16) {
-      ctx.globalAlpha = x % 64 === 8 ? .8 : .35
-      ctx.fillRect(x - 2, 210 - floorAt(fight.stage, x), 4, 1)
-    }
     ctx.restore()
+    ctx.translate(-scroll, offsetY)
+    ctx.scale(zoom, zoom)
+    for (const [left, right, height] of beams[fight.stage]) {
+      drawBeam(fight.stage, left, 207 - height, right - left, t)
+    }
+    // 缩放后擂台外也要覆盖技能暗幕。
+    const shadeStage = (color: string) => {
+      ctx.fillStyle = color
+      ctx.fillRect((scroll - 4) / zoom, (-offsetY - 4) / zoom, 488 / zoom, 248 / zoom)
+    }
     const eclipse = fight.players.find(p => roster[p.hero].id === 'claude' && p.move === 3 && p.super && p.attack)
     if (eclipse) {
       ctx.save()
       ctx.globalAlpha = Math.min(1, eclipse.attack / 6)
-      ctx.fillStyle = '#100921db'
-      ctx.fillRect(0, 0, 480, 240)
+      shadeStage('#100921db')
       const x = eclipse.aim
       const y = 78
       const halo = ctx.createRadialGradient(x, y, 31, x, y, 155)
@@ -190,8 +293,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
       }
       ctx.restore()
     } else if (fight.players.some(p => p.move === 3 && p.attack > 6)) {
-      ctx.fillStyle = '#110b325e'
-      ctx.fillRect(0, 0, 480, 240)
+      shadeStage('#110b325e')
     }
     for (const p of fight.players) {
       ctx.save()
@@ -230,7 +332,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
         const image = chibi[1]
         const height = 34 + burst * 12
         const width = height * image.width / image.height
-        const y = 207 - 36
+        const y = 207 - p.pupY - 36
         ctx.save()
         ctx.translate(p.pupX, y)
         if (p.pupHit) {
@@ -314,7 +416,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
       ctx.restore()
       if (p.hp) {
         const lx = Math.max(32, Math.min(448, x - 18 * p.dir))
-        const ly = Math.max(58, y - 86)
+        const ly = Math.max((52 - offsetY) / zoom, y - 86)
         if (p.counter) label(lx, ly, '精准 · 反击', '#ffed7f')
         else if (p.ice) label(lx, ly, '冻结', '#98efff')
         else if (p.spark && p.impact >= 2) {
@@ -324,7 +426,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
         } else if (p.attack > contact && p.level) {
           label(lx, ly, levels[p.level] + (p.level === 1 ? ' ↑' : ' ↓'), p.level === 1 ? '#ffbb70' : '#6febff')
         }
-        if (p.move === 3 && p.attack) label(((i ? 427 : 53) + scroll) / zoom, 171 + 59 / zoom, p.super ? roster[p.hero].ultimate : roster[p.hero].skill, colors[p.hero][2])
+        if (p.move === 3 && p.attack) label(((i ? 427 : 53) + scroll) / zoom, (230 - offsetY) / zoom, p.super ? roster[p.hero].ultimate : roster[p.hero].skill, colors[p.hero][2])
         if (fight.players[0].hero === fight.players[1].hero) label(Math.min(454, Math.max(26, x)), 219, (i + 1) + 'P', i ? '#71ffff' : '#ff9969')
       }
     })

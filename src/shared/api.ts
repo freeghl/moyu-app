@@ -83,6 +83,7 @@ export interface AppAPI {
     onEvent: (callback: (event: import('./pulseArena').ArenaEvent) => void) => () => void
   }
   duel: {
+    discover: () => void
     addresses: () => Promise<{ name: string; address: string }[]>
     host: (address: string, hero: number) => void
     join: (code: string, hero: number) => void

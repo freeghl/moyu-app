@@ -1,8 +1,6 @@
 import { createServer, Socket, type Server } from 'node:net'
-import { createSocket, type Socket as Datagram } from 'node:dgram'
-import { networkInterfaces } from 'node:os'
 import { advance, goal, height, inspectTicks, swingTicks, tapKeys, magazine, match, reloadTicks, width, type ArenaEvent, type Control, type Match } from '@shared/pulseArena'
-import { addresses, addressIndex, decode, listenLines, makeCode } from './lanRoom'
+import { addresses, addressIndex, decode, listenLines, makeCode, RoomDiscovery } from './lanRoom'
 
 const port = 43991
 const prefix = 'PULSE3 ROOM '
@@ -27,8 +25,6 @@ function validMatch(g: Match) {
 }
 
 export class ArenaRoom {
-  private udp?: Datagram
-  private beacon?: NodeJS.Timeout
   private server?: Server
   private peer?: Socket
   private sockets = new Set<Socket>()
@@ -37,80 +33,24 @@ export class ArenaRoom {
   private controls = [0, Math.PI].map(yaw => ({ mask: 0, yaw, tilt: 0 }))
   private taps = [0, 0]
 
-  constructor(private emit: (event: ArenaEvent) => void) {}
+  private discovery: RoomDiscovery
+
+  constructor(private emit: (event: ArenaEvent) => void) {
+    this.discovery = new RoomDiscovery(port, prefix, emit)
+  }
+
+  discover() {
+    this.discovery.discover()
+  }
 
   close(reason = '') {
     if (this.closed) return
     this.closed = true
-    this.stopDiscovery()
+    this.discovery.stop()
     clearInterval(this.timer)
     this.server?.close()
     for (const socket of this.sockets) socket.destroy()
     if (reason) this.emit({ type: 'closed', reason })
-  }
-
-  private stopDiscovery() {
-    clearInterval(this.beacon)
-    this.udp?.close()
-    this.udp = undefined
-  }
-
-  private discoverySocket(reason: string) {
-    const udp = this.udp = createSocket('udp4')
-    udp.on('error', () => {
-      if (this.udp !== udp) return
-      this.stopDiscovery()
-      this.emit({ type: 'discoveryError', reason })
-    })
-    return udp
-  }
-
-  discover() {
-    const udp = this.discoverySocket('无法监听 UDP 43991，可用房间码加入')
-    const seen = new Map<string, { code: string; time: number }>()
-    let changed = false
-    const publish = () => this.emit({
-      type: 'nearby',
-      rooms: Array.from(seen, ([address, room]) => ({ address, code: room.code }))
-    })
-    udp.on('message', (data, from) => {
-      if (this.udp !== udp || data.length !== prefix.length + 8) return
-      const line = data.toString()
-      const code = line.slice(prefix.length)
-      if (!line.startsWith(prefix) || decode(code) !== from.address) return
-      const previous = seen.get(from.address)
-      if (!previous && seen.size >= 64) return
-      seen.set(from.address, { code, time: Date.now() })
-      if (previous?.code !== code) changed = true
-    })
-    this.beacon = setInterval(() => {
-      const count = seen.size
-      for (const [ip, room] of seen) if (Date.now() - room.time > 4000) seen.delete(ip)
-      if (changed || count !== seen.size) publish()
-      changed = false
-    }, 1000)
-    udp.bind(port)
-  }
-
-  private advertise(address: string, code: string) {
-    const nic = Object.values(networkInterfaces()).flat().find(i => i?.address === address)
-    if (!nic) return
-    const mask = nic.netmask.split('.').map(Number)
-    const broadcast = address.split('.').map((n,i) => Number(n) | (255 ^ mask[i])).join('.')
-    const udp = this.discoverySocket('广播失败，请把房间码发给对手')
-    udp.bind(0, address, () => {
-      if (this.udp !== udp) return
-      try {
-        udp.setBroadcast(true)
-      } catch {
-        this.stopDiscovery()
-        this.emit({ type: 'discoveryError', reason: '广播失败，请把房间码发给对手' })
-        return
-      }
-      const send = () => udp.send(prefix + code, port, broadcast)
-      this.beacon = setInterval(send, 1200)
-      send()
-    })
   }
 
   private listen(socket: Socket, receive: (line: string) => void) {
@@ -131,7 +71,7 @@ export class ArenaRoom {
         if (socket !== this.peer) {
           if (this.peer || line !== 'PULSE3 ' + code) return void socket.destroy()
           this.peer = socket
-          this.stopDiscovery()
+          this.discovery.stop()
           server.close()
           this.start(socket)
           return
@@ -147,7 +87,7 @@ export class ArenaRoom {
       if (this.closed) server.close()
       else {
         this.emit({ type: 'room', code })
-        this.advertise(address, code)
+        this.discovery.advertise(address, code)
       }
     })
   }

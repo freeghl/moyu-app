@@ -1,4 +1,4 @@
-import { contact, technique, roster, type HeroId, type Player } from '@shared/pixelDuel'
+import { attackOffset, contact, punchFrames, technique, roster, type HeroId, type Player } from '@shared/pixelDuel'
 import { frames, motions } from './frames'
 
 const palette: Record<HeroId, [string, string, string]> = {
@@ -27,7 +27,8 @@ function pose(p: Player, t: number, ending: number) {
   if (p.attack) {
     const age = contact - p.attack
     const windup = technique(p).windup
-    const part = age < 0 ? Math.floor((age + windup) * 3 / windup) : age < 5 ? 3 : age < 9 ? 4 : 5
+    const active = p.move === 3 ? 5 : punchFrames
+    const part = age < 0 ? Math.floor((age + windup) * 3 / windup) : age < active ? 3 : age < 9 ? 4 : 5
     if (p.launcher) return 24 + part
     if (id === 'deepseek') {
       if (p.move === 0) {
@@ -45,8 +46,8 @@ function pose(p: Player, t: number, ending: number) {
       if (p.chain === 2) return 24 + part
       return (p.chain ? [19, 18, 20, 22, 21, 23] : [4, 19, 20, 5, 21, 23])[part]
     }
-    if (p.move === 1) return [4, 9, 24, 6, 6, 25][part]
-    if (p.move === 2) return age === 0 ? 7 : [30, 31, 32, 33, 34, 35][part]
+    if (p.move === 1) return [4, 9, 24, 6, 24, 25][part]
+    if (p.move === 2) return [30, 31, 32, 7, 34, 35][part]
     if (id === 'claude') return age >= 0 ? 10 : [9, 24, 27][part]
     if (id === 'qingheng') return [24, 30, 31, 10, 33, 34][part]
     if (id === 'chiyan') return [24, 25, 26, 10, 28, 29][part]
@@ -78,8 +79,7 @@ export async function loadFighters() {
     const image = atlas['./' + (extra ? 'motion' : 'hero') + '-' + id + '.png']
     const [x, y, w, h, height, pivot] = extra ? motions[id][frame - 12] : frames[id][frame]
     const width = w * height / h
-    const advance = p.attack ? Math.max(0, Math.min(1, (contact + 3 - p.attack) / 3, (p.attack - 4) / 5)) : 0
-    const offset = [6, 5, 5, 7][p.move] * advance
+    const offset = attackOffset(p)
     ctx.save()
     if (p.spark > 14 && p.impact < 3) ctx.filter = 'brightness(1.8)'
     const recoil = p.stun && p.impact < 3 ? Math.max(0, p.spark - 10) / 7 : 0
