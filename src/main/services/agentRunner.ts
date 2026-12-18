@@ -23,13 +23,21 @@ export function engineById(id: string, engines: AgentEngine[]): AgentEngine {
 }
 
 export async function runAgent(config: AgentEngine, prompt: string, signal: AbortSignal,
-  emit: (text: string) => void, project?: string, observe?: (data: unknown) => void, activity?: () => void) {
+  emit: (text: string) => void, project?: string, observe?: (data: unknown) => void, activity?: () => void,
+  model?: string, thread?: string) {
   signal.throwIfAborted()
   let result = ''
   if (config.kind === 'cli') {
     if (project && realpathSync.native(project) !== project) throw Error('项目路径已发生变化')
     const direct = project && templates.some(t => t.id === config.id)
-    result = await callCli(direct ? { ...config, args: projectArgs(config.id) } : config, prompt, signal, emit, project, observe, activity)
+    const args = direct ? projectArgs(config.id) : [...config.args]
+    if (model && /^[\w][\w./:@-]{0,119}$/.test(model)) {
+      if (config.id === 'codex') args.splice(1, 0, '--model', model)
+      if (config.id === 'agy') args.push('--model', model)
+    }
+    // Keep sandbox and tool restrictions on the parent exec command.
+    if (config.id === 'codex' && thread) args.splice(-1, 0, 'resume', thread)
+    result = await callCli({ ...config, args }, prompt, signal, emit, project, observe, activity)
   } else if (config.kind === 'http') {
     const stream = config.output === 'stream'
     const text = await aiClientService.agentHttp(config.profile, httpBody(config.body, prompt), signal,

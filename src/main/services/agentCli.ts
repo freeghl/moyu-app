@@ -112,6 +112,7 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
     const raw = await new Promise<string>((resolve, reject) => {
       const child = spawn(exe, args, { env, cwd, windowsHide: true, shell: false })
       let out = ''
+      let observed = 0
       let err = ''
       let failure: Error | undefined
       const stop = () => stopCli(child)
@@ -120,6 +121,13 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
         if (failure) return
         activity?.()
         out += chunk
+        if (config.id === 'codex') {
+          let end: number
+          while ((end = out.indexOf('\n', observed)) !== -1) {
+            observe?.(out.slice(observed, end))
+            observed = end + 1
+          }
+        }
         if (out.length > 1000000) {
           failure = Error('CLI 输出超过 100 万字符')
           stop()
@@ -133,7 +141,7 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
       child.on('close', code => {
         signal.removeEventListener('abort', stop)
         if (config.output === 'stream' || config.args.includes('--json') && config.output === 'text') {
-          for (const line of out.split(/\r?\n/)) observe?.(line)
+          for (const line of out.slice(observed).split(/\r?\n/)) observe?.(line)
         } else if (config.output === 'json') observe?.(out)
         if (signal.aborted || failure) reject(failure ?? signal.reason)
         else if (code === 0) resolve(out)

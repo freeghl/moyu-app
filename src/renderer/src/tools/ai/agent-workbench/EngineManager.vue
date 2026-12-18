@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import type { AgentCliStatus, AgentEngine, AgentState, AgentSubscription, SubscriptionProvider } from '@shared/agent'
+import { computed, onMounted, ref } from 'vue'
+import type { AgentCliStatus, AgentEngine, AgentState, SubscriptionItem } from '@shared/agent'
 import { blankEngine, templates } from '@shared/agentEngines'
 import { useAiStore } from '@/stores/aiStore'
 import { useAi } from '@/utils/useAi'
 
-const props = defineProps<{ state: AgentState }>()
+const props = defineProps<{ state: AgentState; subscriptions: SubscriptionItem[] }>()
+const emit = defineEmits<{ refresh: [] }>()
 const api = window.api!.agents
 const ai = useAiStore()
 const { openConfig } = useAi()
@@ -32,39 +33,12 @@ function detectCli() {
   }
 }
 
-const subscriptions = ref<{
-  id: SubscriptionProvider; name: string; loading: boolean; data?: AgentSubscription; updated?: string
-}[]>([
-  { id: 'codex', name: 'Codex', loading: false },
-  { id: 'agy', name: 'Antigravity', loading: false }
-])
 function modelList(id: string) {
-  return checks.value[id]?.models ?? subscriptions.value.find(s => s.id === id)?.data?.models ?? []
+  return checks.value[id]?.models ?? props.subscriptions.find(s => s.id === id)?.data?.models ?? []
 }
 const resetTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 const percent = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
-function refreshSubscriptions() {
-  for (const item of subscriptions.value) {
-    if (item.loading) continue
-    item.loading = true
-    api.subscription(item.id).then(data => {
-      item.data = data
-      item.updated = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-    }).catch(() => {
-      item.data = { windows: [], error: '查询失败，请重试' }
-    }).finally(() => { item.loading = false })
-  }
-}
-let timer: number
-const list = ref<HTMLElement>()
-onMounted(() => {
-  detectCli()
-  refreshSubscriptions()
-  timer = window.setInterval(() => {
-    if (!document.hidden && list.value?.getClientRects().length) refreshSubscriptions()
-  }, 300000)
-})
-onUnmounted(() => window.clearInterval(timer))
+onMounted(detectCli)
 
 function edit(source = blankEngine(), copy = false) {
   draft.value = JSON.parse(JSON.stringify(source))
@@ -91,7 +65,7 @@ async function manage(action: Parameters<typeof api.configure>[0], config?: Agen
     const result = await api.configure(action, config ? JSON.parse(JSON.stringify(config)) : draft.value ? current() : undefined)
     if (action === 'scan') {
       detectCli()
-      refreshSubscriptions()
+      emit('refresh')
     }
     if (typeof result === 'string') {
       status.value = result
@@ -215,9 +189,9 @@ async function browse() {
           <button @click="edit(item,true)">复制并自定义</button>
         </section>
       </div>
-      <header ref="list">
+      <header>
         <h3>订阅用量</h3>
-        <button :disabled="subscriptions.some(s => s.loading)" @click="refreshSubscriptions">刷新用量</button>
+        <button :disabled="subscriptions.some(s => s.loading)" @click="emit('refresh')">刷新用量</button>
       </header>
       <div class="columns" aria-live="polite">
         <section v-for="item in subscriptions" :key="item.id" class="lane subscription">
@@ -231,10 +205,10 @@ async function browse() {
           <div v-for="(quota, i) in item.data?.windows" :key="i">
             <div class="row">
               <span>{{ quota.label }}</span>
-              <strong>剩余 {{ percent.format(quota.remaining) }}%</strong>
+              <strong :class="{ warn: quota.remaining < 20 }">剩余 {{ percent.format(quota.remaining) }}%</strong>
             </div>
             <progress :aria-label="quota.label + '剩余额度'" :value="quota.remaining" max="100" />
-            <small v-if="quota.resetsAt">{{ resetTime.format(quota.resetsAt) }} 重置</small>
+            <small v-if="quota.resetsAt">{{ resetTime.format(quota.resetsAt) }} 预计恢复</small>
           </div>
         </section>
       </div>
