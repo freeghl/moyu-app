@@ -2,7 +2,7 @@ import { dialog, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, relative } from 'node:path'
 import { writeFile } from 'node:fs/promises'
-import type { AgentEngine, Decision, Mission, Workspace } from '../../shared/agent'
+import type { GitRequest, AgentEngine, Decision, Mission, Workspace } from '../../shared/agent'
 import { validateEngine } from '../services/agentProtocol'
 import { runAgent } from '../services/agentRunner'
 import { workspaceGit } from '../services/agentGit'
@@ -29,6 +29,8 @@ export function registerAgentIpc() {
     })
   }
 
+  ipcMain.handle('agents:git-action', async (event, request: GitRequest) =>
+    (await service(event)).gitAction(request))
   ipcMain.handle('agents:git', async (event, id: string) => {
     const space = (await service(event)).state.spaces.find(item => item.id === id)
     return space ? workspaceGit(space.projects) : []

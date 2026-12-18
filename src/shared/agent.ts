@@ -36,7 +36,36 @@ export interface Workspace {
   memory: string
 }
 
+export interface GitTask {
+  project: number
+  branch?: string
+  message?: string
+  paths?: string[]
+}
+
+export interface GitInfo {
+  branch: string
+  head: string
+  remote: string
+  target: string
+  upstream: boolean
+  local: string[]
+  tracking: string[]
+  files: { path: string; status: string }[]
+}
+
+export interface GitRequest {
+  action: 'inspect' | 'fetch' | 'pull' | 'push' | 'create' | 'switch' | 'track' | 'diff' | 'commit'
+  spaceId: string
+  path: string
+  expected?: Pick<GitInfo, 'branch' | 'head' | 'remote' | 'target'>
+  name?: string
+  files?: string[]
+  message?: string
+}
+
 export interface Mission {
+  gitTask?: GitTask
   directProject?: number
   space: Workspace
   goal: string
@@ -92,6 +121,7 @@ export interface ProjectGit {
   changed?: number
   deleted?: number
   conflicts?: number
+  head?: string
   commit?: string
 }
 
@@ -133,6 +163,7 @@ export interface AgentState {
 }
 
 export interface AgentAPI {
+  gitAction(input: GitRequest): Promise<{ info: GitInfo; diff?: string }>
   git(spaceId: string): Promise<ProjectGit[]>
   configure(action: 'save' | 'remove' | 'scan' | 'test' | 'export' | 'import', engine?: AgentEngine): Promise<string | AgentEngine>
   load(): Promise<AgentState>

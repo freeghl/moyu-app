@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import GitActions from './GitActions.vue'
 import { ref, watch } from 'vue'
 import type { ProjectGit } from '@shared/agent'
 
@@ -50,6 +51,7 @@ function changes(p: ProjectGit) {
           </p>
           <div :class="{ warn: p.conflicts }">{{ changes(p) }}</div>
           <small>{{ p.commit || '暂无提交' }}</small>
+          <GitActions v-if="spaceId" :space-id="spaceId" :project="p" @refresh="refresh" />
         </template>
       </div>
     </div>

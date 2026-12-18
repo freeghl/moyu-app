@@ -27,6 +27,18 @@ const clock = setInterval(() => { today.value = since(1) }, 30000)
 onUnmounted(() => clearInterval(clock))
 const jobUsage = computed(() => (state.value.calls ?? []).filter(c => c.jobId === selected.value))
 const direct = ref(-1)
+const gitProject = ref(0)
+const newBranch = ref(false)
+const branchName = ref('')
+const autoCommit = ref(false)
+const commitMessage = ref('')
+const commitPaths = ref('')
+function clearGitOptions() {
+  newBranch.value = autoCommit.value = false
+  branchName.value = commitMessage.value = commitPaths.value = ''
+  gitProject.value = 0
+}
+
 const consent = ref(false)
 const filter = ref('')
 const draftSpace = computed(() => !state.value.spaces.some(s => s.id === space.value.id))
@@ -46,6 +58,10 @@ const files = ref<string[]>([])
 const goal = ref('')
 const mode = ref<Mission['mode']>('review')
 const write = ref(true)
+watch([direct, write, () => JSON.stringify(space.value.projects)], clearGitOptions)
+watch(newBranch, enabled => {
+  if (enabled && !branchName.value) branchName.value = 'agent/' + crypto.randomUUID().slice(0, 8)
+})
 const auto = ref(false)
 const job = computed(() => state.value.jobs.find(j => j.id === selected.value))
 const history = computed(() => state.value.jobs.filter(j => j.space.id === space.value.id))
@@ -79,6 +95,7 @@ function switchSpace(item?: Workspace) {
   goal.value = error.value = ''
   auto.value = consent.value = false
   direct.value = -1
+  clearGitOptions()
   page.value = item ? 'publish' : 'setup'
 }
 async function perform(fn: () => Promise<void>) {
@@ -126,12 +143,21 @@ function publish() {
     if (changed.value) throw Error('请先保存工作空间和团队设置')
     if (direct.value >= 0 && (!canDirect.value || !consent.value)) throw Error('请选择可写的 CLI 并确认项目权限')
     if (invalid.value) throw Error('团队中有不可用的 Agent，请在工作空间设置中更换')
+    if (newBranch.value && !branchName.value.trim()) throw Error('请输入新分支名')
+    if (autoCommit.value && !commitMessage.value.trim()) throw Error('请输入自动提交信息')
     show(await api!.start(clone({
       goal: goal.value, space: space.value, mode: mode.value, files: files.value.map(f => direct.value < 0 ? f.split('\n') : []),
+      gitTask: newBranch.value || autoCommit.value ? {
+        project: direct.value >= 0 ? direct.value : gitProject.value,
+        branch: newBranch.value ? branchName.value.trim() : undefined,
+        message: autoCommit.value ? commitMessage.value.trim() : undefined,
+        paths: autoCommit.value && direct.value >= 0 ? commitPaths.value.split('\n').map(p => p.trim().replaceAll('\\', '/')).filter(Boolean) : undefined
+      } : undefined,
       directProject: direct.value < 0 ? undefined : direct.value,
       write: direct.value >= 0 || write.value, autoApply: direct.value < 0 && mode.value === 'auto' && write.value && auto.value
     })))
     goal.value = ''
+    clearGitOptions()
     auto.value = consent.value = false
   })
 }
@@ -298,6 +324,26 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
           </label>
           <label v-if="direct < 0" class="check"><input v-model="write" type="checkbox">允许生成文件变更，验收后写入</label>
           <label v-if="direct < 0 && write && mode === 'auto'" class="check"><input v-model="auto" type="checkbox">复核通过后自动写入授权文件，跳过人工验收</label>
+
+          <details v-if="!changed && (write || direct >= 0)">
+            <summary>Git 自动化 · {{ newBranch || autoCommit ? '仅本次任务' : '默认关闭' }}</summary>
+            <section>
+              <label v-if="direct < 0">目标项目<select v-model="gitProject">
+                <option v-for="(path, i) in space.projects" :key="path" :value="i">{{ path }}</option>
+              </select></label>
+              <p>需要干净且已有提交的本地分支。取消任务会保留新分支和已有变更。不会自动推送。</p>
+              <label class="check"><input v-model="newBranch" type="checkbox">发布时创建并切换到 Agent 分支</label>
+              <label v-if="newBranch">新分支名<input v-model.trim="branchName" required></label>
+              <label class="check"><input v-model="autoCommit" type="checkbox">验收完成后自动提交到本地</label>
+              <template v-if="autoCommit">
+                <label v-if="direct >= 0">允许自动提交的文件（每行一个项目相对路径，包含这些文件的全部修改）
+                  <textarea v-model.trim="commitPaths" required rows="3" placeholder="src/index.ts" />
+                </label>
+                <p v-else>只提交目标项目中由本次任务写入的授权文件。</p>
+                <label>提交信息<input v-model.trim="commitMessage" required maxlength="4000"></label>
+              </template>
+            </section>
+          </details>
 
           <p>所选模型将收到任务、项目规则、记忆、角色及上下文。记录保存在本机。仅使用可信程序，临时目录无法隔离程序的系统权限。</p>
           <button class="primary" :disabled="busy || invalid || changed || (direct >= 0 && !canDirect)">发布并生成方案</button>

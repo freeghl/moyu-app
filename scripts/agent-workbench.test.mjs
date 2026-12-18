@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { workspaceGit } from '../src/main/services/agentGit.ts'
+import { operateGit, workspaceGit } from '../src/main/services/agentGit.ts'
 import { recordUsage } from '../src/main/services/agentUsage.ts'
 import { byAgent, since, sum } from '../src/renderer/src/tools/ai/agent-workbench/usage.ts'
 import { test } from 'node:test'
@@ -282,4 +282,64 @@ test('Git snapshots support empty, dirty, detached and non-repository projects',
   assert.equal(after.changed, 1)
   assert.equal(after.added, 0)
   assert.equal(before.branch, 'feature/test')
+})
+
+test('task center Git actions use explicit branches, selected paths and fast-forward only', async t => {
+  const { space: { projects: [root] } } = fixture(t)
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { windowsHide: true, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim()
+  const remote = join(root, 'remote.git')
+  const path = join(root, 'work')
+  git(root, 'init', '--bare', '-q', '-b', 'main', remote)
+  git(root, 'clone', '-q', remote, path)
+  function identity(dir) {
+    git(dir, 'config', 'user.name', 'Test')
+    git(dir, 'config', 'user.email', 'test@example.org')
+    git(dir, 'config', 'commit.gpgsign', 'false')
+  }
+  identity(path)
+  const run = async (action, options = {}) => {
+    const { info } = await operateGit(path, { action: 'inspect' })
+    return operateGit(path, { action, expected: info, ...options })
+  }
+  const file = 'new file.txt'
+  writeFileSync(join(path, file), 'selected')
+  const preview = await run('diff', { files: [file] })
+  assert.match(preview.diff, /selected/)
+  await run('commit', { files: [file], message: 'first' })
+  await run('push')
+  assert.equal(git(remote, 'show', 'main:' + file), 'selected')
+  writeFileSync(join(path, 'other.txt'), 'other')
+  git(path, 'add', 'other.txt')
+  writeFileSync(join(path, file), 'modified')
+  await assert.rejects(run('pull'), /未提交/)
+  await assert.rejects(run('create', { name: 'oops' }), /未提交/)
+  await assert.rejects(run('commit', { files: ['../app.ts'], message: 'no' }), /文件状态/)
+  await run('commit', { files: [file], message: 'second' })
+  assert.equal(git(path, 'diff', '--cached', '--name-only'), 'other.txt')
+  await run('commit', { files: ['other.txt'], message: 'other' })
+  await run('push')
+  const { info: old } = await run('create', { name: 'agent/test' })
+  await run('push')
+  assert.equal(git(path, 'rev-parse', '--abbrev-ref', '@{u}'), 'origin/agent/test')
+  await run('switch', { name: 'main' })
+  await assert.rejects(run('push', { expected: old }), /已变化/)
+  const peer = join(root, 'peer')
+  git(root, 'clone', '-q', remote, peer)
+  identity(peer)
+  git(peer, 'commit', '--allow-empty', '-qm', 'remote')
+  git(peer, 'push', 'origin', 'main', 'main:topic')
+  await run('fetch')
+  await run('track', { name: 'origin/topic' })
+  assert.equal(git(path, 'branch', '--show-current'), 'topic')
+  await run('switch', { name: 'main' })
+  await run('pull')
+  assert.equal(git(path, 'rev-parse', 'HEAD'), git(peer, 'rev-parse', 'HEAD'))
+  git(peer, 'commit', '--allow-empty', '-qm', 'remote diverged')
+  git(peer, 'push')
+  git(path, 'commit', '--allow-empty', '-qm', 'local diverged')
+  const head = git(path, 'rev-parse', 'HEAD')
+  await assert.rejects(run('pull'))
+  await assert.rejects(run('push'))
+  assert.equal(git(path, 'rev-parse', 'HEAD'), head)
+  assert.equal(git(remote, 'rev-parse', 'main'), git(peer, 'rev-parse', 'HEAD'))
 })

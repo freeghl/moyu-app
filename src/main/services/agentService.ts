@@ -3,12 +3,12 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import initSqlJs from 'sql.js'
-import type { AgentCall, AgentEngine, AgentState, Decision, Job, Mission, Workspace } from '../../shared/agent'
+import type { GitRequest, AgentCall, AgentEngine, AgentState, Decision, Job, Mission, Workspace } from '../../shared/agent'
 import { agentPrompt, currentRole, receive, updateAssignments } from './agentWorkflow'
 import { applySources, snapshot } from './agentFiles'
 import { availableAgents, engineById, runAgent } from './agentRunner'
 import { recordUsage } from './agentUsage'
-import { workspaceGit } from './agentGit'
+import { operateGit, workspaceGit } from './agentGit'
 import { validateEngine } from './agentProtocol'
 
 export async function openWorkbench(notify: (state: AgentState) => void,
@@ -64,9 +64,71 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     job.logs.push(new Date().toLocaleTimeString() + '  ' + text)
   }
 
-  function finish(job: Job) {
+  const gitBusy = new Set<string>()
+  function ensureIdle(path: string) {
+    if (gitBusy.has(path)) throw Error('项目正在执行 Git 操作，请稍后重试')
+  }
+
+  function ensureTaskAccess(path: string, exclusive = false, self?: Job) {
+    const conflict = state.jobs.some(j => j !== self && !['done', 'cancelled'].includes(j.phase) &&
+      ((j.gitTask && j.space.projects[j.gitTask.project] === path) ||
+        (exclusive && running(j) && j.space.projects.includes(path))))
+    if (conflict) throw Error('项目有运行中的任务或未结束的 Git 自动化任务，请先处理该任务')
+  }
+
+  async function checkTaskBranch(job: Job) {
+    const index = job.gitTask?.project
+    if (index == null) return
+    const initial = job.git?.[index]
+    const [current] = await workspaceGit([job.space.projects[index]])
+    if (!initial?.head || initial.branch !== current.branch || initial.head !== current.head) {
+      throw Error('Git 分支或提交已变化，请检查任务启动时的 Git 快照')
+    }
+  }
+
+  async function gitAction(request: GitRequest) {
+    const space = state.spaces.find(s => s.id === request.spaceId)
+    const { path, action } = request
+    if (!space?.projects.includes(path)) throw Error('未授权的项目目录')
+    if (action === 'inspect' || action === 'diff') return operateGit(path, request)
+    ensureIdle(path)
+    ensureTaskAccess(path, true)
+    gitBusy.add(path)
+    try { return await operateGit(path, request) }
+    finally { gitBusy.delete(path) }
+  }
+
+  async function finish(job: Job) {
     job.phase = 'acceptance'
+    const task = job.gitTask
+    const path = task && job.space.projects[task.project]
+    job.space.projects.forEach(ensureIdle)
+    job.space.projects.forEach(p => ensureTaskAccess(p, false, job))
+    if (task && path) {
+      gitBusy.add(path)
+      try { await checkTaskBranch(job) }
+      finally { gitBusy.delete(path) }
+    }
     applySources(job.space.projects, job.sources)
+    if (task?.message && path) {
+      gitBusy.add(path)
+      try {
+        const request = { spaceId: job.space.id, path }
+        const { info } = await operateGit(path, { ...request, action: 'inspect' })
+        const initial = job.git?.[task.project]
+        if (initial?.branch !== info.branch || initial?.head !== info.head) throw Error('分支或提交已变化')
+        const paths = job.directProject != null ? task.paths ?? [] : job.sources
+          .filter(s => s.project === task.project && s.content !== (s.original ?? '')).map(s => s.path)
+        const files = info.files.filter(f => paths.includes(f.path)).map(f => f.path)
+        if (files.length) {
+          await operateGit(path, { ...request, action: 'commit', files, message: task.message, expected: info })
+          log(job, '已自动提交 ' + files.length + ' 个文件，未推送')
+        } else log(job, '没有符合自动提交范围的变更')
+      } catch (error) {
+        job.error = '自动提交未完成，请检查本地变更：' + String(error)
+        log(job, job.error)
+      } finally { gitBusy.delete(path) }
+    }
     job.phase = 'done'
     log(job, '验收完成')
   }
@@ -82,6 +144,10 @@ export async function openWorkbench(notify: (state: AgentState) => void,
         const config = engineById(member.engine, job.engines ?? [])
         const direct = job.directProject != null && role !== 0 && !member.readOnly
         if (direct && config.kind !== 'cli') throw Error('项目直连的执行角色需要使用 CLI')
+        if (direct && job.gitTask) {
+          await checkTaskBranch(job)
+          if (active.get(job.id) !== control) return
+        }
         const prompt = agentPrompt(job, role)
         const call: AgentCall = { at: Date.now(), jobId: job.id, spaceId: job.space.id, role, name: member.name,
           engine: config.id, engineName: config.name }
@@ -109,7 +175,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
           if (!job.output) job.output = raw.slice(-16000)
           receive(job, raw)
           log(job, member.name + ' 完成，返回 ' + raw.length + ' 字符')
-          if (job.phase === 'done') finish(job)
+          if (job.phase === 'done') await finish(job)
         } finally {
           clearTimeout(timer)
         }
@@ -142,12 +208,40 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     if (!space || !mission.goal.trim() || !['manual','review','auto'].includes(mission.mode)) {
       throw Error('请先保存工作空间并填写任务')
     }
+    space.projects.forEach(ensureIdle)
+    const engines = resolveTeam(space, mission.directProject)
+    const sources = snapshot({ ...mission, space })
+    const task = mission.gitTask
+    space.projects.forEach(p => ensureTaskAccess(p, !!task && p === space.projects[task.project]))
+    let expectedBranch = ''
+    let expectedHead = ''
+    if (task) {
+      const path = space.projects[task.project]
+      if (!Number.isInteger(task.project) || !path || (mission.directProject != null && mission.directProject !== task.project)) {
+        throw Error('请选择任务使用的 Git 项目')
+      }
+      if (task.message && (!mission.write || !task.message.trim() || (mission.directProject != null && !task.paths?.length))) {
+        throw Error('请确认自动提交的文件范围和提交信息')
+      }
+      const { info } = await gitAction({ spaceId: space.id, path, action: 'inspect' })
+      if (!state.spaces.includes(space)) throw Error('工作空间已更新，请重新发布')
+      if (info.files.length || info.head === '(initial)' || info.branch === '(detached)') throw Error('任务自动化需要干净且已有提交的本地分支')
+      expectedBranch = task.branch || info.branch
+      expectedHead = info.head
+      if (task.branch) await gitAction({ spaceId: space.id, path, action: 'create', name: task.branch, expected: info })
+    }
     const git = await workspaceGit(space.projects)
+    space.projects.forEach(ensureIdle)
+    space.projects.forEach(p => ensureTaskAccess(p, !!task && p === space.projects[task.project]))
+    if (task) {
+      const initial = git[task.project]
+      if (initial.head !== expectedHead || initial.branch !== expectedBranch || initial.changed || initial.added || initial.deleted || initial.conflicts) throw Error('请检查任务分支状态后重新发布')
+    }
     if (!state.spaces.includes(space)) throw Error('工作空间已更新，请重新发布')
     const job: Job = {
-      ...mission, git, space: structuredClone(space), engines: resolveTeam(space, mission.directProject),
+      ...mission, git, space: structuredClone(space), engines,
       id: randomUUID(), version: 0, created: Date.now(),
-      stage: 'planning', phase: 'planning', sources: snapshot({ ...mission, space }),
+      stage: 'planning', phase: 'planning', sources,
       plan: '', steps: [], logs: [], messages: [], review: '', error: '', revisions: 0
     }
     state.jobs.unshift(job)
@@ -155,7 +249,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     return job.id
   }
 
-  function decide({ id, version, action, note, assignments, engines }: Decision) {
+  async function decide({ id, version, action, note, assignments, engines }: Decision) {
     const job = state.jobs.find(j => j.id === id)
     if (!job || job.version !== version) throw Error('任务状态已变化，请检查最新进度')
     if (job.phase === 'done' || job.phase === 'cancelled') {
@@ -163,6 +257,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       state.jobs = state.jobs.filter(j => j !== job)
       return persist()
     }
+    job.space.projects.forEach(ensureIdle)
     if (action === 'pause' || action === 'cancel') {
       if (action === 'pause' && !running(job)) throw Error('当前任务未运行')
       const runner = active.get(id)
@@ -173,9 +268,10 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       return persist()
     }
     if (running(job)) throw Error('请先暂停任务')
+    job.space.projects.forEach(p => ensureTaskAccess(p, false, job))
     if (action === 'accept' && job.phase === 'acceptance') {
-      finish(job)
       job.error = ''
+      await finish(job)
       return persist()
     }
     const pending = assignments && job.stage === 'executing' && action === 'continue'
@@ -214,5 +310,5 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     active.forEach(c => c.abort())
     active.clear()
   })
-  return { state, save, start, decide, configure }
+  return { state, save, start, decide, configure, gitAction }
 }
