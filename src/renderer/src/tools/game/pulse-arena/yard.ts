@@ -1,11 +1,11 @@
-import { blocks } from '@shared/pulseArena'
+import { blocks, height, width } from '@shared/pulseArena'
 import { Mesh, type V } from './mesh'
 
 export function yard() {
   const m = new Mesh()
   const box = m.box.bind(m)
   const ivory = 0xead8b2, iron = 0x3e4949, teal = 0x34767b, coal = 0x242c30
-  box(18,13,-.15,50,40,.3,0xcbbca3,1)
+  box(width/2,height/2,-.15,width+14,height+14,.3,0xcbbca3,1)
   function arch(base:number,r:number,depth:number) {
     for (let i=0;i<19;i++) {
       const angle=(i+.5)*Math.PI/19
@@ -60,7 +60,7 @@ export function yard() {
       continue
     }
     const wall = kind==='wall'
-    const plaster = wall ? 0xc9ad86 : x===18 ? 0xdbc3a2 : x<18 ? 0xe5cda6 : 0xd8bea1
+    const plaster = wall ? 0xc9ad86 : x===width/2 ? 0xdbc3a2 : x<width/2 ? 0xe5cda6 : 0xd8bea1
     box(x,y,z/2,w,h,z,plaster,4)
     box(x,y,.36,w+.035,h+.035,.72,wall ? 0x908579 : 0x637674,4)
     box(x,y,z-.22,w+.18,h+.18,.16,ivory,4)
@@ -103,9 +103,9 @@ export function yard() {
       box(x,y,z+.38,w-.26,h-.22,.64,plaster,4)
     }
   }
-  for (let i=0;i<14;i++) {
+  for (let i=0;i*3<=width+3;i++) {
     const z = 6+Math.sin(i*17)*2
-    for (const y of [-5,31]) {
+    for (const y of [-5,height+5]) {
       box(i*3,y,z/2,3.1,5,z,0xd2bea2,4)
       box(i*3,y,z,3.25,5.1,.24,ivory)
     }
