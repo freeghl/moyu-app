@@ -1,9 +1,10 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
-import type { AgentEngine } from '../../shared/agent'
+import type { AgentCliStatus, AgentEngine } from '../../shared/agent'
+import { templates } from '../../shared/agentEngines'
 import { agentEnvironment, expandArgs, extract } from './agentProtocol'
 
 const win = process.platform === 'win32'
@@ -44,8 +45,62 @@ export function resolveProgram(name: string): string[] {
   return [node, target]
 }
 
+export async function cliStatus(id: string): Promise<AgentCliStatus> {
+  const template = templates.find(item => item.id === id)
+  if (!template) throw Error('仅支持检测内置 CLI')
+  const [exe, ...prefix] = resolveProgram(template.command)
+  function read(...args: string[]) {
+    return new Promise<{ text: string; code?: number }>(resolve => {
+      const child = execFile(exe, prefix.concat(args), {
+        cwd: homedir(), windowsHide: true, timeout: 30000, maxBuffer: 256 * 1024, encoding: 'utf8'
+      }, (err, stdout, stderr) => {
+        resolve({ text: (stdout || stderr).trim(), code: !err ? 0 : typeof err.code === 'number' ? err.code : undefined })
+      })
+      child.stdin?.end()
+    })
+  }
+  const version = await read('--version')
+  const status: AgentCliStatus = {}
+  if (version.code !== 0) return status
+  status.version = version.text.match(/\b\d+\.\d+\.\d+(?:-[\w.-]+)?/)?.[0]
+  if (id === 'claude') {
+    const auth = await read('auth', 'status', '--json')
+    try {
+      const data = JSON.parse(auth.text)
+      if (typeof data.loggedIn === 'boolean') status.loggedIn = data.loggedIn
+    } catch { /* Older versions may not support JSON status. */ }
+  } else if (id === 'codex') {
+    const auth = await read('login', 'status')
+    if (auth.code === 0) status.loggedIn = true
+    else if (/not logged in/i.test(auth.text)) status.loggedIn = false
+  } else if (id === 'agy') {
+    const help = await read('login', '--help')
+    if (help.text.includes('--status')) {
+      const auth = await read('login', '--status')
+      if (auth.code === 0 || auth.code === 1) status.loggedIn = auth.code === 0
+    }
+  }
+  if ((id === 'agy' && status.loggedIn) || id === 'opencode') {
+    const result = await read('models')
+    if (result.code === 0) {
+      status.models = result.text.split(/\r?\n/).map(line => line.split('\t')[0].trim())
+        .filter(name => /^[\w./:@-]+$/.test(name)).slice(0, 200)
+    }
+  }
+  return status
+}
+
+export function stopCli(child: ChildProcess) {
+  if (win && child.pid && child.exitCode === null) {
+    const killer = spawn(join(process.env.SystemRoot || 'C:\\Windows', 'System32/taskkill.exe'),
+      ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    killer.on('error', () => child.kill())
+    killer.on('close', () => child.kill())
+  } else child.kill()
+}
+
 export async function callCli(config: AgentEngine, prompt: string, signal: AbortSignal,
-  emit: (text: string) => void, project?: string, observe?: (data: unknown) => void) {
+  emit: (text: string) => void, project?: string, observe?: (data: unknown) => void, activity?: () => void) {
   const [exe, ...prefix] = resolveProgram(config.command)
   const env = agentEnvironment(config.env, process.env)
   const temp = await mkdtemp(join(tmpdir(), 'moyu-agent-'))
@@ -59,22 +114,16 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
       let out = ''
       let err = ''
       let failure: Error | undefined
-      function stop() {
-        if (win && child.pid && child.exitCode === null) {
-          const killer = spawn(join(process.env.SystemRoot || 'C:\\Windows', 'System32/taskkill.exe'),
-            ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-          killer.on('error', () => child.kill())
-          killer.on('close', () => child.kill())
-        } else child.kill()
-      }
+      const stop = () => stopCli(child)
       signal.addEventListener('abort', stop, { once: true })
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
         if (failure) return
+        activity?.()
         out += chunk
         if (out.length > 1000000) {
           failure = Error('CLI 输出超过 100 万字符')
           stop()
-        } else if (!['claude', 'gemini', 'codex'].includes(config.id)) emit(chunk)
+        } else if (config.input !== 'agy' && !['claude', 'gemini', 'codex'].includes(config.id)) emit(chunk)
       })
       child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
         err = (err + chunk).slice(-1200)
@@ -91,10 +140,22 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
         else reject(Error(config.name + ' 退出 ' + code + ' ' + (err || out.slice(-500))))
       })
       child.stdin.on('error', () => { /* Some commands close stdin after reading one line. */ })
-      child.stdin.end(config.input === 'stdin' ? prompt : '')
+      child.stdin.end(config.input === 'agy'
+        ? JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n'
+        : config.input === 'stdin' ? prompt : '')
     })
     if (config.args.some(arg => arg.includes('{output}'))) return await readFile(output, 'utf8')
     if (config.output === 'stream') {
+      if (config.input === 'agy') {
+        for (const line of raw.split(/\r?\n/)) {
+          if (!line.trim()) continue
+          const event = JSON.parse(line)
+          if (event.event !== 'result') continue
+          if (event.result?.status !== 'SUCCESS') throw Error(event.result?.error || 'Antigravity 执行失败')
+          return extract(line, config.field)
+        }
+        throw Error('Antigravity 未返回最终结果')
+      }
       return raw.split(/\r?\n/).filter(s => s.trim()).map(s => extract(s, config.field, true)).join('')
     }
     return raw

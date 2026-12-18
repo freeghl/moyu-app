@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import type { AgentEngine, AgentState } from '@shared/agent'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import type { AgentCliStatus, AgentEngine, AgentState, AgentSubscription, SubscriptionProvider } from '@shared/agent'
 import { blankEngine, templates } from '@shared/agentEngines'
 import { useAiStore } from '@/stores/aiStore'
 import { useAi } from '@/utils/useAi'
@@ -18,6 +18,53 @@ const busy = ref(false)
 const removing = ref('')
 const kinds = { cli: '本地 CLI', api: '全局 API', http: '自定义 HTTP' }
 const profile = computed(() => ai.enabledProfiles.find(p => p.id === draft.value?.profile))
+
+const checks = ref<Record<string, AgentCliStatus | undefined>>({})
+const loginCommands: Record<string, string> = { codex: 'codex login', agy: 'agy login', claude: 'claude auth login' }
+function detectCli() {
+  checks.value = {}
+  const current = checks.value
+  for (const item of templates) {
+    if (!props.state.available.includes(item.id)) continue
+    api.cliStatus(item.id).catch(() => ({})).then(result => {
+      current[item.id] = result
+    })
+  }
+}
+
+const subscriptions = ref<{
+  id: SubscriptionProvider; name: string; loading: boolean; data?: AgentSubscription; updated?: string
+}[]>([
+  { id: 'codex', name: 'Codex', loading: false },
+  { id: 'agy', name: 'Antigravity', loading: false }
+])
+function modelList(id: string) {
+  return checks.value[id]?.models ?? subscriptions.value.find(s => s.id === id)?.data?.models ?? []
+}
+const resetTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+const percent = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
+function refreshSubscriptions() {
+  for (const item of subscriptions.value) {
+    if (item.loading) continue
+    item.loading = true
+    api.subscription(item.id).then(data => {
+      item.data = data
+      item.updated = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    }).catch(() => {
+      item.data = { windows: [], error: '查询失败，请重试' }
+    }).finally(() => { item.loading = false })
+  }
+}
+let timer: number
+const list = ref<HTMLElement>()
+onMounted(() => {
+  detectCli()
+  refreshSubscriptions()
+  timer = window.setInterval(() => {
+    if (!document.hidden && list.value?.getClientRects().length) refreshSubscriptions()
+  }, 300000)
+})
+onUnmounted(() => window.clearInterval(timer))
 
 function edit(source = blankEngine(), copy = false) {
   draft.value = JSON.parse(JSON.stringify(source))
@@ -42,6 +89,10 @@ async function manage(action: Parameters<typeof api.configure>[0], config?: Agen
   status.value = action === 'test' ? '测试中，最多等待 60 秒…' : ''
   try {
     const result = await api.configure(action, config ? JSON.parse(JSON.stringify(config)) : draft.value ? current() : undefined)
+    if (action === 'scan') {
+      detectCli()
+      refreshSubscriptions()
+    }
     if (typeof result === 'string') {
       status.value = result
       if (action === 'save') draft.value = undefined
@@ -90,6 +141,7 @@ async function browse() {
         <div class="row"><button type="button" @click="browse">浏览本机</button><p>支持原生程序及常见 npm .cmd 启动器</p></div>
         <label>输入方式<select v-model="draft.input">
           <option value="stdin">标准输入（推荐）</option><option value="argument">启动参数中的 {prompt}</option>
+          <option value="agy">Antigravity 流式 JSON</option>
         </select></label>
         <label>启动参数 · 每行一个，空参数填 ""<textarea v-model="args" rows="5" spellcheck="false" placeholder="exec&#10;--json&#10;-"></textarea></label>
         <p>{prompt} 代表任务全文，{cwd} 代表工作目录，{output} 让工作台从临时结果文件读取回复。参数输入可能在进程列表中暴露任务内容。</p>
@@ -149,9 +201,41 @@ async function browse() {
       <h3>本地 CLI 模板</h3>
       <div class="columns templates">
         <section v-for="item in templates" :key="item.id" class="lane">
-          <strong>{{ item.name }}</strong>
-          <p :class="{ detected: state.available.includes(item.id) }">{{ state.available.includes(item.id) ? '已检测到程序' : '未在 PATH 找到' }}</p>
+          <div class="row"><strong>{{ item.name }}</strong><small v-if="checks[item.id]?.version">v{{ checks[item.id]?.version }}</small></div>
+          <p v-if="!state.available.includes(item.id)">未在 PATH 找到</p>
+          <p v-else-if="!checks[item.id]">正在检测…</p>
+          <p v-else-if="checks[item.id]?.loggedIn === false" class="warn">未登录 · <code>{{ loginCommands[item.id] }}</code></p>
+          <p v-else-if="checks[item.id]?.loggedIn" class="detected">已登录</p>
+          <p v-else-if="!checks[item.id]?.version">已找到程序，版本检测失败</p>
+          <p v-else>已安装 · 登录状态未知</p>
+          <details v-if="modelList(item.id).length">
+            <summary>模型列表 · {{ modelList(item.id).length }}</summary>
+            <div class="model-list"><code v-for="model in modelList(item.id)" :key="model">{{ model }}</code></div>
+          </details>
           <button @click="edit(item,true)">复制并自定义</button>
+        </section>
+      </div>
+      <header ref="list">
+        <h3>订阅用量</h3>
+        <button :disabled="subscriptions.some(s => s.loading)" @click="refreshSubscriptions">刷新用量</button>
+      </header>
+      <div class="columns" aria-live="polite">
+        <section v-for="item in subscriptions" :key="item.id" class="lane subscription">
+          <div class="row">
+            <strong>{{ item.name }}</strong>
+            <span v-if="item.data?.plan" class="badge">{{ item.data.plan }}</span>
+            <small v-if="item.loading">查询中…</small>
+            <small v-else-if="item.data?.windows.length">{{ item.updated }} 更新</small>
+          </div>
+          <p v-if="!item.loading && !item.data?.windows.length">{{ item.data?.error || '当前账号未返回订阅额度' }}</p>
+          <div v-for="(quota, i) in item.data?.windows" :key="i">
+            <div class="row">
+              <span>{{ quota.label }}</span>
+              <strong>剩余 {{ percent.format(quota.remaining) }}%</strong>
+            </div>
+            <progress :aria-label="quota.label + '剩余额度'" :value="quota.remaining" max="100" />
+            <small v-if="quota.resetsAt">{{ resetTime.format(quota.resetsAt) }} 重置</small>
+          </div>
         </section>
       </div>
       <header><h3>全局 API · {{ ai.enabledProfiles.length }}</h3><button @click="openConfig">管理模型</button></header>

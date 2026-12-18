@@ -158,18 +158,25 @@ export async function openWorkbench(notify: (state: AgentState) => void,
             next!.contextRequest ? '分配补充上下文' : next!.task))
         persist()
         const timer = setTimeout(() => control.abort(), 300000)
+        const activity = () => {
+          if (!control.signal.aborted) timer.refresh()
+        }
         try {
           let last = 0
           const raw = await runAgent(config, prompt, control.signal, chunk => {
             if (active.get(job.id) !== control) return
+            if (chunk) activity()
             job.output = (job.output + chunk).slice(-16000)
             if (Date.now() - last >= 120) {
               last = Date.now()
               output({ id: job.id, output: job.output })
             }
           }, direct ? job.space.projects[job.directProject!] : undefined, data => {
-            if (active.get(job.id) === control) recordUsage(call, data)
-          })
+            if (active.get(job.id) !== control) return
+            activity()
+            recordUsage(call, data)
+          }, activity)
+          clearTimeout(timer)
           if (active.get(job.id) !== control) return
           control.signal.throwIfAborted()
           if (!job.output) job.output = raw.slice(-16000)
@@ -182,7 +189,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       }
     } catch (error) {
       if (active.get(job.id) !== control) return
-      job.error = control.signal.aborted ? '调用超过 5 分钟' : String(error)
+      job.error = control.signal.aborted ? 'Agent 连续 5 分钟无输出，已停止本次调用' : String(error)
       if (job.phase !== 'acceptance') job.phase = 'failed'
       log(job, job.error)
     } finally {

@@ -5,6 +5,8 @@ import { writeFile } from 'node:fs/promises'
 import type { GitRequest, AgentEngine, Decision, Mission, Workspace } from '../../shared/agent'
 import { validateEngine } from '../services/agentProtocol'
 import { runAgent } from '../services/agentRunner'
+import { readSubscription } from '../services/agentSubscription'
+import { cliStatus } from '../services/agentCli'
 import { workspaceGit } from '../services/agentGit'
 import { openWorkbench } from '../services/agentService'
 import { windowService } from '../services/windowService'
@@ -36,6 +38,15 @@ export function registerAgentIpc() {
     return space ? workspaceGit(space.projects) : []
   })
   ipcMain.handle('agents:load', async event => (await service(event)).state)
+  ipcMain.handle('agents:cli-status', async (event, id: string) => {
+    await service(event)
+    return cliStatus(id)
+  })
+  ipcMain.handle('agents:subscription', async (event, provider: string) => {
+    await service(event)
+    if (provider !== 'codex' && provider !== 'agy') throw Error('不支持此订阅')
+    return readSubscription(provider)
+  })
   ipcMain.handle('agents:configure', async (event, action: string, input: AgentEngine) => {
     const workbench = await service(event)
     const parent = windowService.getMainWindow()!

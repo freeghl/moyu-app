@@ -12,6 +12,8 @@ function subscribe<T>(channel: string, callback: (payload: T) => void): () => vo
 
 const api: AppAPI = {
   agents: {
+    cliStatus: id => ipcRenderer.invoke('agents:cli-status', id),
+    subscription: provider => ipcRenderer.invoke('agents:subscription', provider),
     gitAction: input => ipcRenderer.invoke('agents:git-action', input),
     git: id => ipcRenderer.invoke('agents:git', id),
     configure: (action, engine) => ipcRenderer.invoke('agents:configure', action, engine),

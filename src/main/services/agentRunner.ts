@@ -23,13 +23,13 @@ export function engineById(id: string, engines: AgentEngine[]): AgentEngine {
 }
 
 export async function runAgent(config: AgentEngine, prompt: string, signal: AbortSignal,
-  emit: (text: string) => void, project?: string, observe?: (data: unknown) => void) {
+  emit: (text: string) => void, project?: string, observe?: (data: unknown) => void, activity?: () => void) {
   signal.throwIfAborted()
   let result = ''
   if (config.kind === 'cli') {
     if (project && realpathSync.native(project) !== project) throw Error('项目路径已发生变化')
     const direct = project && templates.some(t => t.id === config.id)
-    result = await callCli(direct ? { ...config, args: projectArgs(config.id) } : config, prompt, signal, emit, project, observe)
+    result = await callCli(direct ? { ...config, args: projectArgs(config.id) } : config, prompt, signal, emit, project, observe, activity)
   } else if (config.kind === 'http') {
     const stream = config.output === 'stream'
     const text = await aiClientService.agentHttp(config.profile, httpBody(config.body, prompt), signal,
@@ -65,6 +65,6 @@ export async function runAgent(config: AgentEngine, prompt: string, signal: Abor
   }
   if (!result.trim()) throw Error('未收到有效输出，请检查输入方式、输出协议和结果字段')
   const answer = config.output === 'json' ? extract(result, config.field) : result
-  if (['claude', 'gemini', 'codex'].includes(config.id)) emit(answer)
+  if (config.input === 'agy' || ['claude', 'gemini', 'codex'].includes(config.id)) emit(answer)
   return answer
 }

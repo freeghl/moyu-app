@@ -1,0 +1,135 @@
+import { spawn } from 'node:child_process'
+import { homedir } from 'node:os'
+import type { AgentSubscription, SubscriptionProvider } from '../../shared/agent'
+import { resolveProgram, stopCli } from './agentCli'
+
+type Windows = AgentSubscription['windows']
+function add(windows: Windows, label: string, remaining: number, resetsAt: number) {
+  if (!Number.isFinite(remaining)) return
+  windows.push({
+    label, remaining: Math.max(0, Math.min(100, remaining)),
+    resetsAt: resetsAt > 0 && Number.isFinite(new Date(resetsAt).getTime()) ? resetsAt : undefined
+  })
+}
+
+interface CodexLimits {
+  limitId?: string
+  planType?: string
+  primary?: { usedPercent: number; windowDurationMins?: number; resetsAt: number }
+  secondary?: CodexLimits['primary']
+  individualLimit?: { remainingPercent: number; resetsAt: number }
+}
+
+function codexLimits(result: { rateLimitsByLimitId?: { codex?: CodexLimits }; rateLimits?: CodexLimits }): AgentSubscription {
+  const limits = result.rateLimitsByLimitId?.codex ?? result.rateLimits
+  const windows: Windows = []
+  if (!limits || limits.limitId && limits.limitId !== 'codex') return { windows }
+  const plan = typeof limits.planType === 'string' ? limits.planType : undefined
+  for (const key of ['primary', 'secondary'] as const) {
+    const item = limits[key]
+    if (!item || !Number.isFinite(item.usedPercent)) continue
+    const mins = item.windowDurationMins ?? (key === 'secondary' ? 10080 : plan === 'free' || plan === 'go' ? 43200 : 300)
+    const label = mins === 10080 ? '每周' : mins === 43200 ? '每月' :
+      mins % 1440 === 0 ? mins / 1440 + ' 天' : mins % 60 === 0 ? mins / 60 + ' 小时' : mins + ' 分钟'
+    add(windows, label, 100 - item.usedPercent, item.resetsAt * 1000)
+  }
+  const monthly = limits.individualLimit
+  if (monthly) add(windows, '个人月度额度', monthly.remainingPercent, monthly.resetsAt * 1000)
+  return { windows, plan }
+}
+
+function agyLimits(raw: string): AgentSubscription {
+  const data = JSON.parse(raw)
+  const windows: Windows = []
+  if (data.status !== 'SUCCESS') throw Error()
+  for (const group of data.command.data.groups) {
+    for (const bucket of group.buckets ?? []) {
+      if (!Number.isFinite(bucket.remaining_fraction)) continue
+      const family = group.name?.trim().replace(/ models$/i, '') || bucket.id
+      const period = bucket.window === 'weekly' ? '每周' : bucket.window === '5h' ? '5 小时' : bucket.name || bucket.window || ''
+      add(windows, [family, period].join(' ').trim(), bucket.remaining_fraction * 100, Date.parse(bucket.reset_time))
+    }
+  }
+  return { windows }
+}
+
+function query(provider: SubscriptionProvider): Promise<AgentSubscription> {
+  let program: string[]
+  try { program = resolveProgram(provider) } catch {
+    return Promise.resolve({ windows: [], error: '未找到可用的 ' + provider + ' 命令' })
+  }
+  const [exe, ...prefix] = program
+  const codex = provider === 'codex'
+  const args = codex ? ['app-server'] : ['usage', '--json']
+  return new Promise(resolve => {
+    const child = spawn(exe, prefix.concat(args), { windowsHide: true, cwd: homedir(), stdio: ['pipe', 'pipe', 'ignore'] })
+    const failure = { windows: [], error: codex ? '无法读取额度，请检查 Codex 登录状态' : '请检查 Google 登录状态及 agy 版本（需 1.5.22+）' }
+    let done = false
+    let buffer = ''
+    let quota: AgentSubscription | undefined
+    let models: string[] | undefined
+    const timer = setTimeout(() => finish(quota ?? { windows: [], error: '查询超时，请重试' }), 30000)
+    function finish(value: AgentSubscription) {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (child.pid && child.exitCode === null && !child.signalCode) {
+        child.stdin.end()
+        const shutdown = setTimeout(() => {
+          if (child.exitCode === null && !child.signalCode) stopCli(child)
+        }, 1000)
+        child.once('close', () => clearTimeout(shutdown))
+      }
+      resolve(models ? { ...value, models } : value)
+    }
+    function send(message: object) {
+      child.stdin.write(JSON.stringify(message) + '\n')
+    }
+    child.on('error', () => finish(failure))
+    child.stdin.on('error', () => finish(failure))
+    child.on('close', code => {
+      if (done) return
+      try { finish(!codex && code === 0 ? agyLimits(buffer) : failure) }
+      catch { finish(failure) }
+    })
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      if (done) return
+      buffer += chunk
+      if (buffer.length > 1024 * 1024) return finish(failure)
+      if (!codex) return
+      // Codex app-server uses newline-delimited JSON-RPC over stdio.
+      const lines = buffer.split('\n')
+      buffer = lines.pop()!
+      for (const line of lines) {
+        if (!line.trim()) continue
+        try {
+          const msg = JSON.parse(line)
+          if (msg.id === 1) {
+            if (msg.error) return finish(failure)
+            send({ method: 'initialized' })
+            send({ method: 'account/rateLimits/read', id: 2, params: null })
+            send({ method: 'model/list', id: 3, params: { limit: 100 } })
+          } else if (msg.id === 2) {
+            quota = msg.result ? codexLimits(msg.result) : failure
+          } else if (msg.id === 3) {
+            const entries = msg.result?.data
+            models = Array.isArray(entries) ? entries.map(entry => entry?.model ?? entry?.id)
+              .filter(name => typeof name === 'string' && name.length <= 120) : []
+          }
+          if (quota && models) return finish(quota)
+        } catch { return finish(failure) }
+      }
+    })
+    if (codex) send({ method: 'initialize', id: 1, params: { clientInfo: { name: 'moyu', version: '1.0' } } })
+    else child.stdin.end()
+  })
+}
+
+const pending = new Map<SubscriptionProvider, Promise<AgentSubscription>>()
+export function readSubscription(provider: SubscriptionProvider) {
+  const current = pending.get(provider)
+  if (current) return current
+  const request = query(provider).finally(() => pending.delete(provider))
+  pending.set(provider, request)
+  return request
+}

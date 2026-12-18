@@ -9,7 +9,7 @@ export function validateEngine(input: AgentEngine): AgentEngine {
     env: [], profile: '', body: '', output, field: field.trim() }
   if (kind === 'cli') {
     if (typeof command !== 'string' || !command.trim() || !Array.isArray(args) ||
-        args.some(a => typeof a !== 'string' || a.includes('\0')) || !['stdin','argument'].includes(source)) {
+        args.some(a => typeof a !== 'string' || a.includes('\0')) || !['stdin','argument','agy'].includes(source)) {
       throw Error('请选择程序，每个参数应为一个字符串')
     }
     if (args.some(a => a.includes('{prompt}')) !== (source === 'argument')) {

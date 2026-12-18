@@ -11,16 +11,22 @@ function template(id: string, name: string, args: string[], field = ''): AgentEn
   return { ...blankEngine(), id, name, command: id, args, output: field ? (id === 'opencode' ? 'stream' : 'json') : 'text', field }
 }
 
-export const templates = [
+function agyArgs(mode: 'plan' | 'accept-edits') {
+  return ['--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands', '--mode', mode]
+}
+
+export const templates: AgentEngine[] = [
   template('claude', 'Claude Code', ['-p', '--safe-mode', '--tools', '', '--no-session-persistence', '--output-format', 'json'], 'result'),
   template('codex', 'Codex', ['exec', '--ignore-user-config', '--ephemeral', '--skip-git-repo-check',
     '--sandbox', 'read-only', '--disable', 'shell_tool', '--disable', 'unified_exec', '--json', '--output-last-message', '{output}', '-']),
   template('gemini', 'Gemini CLI', ['-p', '请按标准输入中的要求作答', '--approval-mode', 'plan', '-o', 'json'], 'response'),
+  { ...template('agy', 'Antigravity', agyArgs('plan'), 'result.response'), input: 'agy', output: 'stream' },
   template('opencode', 'OpenCode', ['run', '--pure', '--agent', 'plan', '--format', 'json'], 'part.text')
 ]
 
 export function projectArgs(id: string) {
   switch (id) {
+    case 'agy': return agyArgs('accept-edits')
     case 'claude': return ['-p', '--permission-mode', 'acceptEdits', '--no-session-persistence', '--output-format', 'json']
     case 'codex': return ['exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'workspace-write',
       '--json', '--output-last-message', '{output}', '-']

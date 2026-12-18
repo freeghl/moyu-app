@@ -13,6 +13,7 @@ export function recordUsage(call: Usage, payload: unknown) {
   if (!payload || typeof payload !== 'object') return
   type Counters = Record<string, unknown>
   const event = payload as {
+    event?: string; result?: { usage?: Counters }
     type?: string; usage?: Counters; message?: { usage?: Counters }
     part?: { tokens?: Counters & { cache?: Counters } }
     stats?: { models?: Record<string, { tokens?: Counters }> }
@@ -33,7 +34,7 @@ export function recordUsage(call: Usage, payload: unknown) {
     return
   }
   const step = event.type === 'step_finish' ? event.part?.tokens : undefined
-  const usage = step ?? event.usage ?? event.message?.usage
+  const usage = step ?? event.usage ?? event.message?.usage ?? (event.event === 'result' ? event.result?.usage : undefined)
   if (!usage) return
   const input = count(usage.prompt_tokens ?? usage.input_tokens ?? usage.input)
   const output = count(usage.completion_tokens ?? usage.output_tokens ?? usage.output)

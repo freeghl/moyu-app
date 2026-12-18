@@ -4,7 +4,7 @@ export interface AgentEngine {
   kind: 'cli' | 'http' | 'api'
   command: string
   args: string[]
-  input: 'stdin' | 'argument'
+  input: 'stdin' | 'argument' | 'agy'
   env: string[]
   profile: string
   body: string
@@ -162,7 +162,23 @@ export interface AgentState {
   available: string[]
 }
 
+export type SubscriptionProvider = 'codex' | 'agy'
+export interface AgentSubscription {
+  models?: string[]
+  plan?: string
+  windows: { label: string; remaining: number; resetsAt?: number }[]
+  error?: string
+}
+
+export interface AgentCliStatus {
+  version?: string
+  loggedIn?: boolean
+  models?: string[]
+}
+
 export interface AgentAPI {
+  cliStatus(id: string): Promise<AgentCliStatus>
+  subscription(provider: SubscriptionProvider): Promise<AgentSubscription>
   gitAction(input: GitRequest): Promise<{ info: GitInfo; diff?: string }>
   git(spaceId: string): Promise<ProjectGit[]>
   configure(action: 'save' | 'remove' | 'scan' | 'test' | 'export' | 'import', engine?: AgentEngine): Promise<string | AgentEngine>
