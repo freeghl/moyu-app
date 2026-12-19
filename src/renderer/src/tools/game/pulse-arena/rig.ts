@@ -41,6 +41,8 @@ function loadout(source:T.Group,parent:T.Group,first:boolean,flashMaterial:T.Mat
   const knuckle=claw.getObjectByName('Claw_Index2')!
   const fingertip=claw.getObjectByName('Claw_Index3')!
   const extend=new T.Quaternion().setFromUnitVectors(fingertip.position.clone().normalize(),new V(1,0,0))
+  // 模型末节从 (25,-13,-9) 弯向 (14,-24,-16)，伸指时沿中节方向展开。
+  const extendTip=new T.Quaternion().setFromUnitVectors(new V(-11,-11,-7).normalize(),fingertip.position.clone().normalize())
   instance(source,rifle,'Carbine')
   const mag=instance(source,rifle,'Magazine')
   mag.rotation.y=-.12
@@ -72,8 +74,8 @@ function loadout(source:T.Group,parent:T.Group,first:boolean,flashMaterial:T.Mat
       const catchBlade=ramp(.17,.236)-ramp(.236,.339)
       const show=ramp(.26,.411)-ramp(.66,.795)
       knuckle.quaternion.identity().slerp(extend,release)
-      fingertip.rotation.z=-.45*release
-      blade.position.x=.026*slide
+      fingertip.quaternion.identity().slerp(extendTip,.82*release)
+      blade.position.x=.028*slide
       blade.rotation.x=2*Math.PI*flick
       // 先翻掌拨刀，接柄时顺势下沉，再抬到视线右侧。
       wrist.position.set((first ? .438-.095*show:.41-.042*show)+cut*.16+.025*release,
@@ -81,17 +83,19 @@ function loadout(source:T.Group,parent:T.Group,first:boolean,flashMaterial:T.Mat
         (first?-.131:-.25)+bob+.118*lift+.074*show+cut*.095-.071*catchBlade)
       wrist.rotation.set(1.31-cut*.86,-.239+cut*.149,-.098-cut*.872,'ZYX')
       // 刀面法线沿食指轴。接稳后转向镜头，停留时只轻微摆动。
-      palm.setFromEuler(new T.Euler(.16+.15*show+.04*turn,-.62+.1*show,
-        -1.99-.49*show+.07*turn,'ZYX'))
+      palm.setFromEuler(new T.Euler(.32+.12*show+.04*turn,-.54+.08*show,
+        -1.68-.47*show+.07*turn,'ZYX'))
       wrist.quaternion.slerp(palm,lift)
       fingers.forEach(([base,middle,tip,pad],i)=>{
-        base.rotation.set(0,.065*i*release,-.55*open(.026))
-        middle.rotation.z=-(.96-i*.025)*release
-        tip.rotation.z=-(1.04-i*.045)*open(.006)
-        pad.rotation.z=-.59*open(0)
+        // 模型已是握柄姿势，松开时保留指节内弯，靠小指一侧稍晚展开。
+        const delay=.006*i
+        base.rotation.set(0,.027*i*release,.52*open(.026+delay))
+        middle.rotation.z=(.53-i*.035)*open(.018+delay)
+        tip.rotation.z=(.46-i*.065)*open(.006+delay)
+        pad.rotation.z=(.23-i*.035)*open(delay)
       })
-      thumb.rotation.set(0,-.65*lift-.21*show,-.48*lift+.34*show)
-      thumbTip.rotation.y=-.31*show
+      thumb.rotation.set(0,-.24*release-.12*show,-.19*release+.06*show)
+      thumbTip.rotation.y=-.11*release-.08*show
       elbow.set(-1,.12,-.12).applyQuaternion(wrist.quaternion)
       elbow.y+=.31*lift
       elbow.x-=.37+.22*show

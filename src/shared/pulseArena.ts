@@ -29,12 +29,12 @@ export const keys = { KeyW: 1, KeyS: 2, KeyA: 4, KeyD: 8, fire: 16, KeyR: 32, Sh
 export const tapKeys = keys.fire|keys.Space|keys.KeyR|keys.Digit1|keys.Digit3|keys.KeyF
 export const swingTicks = 23
 export const inspectTicks = (knife:boolean) => knife ? 190 : 130
-export type Control = { mask: number; yaw: number; tilt: number }
+export type Control = { mask: number; yaw: number; tilt: number; seq?: number }
 
 function spawn(side: number) {
   return {
     x: side ? width-3 : 3, y: side ? height-spawnY : spawnY, z: 0, vx: 0, vy: 0, vz: 0, yaw: side * Math.PI, tilt: 0,
-    hp: 100, flash: 0, hurt: 0, ammo: magazine, reserve: 90, reload: 0,
+    ack: 0, hp: 100, flash: 0, hurt: 0, ammo: magazine, reserve: 90, reload: 0,
     knife: false, swing: 0, inspect: 0, inspectHeld: false,
     kick: 0, burst: 0, crouch: 0, jumpHeld: false, headshot: false, stride: 0,
     hitX: 0, hitY: 0, hitZ: 0
@@ -76,36 +76,51 @@ export function muzzle(p: Pilot, offset=barrel.x): [number,number,number] {
   ]
 }
 
-function move(p: Pilot, other: Pilot, c: Control) {
+// 脚下取最高支撑面。房屋和边界始终阻挡，避免从高箱翻出地图。
+function surface(x: number, y: number) {
+  let top = 0
+  for (const [a,b,w,h,z,kind] of blocks) {
+    if (x+radius<=a || x-radius>=a+w || y+radius<=b || y-radius>=b+h) continue
+    if (kind==='wall' || kind==='house') return Infinity
+    top = Math.max(top,z)
+  }
+  return top
+}
+
+export const grounded = (p: Pilot) => p.vz===0 && p.z===surface(p.x,p.y)
+
+export function move(p: Pilot, other: Pilot, c: Control) {
+  if (c.seq !== undefined) p.ack = c.seq
   p.yaw = c.yaw
   p.tilt = c.tilt
   const forward = Number(!!(c.mask & keys.KeyW)) - Number(!!(c.mask & keys.KeyS))
   const right = Number(!!(c.mask & keys.KeyD)) - Number(!!(c.mask & keys.KeyA))
   p.crouch = Math.max(0,Math.min(1,p.crouch + (c.mask & keys.KeyC ? .16 : -.16)))
   const jump = !!(c.mask & keys.Space)
-  if (jump && !p.jumpHeld && !p.z) p.vz = 5.7
+  const floor = surface(p.x,p.y)
+  if (jump && !p.jumpHeld && p.z===floor && !p.vz) p.vz = 7.8
   p.jumpHeld = jump
   p.vz -= .36
-  p.z = Math.max(0,p.z+p.vz*.02)
-  if (!p.z) p.vz = 0
+  p.z = Math.max(floor,p.z+p.vz*.02)
+  if (p.z===floor) p.vz = 0
   const angle = c.yaw + Math.atan2(right, forward)
   const pace = !forward && !right ? 0 : p.crouch ? 1.7 : c.mask & keys.ShiftLeft ? 2.4 : 5.2
-  const friction = p.z ? .045 : .33
+  const friction = p.z===floor ? .33 : .045
   p.vx += (Math.cos(angle)*pace-p.vx)*friction
   p.vy += (Math.sin(angle)*pace-p.vy)*friction
   const free = (x: number, y: number) => Math.hypot(x-other.x,y-other.y) >= radius*2 &&
-    !blocks.some(([a,b,w,h]) => x+radius>a && x-radius<a+w && y+radius>b && y-radius<b+h)
+    surface(x,y)<=p.z
   const x = p.x+p.vx*.02, y = p.y+p.vy*.02
   if (free(x,p.y)) p.x = x
   else p.vx = 0
   if (free(p.x,y)) p.y = y
   else p.vy = 0
-  if (!p.z) p.stride += speed(p)*.02
+  if (grounded(p)) p.stride += speed(p)*.02
 }
 
 // 射线与长方体的首个交点。平行于某个面时单独处理，避免 0 / 0。
 function shoot(p: Pilot, q: Pilot) {
-  const spread = p.knife ? 0 : (p.z ? .065 : Math.max(0,speed(p)-1.8)*.008) + p.burst*.0006
+  const spread = p.knife ? 0 : (!grounded(p) ? .065 : Math.max(0,speed(p)-1.8)*.008) + p.burst*.0006
   const yaw = p.yaw+recoil(p)+(Math.random()-.5)*spread
   const tilt = p.tilt+p.kick+(Math.random()-.5)*spread
   const dx = Math.cos(yaw), dy = Math.sin(yaw), dz = Math.tan(tilt)
@@ -178,7 +193,8 @@ export function advance(game: Match, controls: Control[]) {
   }
   if (game.countdown) { game.countdown--; return }
   game.players.forEach((p,i) => {
-    move(p,game.players[1-i],controls[i])
+    const input = controls[i]
+    if (input.seq !== p.ack) move(p,game.players[1-i],input)
     if (p.flash) p.flash--
     if (p.hurt) p.hurt--
     p.kick = Math.max(0,p.kick-(p.flash ? .001 : .0035))

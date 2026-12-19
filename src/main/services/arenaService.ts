@@ -1,13 +1,15 @@
 import { createServer, Socket, type Server } from 'node:net'
-import { advance, goal, height, inspectTicks, swingTicks, tapKeys, magazine, match, reloadTicks, width, type ArenaEvent, type Control, type Match } from '@shared/pulseArena'
+import { advance, goal, height, inspectTicks, swingTicks, keys, magazine, match, reloadTicks, width, type ArenaEvent, type Control, type Match } from '@shared/pulseArena'
 import { addresses, addressIndex, decode, listenLines, makeCode, RoomDiscovery } from './lanRoom'
 
 const port = 43991
-const prefix = 'PULSE3 ROOM '
+const protocol = 'PULSE4 '
+const prefix = protocol+'ROOM '
 const bounded = (n: number, max: number) => Number.isInteger(n) && n >= 0 && n <= max
 
 function validControl(c: Control) {
-  return c && bounded(c.mask, 4095) && Number.isFinite(c.yaw) && Math.abs(c.yaw) <= 7 &&
+  return c && (c.seq === undefined || bounded(c.seq,Number.MAX_SAFE_INTEGER)) &&
+    bounded(c.mask, 4095) && Number.isFinite(c.yaw) && Math.abs(c.yaw) <= 7 &&
     Number.isFinite(c.tilt) && Math.abs(c.tilt) <= 1.38
 }
 
@@ -15,7 +17,8 @@ function validMatch(g: Match) {
   return g && bounded(g.countdown, 150) && bounded(g.pause, 100) && bounded(g.remaining,4500) &&
     Array.isArray(g.scores) && g.scores.length === 2 && g.scores.every(n => bounded(n, goal)) &&
     Array.isArray(g.players) && g.players.length === 2 && g.players.every(p =>
-      p && p.x > 0 && p.x < width && p.y > 0 && p.y < height &&
+      p && bounded(p.ack,Number.MAX_SAFE_INTEGER) &&
+      p.x > 0 && p.x < width && p.y > 0 && p.y < height &&
       [p.x,p.y,p.z,p.vx,p.vy,p.vz,p.yaw,p.tilt,p.crouch,p.kick,p.stride,p.hitX,p.hitY,p.hitZ].every(n => Number.isFinite(n) && Math.abs(n)<10000) &&
       typeof p.headshot === 'boolean' && typeof p.jumpHeld === 'boolean' &&
       typeof p.knife === 'boolean' && typeof p.inspectHeld === 'boolean' &&
@@ -30,8 +33,9 @@ export class ArenaRoom {
   private sockets = new Set<Socket>()
   private timer?: NodeJS.Timeout
   private closed = false
-  private controls = [0, Math.PI].map(yaw => ({ mask: 0, yaw, tilt: 0 }))
-  private taps = [0, 0]
+  private controls: Control[] = [0, Math.PI].map(yaw => ({ mask: 0, yaw, tilt: 0 }))
+  private pending: Control[][] = [[],[]]
+  private missed = [0,0]
 
   private discovery: RoomDiscovery
 
@@ -69,7 +73,7 @@ export class ArenaRoom {
       if (this.closed || this.peer || addressIndex(socket.remoteAddress ?? '') < 0) return socket.destroy()
       this.listen(socket, line => {
         if (socket !== this.peer) {
-          if (this.peer || line !== 'PULSE3 ' + code) return void socket.destroy()
+          if (this.peer || line !== protocol + code) return void socket.destroy()
           this.peer = socket
           this.discovery.stop()
           server.close()
@@ -103,7 +107,7 @@ export class ArenaRoom {
       if (game.scores.includes(goal)) return this.close()
       this.timer ??= setInterval(() => socket.write(JSON.stringify(this.controls[0]) + '\n'), 1000)
     })
-    socket.connect(port, address, () => socket.write('PULSE3 ' + code + '\n'))
+    socket.connect(port, address, () => socket.write(protocol + code + '\n'))
   }
 
   input(c: Control) {
@@ -113,20 +117,48 @@ export class ArenaRoom {
   }
 
   private update(i: number, c: Control) {
-    this.taps[i] |= c.mask & ~this.controls[i].mask & tapKeys
-    this.controls[i] = c
+    const queue = this.pending[i]
+    if (!this.server || c.seq === undefined) {
+      queue.length = 0
+      this.controls[i] = c
+      return
+    }
+    // 客机心跳可能重发最后一帧。每个编号只入队一次。
+    const last = queue.at(-1) ?? this.controls[i]
+    if (c.seq>(last.seq ?? 0) && queue.length<12) queue.push(c)
+  }
+
+  private nextControl(i: number): Control {
+    const input = this.pending[i].shift()
+    if (input) {
+      this.missed[i] = 0
+      this.controls[i] = input
+      return input
+    }
+    const last = this.controls[i]
+    if (last.seq === undefined) return last
+    // 短暂缺帧时等待输入，持续断流则松开按键，让角色自然落地。
+    if (++this.missed[i]<=3) return { ...last, mask:last.mask & keys.KeyF }
+    return { yaw:last.yaw, tilt:last.tilt, mask:0 }
   }
 
   private start(socket: Socket) {
     const game = match()
+    let due = performance.now()+20
     this.timer = setInterval(() => {
-      advance(game, this.controls.map((c,i) => ({ ...c, mask: c.mask | this.taps[i] })))
-      this.taps.fill(0)
+      // 与客户端使用相同的 20 ms 步长，避免定时器晚唤醒导致输入持续积压。
+      const now = performance.now()
+      if (now<due) return
+      due = Math.max(due,now-80)
+      while (due<=now && !game.scores.includes(goal)) {
+        advance(game, [this.nextControl(0),this.nextControl(1)])
+        due += 20
+      }
       this.emit({ type: 'frame', game })
       if (game.scores.includes(goal)) {
         clearInterval(this.timer)
         socket.end(JSON.stringify(game) + '\n', () => this.close())
       } else if (!socket.writableNeedDrain) socket.write(JSON.stringify(game) + '\n')
-    }, 20)
+    }, 10)
   }
 }

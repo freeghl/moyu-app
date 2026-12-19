@@ -1,4 +1,4 @@
-import { reloadTicks, speed, type Match } from '@shared/pulseArena'
+import { grounded, reloadTicks, speed, type Match } from '@shared/pulseArena'
 
 export function createSound() {
   const ctx = new AudioContext({ latencyHint: 'interactive' })
@@ -54,7 +54,7 @@ export function createSound() {
         play(3100,.17*v,.13,pan)
         play(1300,.21*v,.1,pan,.09)
       }
-      if (Math.floor(prev.stride/1.5)!==Math.floor(p.stride/1.5) && speed(p)>2.6 && !p.z) {
+      if (Math.floor(prev.stride/1.5)!==Math.floor(p.stride/1.5) && speed(p)>2.6 && grounded(p)) {
         play(620,.23*v,.15,pan)
         play(2700,.06*v,.12,pan,.033)
       }

@@ -115,6 +115,7 @@ export async function createView(canvas: HTMLCanvasElement) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias:true, powerPreference:'high-performance' })
   renderer.autoClear = false
   renderer.shadowMap.enabled = true
+  renderer.shadowMap.autoUpdate = false
   renderer.shadowMap.type = THREE.PCFShadowMap
   const scene = new THREE.Scene(), hands = new THREE.Scene()
   const cam = camera(1.46), gunCam = camera(1.65)
@@ -205,10 +206,26 @@ export async function createView(canvas: HTMLCanvasElement) {
   const {models,pose}=rigs(source,team,gunRoot)
   const tip = new THREE.Vector3()
 
+  let lastShadow = -Infinity, lastPaint = 0, sampleTime = 0, frames = 0, quality = 1
   function paint(game: Match,side: number,aim: Control,playing: boolean,t: number,flash=0,pending=false) {
     const width = canvas.clientWidth, height = canvas.clientHeight
     if (!width || !height) return
-    const scale = Math.min(devicePixelRatio,1920/width,1080/height)
+    const dt = t-lastPaint
+    lastPaint = t
+    if (!playing || dt>250) {
+      sampleTime = frames = 0
+      if (!playing) quality = 1
+    } else {
+      sampleTime += dt
+      frames++
+      if (sampleTime>=1500) {
+        const average = sampleTime/frames
+        if (average>20) quality = Math.max(.7,quality-.1)
+        else if (average<14) quality = Math.min(1,quality+.1)
+        sampleTime = frames = 0
+      }
+    }
+    const scale = Math.min(devicePixelRatio,1920/width,1080/height)*quality
     const w = Math.round(width*scale), h = Math.round(height*scale)
     if (canvas.width!==w || canvas.height!==h) renderer.setSize(w,h,false)
     const p = game.players[side]
@@ -255,6 +272,10 @@ export async function createView(canvas: HTMLCanvasElement) {
       for (let i=0;i<6;i++) bodies.tube([x,y,z],[x+.09*Math.sin(i*4),y+.09*Math.cos(i*4),z+.03*i],.013,0xffba59,.001,4,5)
     }
     updateMesh(actors,bodies)
+    if (t-lastShadow>=32) {
+      renderer.shadowMap.needsUpdate = true
+      lastShadow = t
+    }
     renderer.clear()
     renderer.render(scene,cam)
     if (playing && p.hp) {

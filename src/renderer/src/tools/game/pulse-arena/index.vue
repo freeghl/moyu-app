@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useTabStore } from '@/stores'
-import { advance, blocks, goal, height, keys, match, reloadTicks, speed, tapKeys, width, type Control, type Match } from '@shared/pulseArena'
+import { advance, blocks, goal, grounded, height, keys, match, move, reloadTicks, speed, tapKeys, width, type Control, type Match } from '@shared/pulseArena'
 import { createView } from './draw'
 import { createSound } from './sound'
 
 const api = window.api!.arena
 const tabs = useTabStore()
 const active = computed(() => tabs.activeTab?.toolId === 'pulse-arena')
+const arena = ref<HTMLElement>()
+const fullscreen = ref(false)
 const canvas = ref<HTMLCanvasElement>()
 const interfaces = ref<Awaited<ReturnType<typeof api.addresses>>>([])
 const address = ref('')
@@ -30,12 +32,13 @@ const clock = computed(() => {
   const seconds = Math.ceil(game.value.remaining/50)
   return Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0')
 })
-const spread = computed(() => 4+me.value.kick*90+speed(me.value)*1.1+(me.value.z ? 8 : 0))
+const spread = computed(() => 4+me.value.kick*90+speed(me.value)*1.1+(grounded(me.value) ? 0 : 8))
 let audio: ReturnType<typeof createSound> | undefined
 const loading = ref(true)
 let stopDiscovery: (()=>void) | undefined
 let view: Awaited<ReturnType<typeof createView>> | undefined
-let practiceTaps = 0
+let pendingTaps = 0
+let sequence = 0
 let pendingShot = false
 let shotTime = -Infinity
 const aim: Control = { mask: 0, yaw: 0, tilt: 0 }
@@ -64,11 +67,11 @@ function center() {
 }
 
 function send() {
-  if (!training.value && phase.value === 'playing' && !finished.value) api.input({ ...aim })
+  if (!training.value && phase.value === 'playing' && !finished.value) api.input({ ...aim, mask:0 })
 }
 
 function clearInput() {
-  practiceTaps = 0
+  resetPrediction()
   aim.mask = 0
   locked.value = false
   send()
@@ -87,6 +90,20 @@ function leave(reason = '') {
   center()
 }
 
+function screenChange() {
+  fullscreen.value = document.fullscreenElement === arena.value
+  if (fullscreen.value && !active.value) void toggleScreen()
+}
+
+async function toggleScreen() {
+  try {
+    if (document.fullscreenElement === arena.value) await document.exitFullscreen()
+    else if (active.value && !document.fullscreenElement) await arena.value?.requestFullscreen()
+  } catch {
+    message.value = '全屏切换失败，请重试'
+  }
+}
+
 function lockChange() {
   if (document.pointerLockElement !== canvas.value || !active.value || phase.value !== 'playing' || finished.value) {
     clearInput()
@@ -100,12 +117,111 @@ async function lock() {
   if (phase.value !== 'playing' || finished.value || locked.value) return
   audio ??= createSound()
   void audio.resume()
-  try { await canvas.value?.requestPointerLock() }
+  try {
+    await canvas.value?.requestPointerLock({ unadjustedMovement:true }).catch(error => {
+      if (error.name !== 'NotSupportedError') throw error
+      return canvas.value?.requestPointerLock()
+    })
+  }
   catch { message.value = '鼠标锁定失败，请稍后重试' }
+}
+
+const history: Match[] = []
+let renderTick = 0
+const motion = ['x','y','z','crouch','stride'] as const
+const unconfirmed: (Control & { seq:number })[] = []
+let predicted: Match['players'][number] | undefined
+let reconciled: Match | undefined
+let partial = 0
+const correction = { x:0, y:0, z:0, crouch:0, stride:0 }
+
+function resetPrediction() {
+  pendingTaps = 0
+  predicted = undefined
+  reconciled = undefined
+  unconfirmed.length = 0
+  partial = 0
+  for (const k of motion) correction[k] = 0
+}
+
+function predictLocal(local: Match['players'][number], other: Match['players'][number], dt: number) {
+  if (!predicted || reconciled !== game.value) {
+    const ack = local.ack
+    while (unconfirmed.length && unconfirmed[0].seq <= ack) unconfirmed.shift()
+    const updated = { ...local }
+    for (const input of unconfirmed) move(updated,other,input)
+    // 只平滑画面上的位置差，碰撞始终从已校正的状态继续计算。
+    if (predicted) {
+      const snap = Math.hypot(predicted.x-updated.x,predicted.y-updated.y,predicted.z-updated.z)>1
+      for (const k of motion) correction[k] = snap ? 0 : correction[k]+predicted[k]-updated[k]
+    }
+    predicted = updated
+    reconciled = game.value
+  }
+  partial += dt
+  while (partial>=20 && unconfirmed.length<12) {
+    partial -= 20
+    const input = { ...aim, mask:aim.mask|pendingTaps, seq:++sequence }
+    pendingTaps = 0
+    unconfirmed.push(input)
+    api.input(input)
+    move(predicted,other,input)
+  }
+  // 断流时限制预测距离，恢复后不补发积压的时间。
+  if (unconfirmed.length===12) partial = 0
+  const ahead = { ...predicted }
+  if (unconfirmed.length<12) move(ahead,other,{ ...aim, mask:aim.mask|pendingTaps })
+  const decay = Math.exp(-dt/85)
+  for (const k of motion) {
+    correction[k] *= decay
+    local[k] = predicted[k]+(ahead[k]-predicted[k])*partial/20+correction[k]
+  }
+}
+
+function renderFrame(dt: number, practiceElapsed: number) {
+  const latest = game.value
+  if (!history.length || !locked.value) return latest
+  // 用剩余时间标记模拟帧。只缓慢校准播放速度，避免每次收包重置渲染时钟。
+  const tick = -latest.remaining
+  const drift = tick+.5-(renderTick+dt/20)
+  if (drift>5) renderTick = tick
+  else renderTick = Math.min(tick+4,renderTick+dt/20*(1+Math.max(-.08,Math.min(.08,drift*.06))))
+
+  const players = latest.players.map(p => ({ ...p }))
+  const sideIndex = side.value
+  const local = players[sideIndex]
+  const other = players[1-sideIndex]
+  if (training.value) {
+    const ahead = { ...local }
+    move(ahead,other,aim)
+    for (const k of motion) local[k] += (ahead[k]-local[k])*practiceElapsed/20
+  } else predictLocal(local,other,dt)
+
+  // 对手延后两帧插值，跨过角度边界时沿短弧转身。
+  const target = renderTick-2
+  let a = history[0]
+  for (const b of history) {
+    if (-b.remaining<target) { a = b; continue }
+    const from = a.players[1-sideIndex], to = b.players[1-sideIndex]
+    const f = Math.max(0,(target+a.remaining)/Math.max(1,a.remaining-b.remaining))
+    for (const k of [...motion,'tilt'] as const) other[k] = from[k]+(to[k]-from[k])*f
+    const angle = to.yaw-from.yaw
+    other.yaw = from.yaw+Math.atan2(Math.sin(angle),Math.cos(angle))*f
+    break
+  }
+  return { ...latest, players }
 }
 
 function receive(next: Match) {
   const reset = phase.value !== 'playing' || (game.value.pause && next.countdown)
+  if (reset || next.pause || next.countdown) {
+    history.length = 0
+    resetPrediction()
+  } else {
+    if (!history.length) renderTick = -next.remaining
+    history.push(next)
+    if (history.length>8) history.shift()
+  }
   const ended = finished.value
   const player = next.players[side.value]
   if (active.value && !reset) audio?.update(game.value,next,side.value,aim.yaw,pendingShot)
@@ -139,29 +255,33 @@ function practice() {
 function train() {
   const next = structuredClone(game.value)
   const mask = Math.floor((4500-next.remaining+25)/50)%2 ? keys.KeyD : keys.KeyA
-  advance(next,[{ ...aim, mask:aim.mask|practiceTaps },{ yaw:Math.PI, tilt:0, mask:mask|keys.ShiftLeft }])
-  practiceTaps = 0
+  advance(next,[{ ...aim, mask:aim.mask|pendingTaps },{ yaw:Math.PI, tilt:0, mask:mask|keys.ShiftLeft }])
+  pendingTaps = 0
   if (next.countdown) placePracticePlayers(next)
   receive(next)
 }
 
 function key(e: KeyboardEvent) {
+  if (active.value && e.code === 'F11' && e.type === 'keydown') {
+    e.preventDefault()
+    if (!e.repeat) void toggleScreen()
+    return
+  }
   if (!locked.value || !Object.hasOwn(keys,e.code)) return
   e.preventDefault()
   if (e.repeat) return
   const bit = keys[e.code as keyof typeof keys]
   if (e.type === 'keydown') {
     aim.mask |= bit
-    if (training.value) practiceTaps |= bit & tapKeys
+    pendingTaps |= bit & tapKeys
   } else aim.mask &= ~bit
-  send()
 }
 
 function fire(e: MouseEvent) {
   if (!locked.value || e.button !== 0) return
   if (e.type === 'mousedown') {
     aim.mask |= keys.fire
-    if (training.value) practiceTaps |= keys.fire
+    pendingTaps |= keys.fire
     const p = me.value
     if (!game.value.countdown && !game.value.pause && !pendingShot && p.hp && p.ammo &&
         !p.knife && !p.swing && !(aim.mask & keys.Digit3) && !p.reload && !p.flash && !(aim.mask & keys.KeyR)) {
@@ -170,22 +290,27 @@ function fire(e: MouseEvent) {
       audio?.shot()
     }
   } else aim.mask &= ~keys.fire
-  send()
 }
 
-let dirty = false
 function look(e: MouseEvent) {
-  if (!locked.value) return
+  if (!locked.value || document.pointerLockElement !== canvas.value) return
+  // 过滤鼠标回中等异常单次位移，避免瞬间抬头或转身。
+  if (Math.abs(e.movementX)>320 || Math.abs(e.movementY)>240) return
   aim.yaw = (aim.yaw + e.movementX*.0018) % (2*Math.PI)
   heading.value = aim.yaw
   aim.tilt = Math.max(-1.38,Math.min(1.38,aim.tilt-e.movementY*.0018))
-  dirty = true
 }
 
 let frame = 0
 let unsubscribe: (() => void) | undefined
-watch(active, visible => { if (!visible) clearInput() })
+watch(active, visible => {
+  if (visible) return
+  clearInput()
+  if (document.fullscreenElement === arena.value) void toggleScreen()
+})
 onMounted(async () => {
+  document.addEventListener('fullscreenchange',screenChange)
+  window.addEventListener('keydown',key)
   try {
     const ready = await createView(canvas.value!)
     if (!canvas.value) { ready.dispose(); return }
@@ -228,7 +353,6 @@ onMounted(async () => {
   }, { immediate: true })
   document.addEventListener('pointerlockchange',lockChange)
   window.addEventListener('blur',clearInput)
-  window.addEventListener('keydown',key)
   window.addEventListener('keyup',key)
   window.addEventListener('mousemove',look)
   window.addEventListener('mousedown',fire)
@@ -245,14 +369,16 @@ onMounted(async () => {
     const dt = Math.min(100,t-previous)
     previous = t
     if (!active.value) return
-    if (dirty) { dirty = false; send() }
     if (phase.value === 'playing') {
       if (training.value && locked.value) {
         elapsed += dt
         while (elapsed>=20) { train(); elapsed -= 20 }
       }
       const flash = Math.max(0,5-Math.floor(Math.max(0,t-shotTime)/20))
-      if (!finalPainted || !finished.value) paint(game.value,side.value,aim,true,t,flash,pendingShot)
+      if (!finalPainted || !finished.value) {
+        const scene = renderFrame(dt,elapsed)
+        paint(scene,side.value,aim,true,t,flash,pendingShot)
+      }
       finalPainted = finished.value
     }
     else if (t-last > 65) {
@@ -263,6 +389,8 @@ onMounted(async () => {
   frame = requestAnimationFrame(draw)
 })
 onBeforeUnmount(() => {
+  document.removeEventListener('fullscreenchange',screenChange)
+  if (document.fullscreenElement === arena.value) void toggleScreen()
   stopDiscovery?.()
   unsubscribe?.()
   cancelAnimationFrame(frame)
@@ -281,7 +409,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="arena">
+  <main ref="arena" class="arena">
     <canvas ref="canvas" @click="lock" />
     <section v-if="renderError" class="menu"><p class="panel">{{ renderError }}</p></section>
     <section v-else-if="loading" class="menu"><p class="panel">正在加载角色和武器…</p></section>
@@ -323,7 +451,7 @@ onBeforeUnmount(() => {
           <p v-else>连接中…</p>
           <button class="secondary" @click="leave()">取消</button>
         </template>
-        <footer>WASD 移动　Shift 静步　C 蹲伏　空格 跳跃<br>1 步枪　3 爪子刀　F 检视　左键攻击<br>R 换弹　Esc 释放鼠标</footer>
+        <footer>WASD 移动　Shift 静步　C 蹲伏　空格 跳跃<br>1 步枪　3 爪子刀　F 检视　左键攻击<br>R 换弹　Esc 释放鼠标　F11 切换全屏</footer>
       </div>
       <div class="location">01　 /　 CUSTOMS YARD<br><b>海关货场</b></div>
     </section>
@@ -355,11 +483,16 @@ onBeforeUnmount(() => {
         <button class="secondary" @click="leave()">{{ finished ? '返回大厅' : '退出房间' }}</button>
       </aside>
     </template>
+    <button v-if="!locked" class="secondary screen" aria-keyshortcuts="F11" @click="toggleScreen">
+      {{ fullscreen ? '退出全屏' : '全屏' }}　<kbd>F11</kbd>
+    </button>
   </main>
 </template>
 
 <style scoped>
 .arena { position:relative; width:100%; height:100%; overflow:hidden; background:#14191c; color:#f8f8f3; font:14px system-ui; user-select:none; --accent:#ffbf49 }
+.screen { position:absolute; top:16px; right:16px; z-index:2; width:auto; height:34px; font-size:13px }
+.screen kbd { color:var(--accent) }
 canvas,.menu,.hud,.damage { position:absolute; inset:0; width:100%; height:100% }
 .menu { display:flex; align-items:safe center; overflow:auto; background:linear-gradient(90deg,#101519fa 0%,#141a1fe8 29%,transparent 53%),linear-gradient(0deg,#11181d91,transparent 28%) }
 .panel { margin:24px 6%; width:min(350px,88%); z-index:1 }
