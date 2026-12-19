@@ -1,4 +1,3 @@
-import type { SitePreviewAPI } from './sitePreview'
 import type { AppPreferences, PreferencesPatch } from './preferences'
 import type { BackgroundAPI } from './types'
 import type { SystemAPI } from './system'
@@ -49,7 +48,6 @@ export interface AppShellAPI {
 
 export interface ShortcutsAPI {
   apply: (
-    bossKey: string,
     hideKey: string,
     summonKey: string,
     videoSummonKey: string,
@@ -94,7 +92,6 @@ export interface AppAPI {
     onEvent: (callback: (event: import('./pixelDuel').DuelEvent) => void) => () => void
   }
   window: WindowAPI
-  sitePreview: SitePreviewAPI
   prefs: PreferencesAPI
   app: AppShellAPI
   shortcuts: ShortcutsAPI
@@ -108,6 +105,5 @@ export interface AppAPI {
   update: UpdateAPI
   cleaner: CleanerAPI
   idea: IdeaAPI
-  onToggleBoss: (callback: () => void) => () => void
   onToggleSearch: (callback: () => void) => () => void
 }

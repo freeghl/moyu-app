@@ -4,7 +4,6 @@ import { isMouseShortcut } from '@shared/shortcuts'
 import { mouseShortcutService } from './mouseShortcutService'
 
 export interface ShortcutHandlers {
-  toggleBoss: () => void
   toggleHide: () => void
   summon: () => void
   toggleVideo: () => void
@@ -19,11 +18,10 @@ export interface ShortcutApplyResult {
   saved?: boolean
 }
 
-type ShortcutKeys = Pick<AppSettings, 'bossKey' | 'hideKey' | 'summonKey' | 'videoSummonKey' | 'videoPreviousKey' | 'videoNextKey' | 'ideaKey'>
+type ShortcutKeys = Pick<AppSettings, 'hideKey' | 'summonKey' | 'videoSummonKey' | 'videoPreviousKey' | 'videoNextKey' | 'ideaKey'>
 
 class ShortcutService {
   private keys: ShortcutKeys = {
-    bossKey: '',
     hideKey: '',
     summonKey: '',
     videoSummonKey: '',
@@ -52,7 +50,6 @@ class ShortcutService {
 
   apply(keys: ShortcutKeys): ShortcutApplyResult {
     const wanted: ShortcutKeys = {
-      bossKey: keys.bossKey.trim(),
       hideKey: keys.hideKey.trim(),
       summonKey: keys.summonKey.trim(),
       videoSummonKey: keys.videoSummonKey.trim(),
@@ -69,7 +66,6 @@ class ShortcutService {
     this.keys = wanted
 
     const definitions: { key: keyof ShortcutKeys; label: string; run: () => void }[] = [
-      { key: 'bossKey', label: '老板键', run: () => this.handlers?.toggleBoss() },
       { key: 'hideKey', label: '快速隐藏', run: () => this.handlers?.toggleHide() },
       { key: 'summonKey', label: '全局唤出', run: () => this.handlers?.summon() },
       { key: 'videoSummonKey', label: '视频播放', run: () => this.handlers?.toggleVideo() },
@@ -91,7 +87,6 @@ class ShortcutService {
     this.hoverVideoActive = false
     this.unregisterAll()
     this.keys = {
-      bossKey: '',
       hideKey: '',
       summonKey: '',
       videoSummonKey: '',

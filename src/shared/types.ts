@@ -2,11 +2,7 @@ import type { Component } from 'vue'
 
 /** Tool category identifiers */
 export type ToolCategory =
-  | 'dev'
   | 'network'
-  | 'image'
-  | 'file'
-  | 'crypto'
   | 'ai'
   | 'system'
   | 'game'

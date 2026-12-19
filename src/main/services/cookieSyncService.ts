@@ -13,11 +13,10 @@ import type {
   CookieInjectResult,
   CookieItem,
   CookieReadRequest,
-  CookieReadResult,
-  TargetPartition
+  CookieReadResult
 } from '@shared/cookieSync'
 
-const DEFAULT_PARTITIONS: TargetPartition[] = ['moyu-sites', 'site-preview']
+const COOKIE_PARTITION = 'moyu-sites'
 
 let sqlJsPromise: Promise<SqlJsStatic> | null = null
 
@@ -627,51 +626,48 @@ export class CookieSyncService {
   }
 
   async injectCookies(request: CookieInjectRequest): Promise<CookieInjectResult> {
-    const partitions = request.partitions?.length ? request.partitions : DEFAULT_PARTITIONS
     const errors: string[] = []
     let injectedCount = 0
     let failedCount = 0
 
     if (request.clearExisting) {
-      await this.clearSiteCookies(request.url, partitions)
+      await this.clearSiteCookies(request.url)
     }
 
-    for (const partition of partitions) {
-      const ses = session.fromPartition(partition)
-      for (const cookie of request.cookies) {
-        try {
-          const url = buildCookieUrl(cookie, request.url)
-          const isHostPrefix = cookie.name.startsWith('__Host-')
-          const isSecurePrefix = cookie.name.startsWith('__Secure-')
-          const secure = isHostPrefix || isSecurePrefix || cookie.sameSite === 'no_restriction'
-            ? true
-            : Boolean(cookie.secure)
+    const ses = session.fromPartition(COOKIE_PARTITION)
+    for (const cookie of request.cookies) {
+      try {
+        const url = buildCookieUrl(cookie, request.url)
+        const isHostPrefix = cookie.name.startsWith('__Host-')
+        const isSecurePrefix = cookie.name.startsWith('__Secure-')
+        const secure = isHostPrefix || isSecurePrefix || cookie.sameSite === 'no_restriction'
+          ? true
+          : Boolean(cookie.secure)
 
-          const details: CookiesSetDetails = {
-            url,
-            name: cookie.name,
-            value: cookie.value,
-            path: isHostPrefix ? '/' : (cookie.path || '/'),
-            secure,
-            httpOnly: Boolean(cookie.httpOnly),
-            sameSite: cookie.sameSite ?? 'unspecified'
-          }
-          if (!isHostPrefix && cookie.domain) {
-            details.domain = cookie.domain
-          }
-          if (cookie.expires && cookie.expires > Math.floor(Date.now() / 1000)) {
-            details.expirationDate = cookie.expires
-          }
-
-          await ses.cookies.set(details)
-          injectedCount++
-        } catch (err) {
-          failedCount++
-          errors.push(`[${partition}] ${cookie.name}: ${err instanceof Error ? err.message : String(err)}`)
+        const details: CookiesSetDetails = {
+          url,
+          name: cookie.name,
+          value: cookie.value,
+          path: isHostPrefix ? '/' : (cookie.path || '/'),
+          secure,
+          httpOnly: Boolean(cookie.httpOnly),
+          sameSite: cookie.sameSite ?? 'unspecified'
         }
+        if (!isHostPrefix && cookie.domain) {
+          details.domain = cookie.domain
+        }
+        if (cookie.expires && cookie.expires > Math.floor(Date.now() / 1000)) {
+          details.expirationDate = cookie.expires
+        }
+
+        await ses.cookies.set(details)
+        injectedCount++
+      } catch (err) {
+        failedCount++
+        errors.push(`${cookie.name}: ${err instanceof Error ? err.message : String(err)}`)
       }
-      await ses.cookies.flushStore().catch(() => undefined)
     }
+    await ses.cookies.flushStore().catch(() => undefined)
 
     return {
       ok: failedCount === 0,
@@ -681,28 +677,26 @@ export class CookieSyncService {
     }
   }
 
-  async listInjectedCookies(url: string, partition: TargetPartition = 'moyu-sites'): Promise<CookieItem[]> {
+  async listInjectedCookies(url: string): Promise<CookieItem[]> {
     const host = normalizeHost(url)
     if (!host) return []
-    const ses = session.fromPartition(partition)
+    const ses = session.fromPartition(COOKIE_PARTITION)
     const all = await ses.cookies.get({})
     return all.filter((c) => domainMatches(c.domain ?? '', host)).map(fromElectronCookie)
   }
 
-  async clearSiteCookies(url: string, partitions: TargetPartition[] = DEFAULT_PARTITIONS): Promise<void> {
+  async clearSiteCookies(url: string): Promise<void> {
     const host = normalizeHost(url)
     if (!host) return
 
-    for (const partition of partitions) {
-      const ses = session.fromPartition(partition)
-      const all = await ses.cookies.get({})
-      for (const c of all) {
-        if (!domainMatches(c.domain ?? '', host)) continue
-        const cookieUrl = buildCookieUrl(fromElectronCookie(c), url)
-        await ses.cookies.remove(cookieUrl, c.name).catch(() => undefined)
-      }
-      await ses.cookies.flushStore().catch(() => undefined)
+    const ses = session.fromPartition(COOKIE_PARTITION)
+    const all = await ses.cookies.get({})
+    for (const c of all) {
+      if (!domainMatches(c.domain ?? '', host)) continue
+      const cookieUrl = buildCookieUrl(fromElectronCookie(c), url)
+      await ses.cookies.remove(cookieUrl, c.name).catch(() => undefined)
     }
+    await ses.cookies.flushStore().catch(() => undefined)
   }
 }
 
