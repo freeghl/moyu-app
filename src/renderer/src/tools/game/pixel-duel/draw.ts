@@ -484,6 +484,8 @@ export async function createStage(canvas: HTMLCanvasElement) {
         else if (p.ice) label(lx, ly, '冻结', '#98efff')
         else if (p.spark && p.impact >= 2) {
           label(lx, ly, ['', '', '防御失误', '格挡', '精准格挡'][p.impact], ['','','#ff946b','#71ffff','#fff980'][p.impact])
+        } else if (p.stun && !p.down) {
+          label(lx, ly, '僵直', '#ff946b')
         } else if (p.attack && p.launcher) {
           label(lx, ly, p.confirmed ? '追踢 K + J' : '挑空', '#ffdb89')
         } else if (p.attack > contact && p.level) {

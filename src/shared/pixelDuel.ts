@@ -390,7 +390,22 @@ function whaleContact(hit: ReturnType<typeof pixelContact>, p: Player, [x, y]: P
   return imageContact(hit, pixels, w, h, -facing * cos * p.dir, -facing * sin, -sin * p.dir, cos, x, y)
 }
 
+const incapacitated = (p: Player) => !!(p.stun || p.down || p.ice)
+
+function interrupt(p: Player, frames: number) {
+  p.stun = Math.max(p.stun, frames)
+  p.guard = p.guardAge = p.block = p.dash = p.attack = p.counter = 0
+  p.buffer = p.ttl = p.backTap = 0
+  p.queuedJab = p.confirmed = p.backHeld = p.moving = false
+  p.hits = p.total = p.combo = 0
+}
+
 function collect(p: Player, input: number) {
+  if (incapacitated(p)) {
+    // 记录按住的键，恢复后必须重新按下才出招。
+    p.previous = input
+    return
+  }
   const back = p.dir === 1 ? keys.KeyA : keys.KeyD
   const direction = input & (keys.KeyA | keys.KeyD)
   if (p.backKey !== back) {
@@ -435,7 +450,7 @@ function move(p: Player, other: Player, input: number) {
   p.energy = Math.min(100, p.energy + 0.09)
   const walk = Number(!!(input & keys.KeyD)) - Number(!!(input & keys.KeyA))
   const low = !!(input & keys.KeyS)
-  const free = !p.stun && !p.dash && !p.block && !p.down && !p.ice
+  const free = !incapacitated(p) && !p.dash && !p.block
   const cancel = p.confirmed && p.attack > 0 && p.attack <= contact - 4 && p.move === 0 && p.chain < 2
   const oldGuard = p.guard
   if (!p.block) p.guard = 0
@@ -574,9 +589,7 @@ function launchPup(p: Player, target: Player, tick: number) {
     target.block = 10
     target.vx = p.pupDir * 2
   } else {
-    target.hits = target.total = target.combo = 0
-    target.guard = target.block = target.dash = target.attack = target.buffer = 0
-    target.stun = 21
+    interrupt(target, 21)
     target.vx = p.pupDir * 9
     target.vy = 5
     target.down = 17
@@ -599,6 +612,7 @@ function assistAttack(p: Player, target: Player, tick: number) {
   const star = roster[p.hero].id === 'claude'
   // 闪避消耗本轮协战，避免无敌结束后立即补打。
   p.assistCd = star ? 72 : 64
+  if (incapacitated(p)) return
   if (invulnerable(target) || starShield(target) || target.down || (star && Math.abs(target.x - p.x) > starSpirit.reach)) return
   const hit = pixelContact(p, target, tick)
   const x = (target.x - p.x) * p.dir
@@ -624,7 +638,10 @@ function assistAttack(p: Player, target: Player, tick: number) {
   target.energy = Math.min(100, target.energy + (guarded ? 2 : amount))
   p.energy = Math.min(100, p.energy + 2)
   target.impact = guarded ? 3 : guarding ? 2 : 1
-  if (!guarded && !star) target.vx += p.dir * .8
+  if (!guarded) {
+    interrupt(target, 10)
+    if (!star) target.vx += p.dir * .8
+  }
 }
 
 const starShield = (p: Player) => p.move === 3 && !p.super && p.attack >= contact && roster[p.hero].id === 'claude'
@@ -890,6 +907,7 @@ function laughContact(target: Player) {
 }
 
 function strike(p: Player, target: Player, tick: number) {
+  if (!p.attack || incapacitated(p)) return false
   if (p.move === 3 && p.super && roster[p.hero].id === 'deepseek') return false
   const age = contact - p.attack
   if (age < 0 || invulnerable(target) || (!p.super && starShield(target))) return false
@@ -899,7 +917,7 @@ function strike(p: Player, target: Player, tick: number) {
   return skillContact(p, target, tick)
 }
 
-function hit(p: Player, target: Player, attack: number, point: { x: number; y: number }) {
+function hit(p: Player, target: Player, point: { x: number; y: number }) {
   const special = p.move === 3
   if (!special) p.punchSpent = true
   const guarded = target.guard && (!p.level || target.guard === p.level)
@@ -912,8 +930,7 @@ function hit(p: Player, target: Player, attack: number, point: { x: number; y: n
   if (guarded) {
     if (perfect) {
       rewardParry(target)
-      p.stun = 20
-      p.attack = 0
+      interrupt(p, 20)
     } else {
       target.block = 10
       target.vx = p.dir * 2
@@ -923,7 +940,7 @@ function hit(p: Player, target: Player, attack: number, point: { x: number; y: n
   }
   const { damage, lift } = technique(p)
   const count = strikes(p)
-  const last = !special || contact - attack === (count - 1) * 3
+  const last = !special || contact - p.attack === (count - 1) * 3
   target.heavy = last && (special || p.launcher || p.chain === 2 || p.move !== 0)
   const amount = Math.floor(damage / count) + (last ? damage % count : 0) + (p.counter ? 4 : 0)
     + (roster[p.hero].id === 'deepseek' && p.move === 0 && p.chain === 2 && last ? 3 : 0)
@@ -932,11 +949,10 @@ function hit(p: Player, target: Player, attack: number, point: { x: number; y: n
   p.hits++
   p.total += Math.min(amount, target.hp)
   p.combo = 36
-  target.hits = target.total = target.combo = 0
+  interrupt(target, p.launcher ? 32 : p.move === 0 && p.chain === 1 ? 23 : 21)
   target.hp = Math.max(0, target.hp - amount)
   target.energy = Math.min(100, target.energy + amount)
   if (!special) p.energy = Math.min(100, p.energy + 12)
-  target.guard = target.block = target.dash = target.attack = target.buffer = 0
   target.vx = p.dir * (last ? special ? 9 : p.move === 0 ? 1 : 4 : .25)
   if (p.move === 0 && p.chain === 2) {
     target.vx = p.dir * 10
@@ -944,8 +960,6 @@ function hit(p: Player, target: Player, attack: number, point: { x: number; y: n
     const room = p.dir > 0 ? 462 - target.x : target.x - 18
     p.vx = -p.dir * Math.max(0, 10 - room * .24)
   }
-  target.stun = p.launcher ? 32 : p.move === 0 && p.chain === 1 ? 23 : 21
-  target.counter = 0
   target.ice = 0
   if (last) {
     if (special && roster[p.hero].id === 'chiyan') target.burn = 121
@@ -1050,9 +1064,18 @@ export function step(f: Fight, inputs: number[], training = false) {
   }
   const first = strike(a, b, f.tick)
   const second = strike(b, a, f.tick)
-  const secondAttack = b.attack
-  if (first) f.freeze = hit(a, b, a.attack, first)
-  if (second) f.freeze = Math.max(f.freeze, hit(b, a, secondAttack, second))
+  // 双方同时碰到时，先进入攻击有效期的一方优先。同帧起效则拼招弹开。
+  if (first && second && a.attack === b.attack) {
+    for (const p of f.players) {
+      interrupt(p, 10)
+      p.vx = -p.dir * 3
+    }
+    f.freeze = 5
+  } else if (first && (!second || a.attack < b.attack)) {
+    f.freeze = hit(a, b, first)
+  } else if (second) {
+    f.freeze = hit(b, a, second)
+  }
   if (a.counter === 19 || b.counter === 19) f.slow = 24
   if (training) {
     for (const p of f.players) {
