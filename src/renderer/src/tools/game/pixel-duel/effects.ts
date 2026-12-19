@@ -207,7 +207,7 @@ export function effects(c: CanvasRenderingContext2D, p: Player) {
       }
     }
     c.restore()
-  } else if (p.attack && p.move === 3 && !(id === 'deepseek' && p.super)) {
+  } else if (p.attack && p.move === 3 && !(id === 'deepseek' && p.super) && !(id === 'gulu' && p.super)) {
     if (p.super) {
       const radius = age < 0 ? 42 + age : 40 + age * 4
       c.save()

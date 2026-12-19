@@ -8,7 +8,8 @@ const palette: Record<HeroId, [string, string, string]> = {
   qingheng: ['#18ad84', '#095654', '#98ffbd'],
   feiying: ['#ef3887', '#881450', '#ffabd7'],
   claude: ['#f97839', '#883521', '#ffdb91'],
-  deepseek: ['#2f7bff', '#143a9c', '#8fe6ff']
+  deepseek: ['#2f7bff', '#143a9c', '#8fe6ff'],
+  gulu: ['#3fc48a', '#1d6b50', '#c8ffb0']
 }
 export const colors = roster.map(hero => palette[hero.id])
 

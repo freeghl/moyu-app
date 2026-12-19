@@ -269,6 +269,55 @@ export async function createStage(canvas: HTMLCanvasElement) {
       ctx.fillRect((scroll - 4) / zoom, (-offsetY - 4) / zoom, 488 / zoom, 248 / zoom)
     }
     const eclipse = fight.players.find(p => roster[p.hero].id === 'claude' && p.move === 3 && p.super && p.attack)
+    const laugh = fight.players.find(p => roster[p.hero].id === 'gulu' && p.move === 3 && p.super && p.attack)
+    if (laugh) {
+      // 捧腹狂笑：笑波从肚皮向整个擂台扩散，漂浮的「哈」字铺满画面。
+      const age = contact - laugh.attack
+      const x = laugh.x
+      const y = 207 - laugh.y - 30
+      ctx.save()
+      ctx.globalAlpha = Math.min(1, laugh.attack / 8)
+      shadeStage('#2a1d0b8c')
+      ctx.globalCompositeOperation = 'lighter'
+      const glow = ctx.createRadialGradient(x, y, 4, x, y, 120)
+      glow.addColorStop(0, '#fff6a8')
+      glow.addColorStop(.3, '#ffcf4a66')
+      glow.addColorStop(1, '#ff9a2a00')
+      ctx.fillStyle = glow
+      ctx.fillRect(x - 120, y - 120, 240, 240)
+      if (age >= 0) {
+        for (let i = 0; i < 6; i++) {
+          const r = ((age * 9 + i * 48) % 290) + 10
+          ctx.globalAlpha = Math.min(1, laugh.attack / 8) * (1 - r / 300)
+          ctx.strokeStyle = i % 2 ? '#ffe46b' : '#c8ffb0'
+          ctx.lineWidth = 5 - r / 80
+          ctx.beginPath()
+          ctx.ellipse(x, y, r, r * .62, 0, 0, Math.PI * 2)
+          ctx.stroke()
+        }
+      }
+      ctx.globalCompositeOperation = 'source-over'
+      ctx.textAlign = 'center'
+      for (let i = 0; i < 18; i++) {
+        const life = (age + 16 + i * 7) / 40
+        if (life < 0) continue
+        const hx = (i * 97 + 23) % 470 + 5
+        const hy = 190 - ((i * 53) % 120) - life * 30
+        const size = 10 + (i % 4) * 4
+        ctx.globalAlpha = Math.max(0, Math.min(1, laugh.attack / 8, 1.4 - life % 1.4))
+        ctx.save()
+        ctx.translate(hx, hy)
+        ctx.rotate(Math.sin(i * 3 + t / 90) * .3)
+        ctx.font = `900 ${size}px "Microsoft YaHei", sans-serif`
+        ctx.lineWidth = 3
+        ctx.strokeStyle = '#4a2a0c'
+        ctx.strokeText('哈', 0, 0)
+        ctx.fillStyle = i % 3 ? '#ffe46b' : '#c8ffb0'
+        ctx.fillText('哈', 0, 0)
+        ctx.restore()
+      }
+      ctx.restore()
+    }
     if (eclipse) {
       ctx.save()
       ctx.globalAlpha = Math.min(1, eclipse.attack / 6)
@@ -293,7 +342,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
         ctx.fillRect(x + r * Math.cos(angle), y + r * Math.sin(angle), i % 3 + 1, 1)
       }
       ctx.restore()
-    } else if (fight.players.some(p => p.move === 3 && p.attack > 6)) {
+    } else if (!laugh && fight.players.some(p => p.move === 3 && p.attack > 6)) {
       shadeStage('#110b325e')
     }
     for (const p of fight.players) {

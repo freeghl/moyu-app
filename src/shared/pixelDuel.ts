@@ -35,6 +35,10 @@ const heroes = {
     name: 'DeepSeek娘', skill: '鲸崽出击', level: 1, extension: .78, windup: 20, damage: 21, lift: 4,
     strikes: 3, ultimate: '大肥鱼炮', trait: 'Q版鲸崽 · 发射与协战'
   },
+  gulu: {
+    name: '咕噜龙', skill: '肚皮冲撞', level: 0, extension: .5, windup: 18, damage: 22, lift: 5,
+    strikes: 1, ultimate: '捧腹狂笑', trait: '头槌连击 · 全屏笑波'
+  },
 }
 export type HeroId = keyof typeof heroes
 // 技能从出招帧前缘向外延伸，特效长度以角色站高为单位。
@@ -115,7 +119,8 @@ const strikePoses: Record<HeroId, StrikePose[]> = {
   qingheng: [[5, 0.986, 0.286], [6, 0.992, 0.860], [7, 0.995, 0.531], [22, 0.990, 0.338], [26, 0.902, 0.203], [27, 0.836, 0.095]],
   feiying: [[5, 0.984, 0.279], [6, 0.985, 0.896], [7, 0.985, 0.490], [22, 0.976, 0.423], [26, 0.987, 0.400], [27, 0.976, 0.053]],
   claude: [[5, 0.975, 0.299], [6, 0.972, 0.667], [7, 0.972, 0.246], [22, 0.965, 0.282], [26, 0.907, 0.344], [27, 0.908, 0.265]],
-  deepseek: [[21, 0.714, 0.380], [6, 0.180, 0.855], [34, 0.683, 0.303], [34, 0.683, 0.303], [26, 0.330, 0.391], [27, 0.142, 0.187]]
+  deepseek: [[21, 0.714, 0.380], [6, 0.180, 0.855], [34, 0.683, 0.303], [34, 0.683, 0.303], [26, 0.330, 0.391], [27, 0.142, 0.187]],
+  gulu: [[5, 0.983, 0.247], [6, 0.984, 0.643], [7, 0.983, 0.566], [22, 0.973, 0.349], [26, 0.946, 0.112], [27, 0.684, 0.020]]
 }
 
 export function modelFrame(id: HeroId, frame: number) {
@@ -187,6 +192,8 @@ export function pose(p: Player, tick: number, ending = 0) {
     if (p.move === 3) {
       const frame = skillFrame(p)
       if (frame !== undefined) return frame
+      // 狂笑起手先蓄气，笑声结束后保持捧腹姿势收招。
+      if (id === 'gulu' && p.super) return [18, 4, 41, 41, 41, 41][part]
     }
     if (p.move !== 3 && part === 3) return strikePose(p).frame
     if (p.launcher) return 24 + part
@@ -634,6 +641,10 @@ function ability(p: Player, target: Player) {
     p.aim += Math.max(-5, Math.min(5, Math.min(reach, distance) - p.aim))
     p.aimY += Math.max(-4, Math.min(4, target.y - p.y - p.aimY))
   }
+  // 肚皮冲撞在出招瞬间向前猛冲，速度按 0.76 衰减，约滑行 4 倍初速。
+  if (roster[p.hero].id === 'gulu' && !p.super && p.attack === contact) {
+    p.vx = p.dir * Math.max(0, Math.min(8, (distance - 30) / 4.2))
+  }
   if (p.attack !== contact + 3) return
   if (roster[p.hero].id === 'binglan') {
     p.wall = 49
@@ -660,6 +671,7 @@ export function skillFrame(p: Player) {
   const beat = Math.floor(age / 3)
   if (id === 'leichi') return [10, 21, 22, 10][beat]
   if (id === 'deepseek' && !p.super) return 20 + beat
+  if (id === 'gulu' && p.super) return 41
   return 10
 }
 
@@ -692,6 +704,12 @@ export function skillPaths(p: Player) {
       for (const side of [-1, 1]) add(4, [28, -50], [range - 12, -34 + side * (26 + age)])
       arc(range - 44, -34, 44, 44, -.98, 1.96, 5)
     }
+  } else if (id === 'gulu') {
+    // 肚皮顶出的冲击波，高度与肚皮齐平。笑波为全屏判定，不走路径。
+    if (p.super) return paths
+    const belly = -modelFrame(id, 10).height * .42
+    arc(range - 34, belly, 34 * phase, 30, -1.25, 2.5, 9)
+    arc(range - 50, belly, 22 * phase, 20, -1.1, 2.2, 5)
   } else if (id === 'deepseek') {
     if (p.super) return paths
     const beat = Math.max(0, Math.min(2, Math.ceil(age / 3)))
@@ -865,12 +883,19 @@ function skillContact(p: Player, target: Player, tick: number) {
   return hit.result()
 }
 
+// 「捧腹狂笑」的笑波覆盖整个擂台，无论远近、空中地面都会命中，仅闪避与起身无敌可躲。
+function laughContact(target: Player) {
+  const height = modelFrame(roster[target.hero].id, 0).height
+  return { x: 4, y: Math.round(height * .55) }
+}
+
 function strike(p: Player, target: Player, tick: number) {
   if (p.move === 3 && p.super && roster[p.hero].id === 'deepseek') return false
   const age = contact - p.attack
   if (age < 0 || invulnerable(target) || (!p.super && starShield(target))) return false
   if (p.move !== 3) return age < punchFrames && !p.punchSpent && punchContact(p, target, tick)
   if (age % 3 || age >= strikes(p) * 3) return false
+  if (p.super && roster[p.hero].id === 'gulu') return laughContact(target)
   return skillContact(p, target, tick)
 }
 

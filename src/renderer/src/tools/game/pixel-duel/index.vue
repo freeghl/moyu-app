@@ -37,7 +37,7 @@ const stats = computed(() => {
   const whale = skill.id === 'deepseek'
   const assist = whale ? whalePup : skill.id === 'claude' ? starSpirit : null
   return {
-    J: { name: '三连拳', damage: jab.damage + technique({ ...player, chain: 1 }).damage +
+    J: { name: skill.id === 'gulu' ? '三连头槌' : '三连拳', damage: jab.damage + technique({ ...player, chain: 1 }).damage +
       technique({ ...player, chain: 2 }).damage + (whale ? 3 : 0), level: jab.level, cost: 0,
       detail: `首拳前摇 ${jab.windup} 帧 · 距离 ${jab.reach}` },
     U: { name: skill.skill, damage: skill.damage, level: skill.level, cost: 40,
@@ -46,6 +46,7 @@ const stats = computed(() => {
         : `前摇 ${skill.windup} 帧 · 距离 ${skill.reach} · ${skill.strikes} 段` },
     O: { name: skill.ultimate, damage: whale ? whalePup.launchDamage : ultimate.damage, level: skill.level, cost: 100,
       detail: assist ? `${whale ? '鲸崽' : '星灵'} ${assist.duration / 60} 秒 · 每击 ${assist.damage} 伤害`
+        : skill.id === 'gulu' ? `前摇 ${ultimate.windup} 帧 · 全屏判定 · 4 段笑波`
         : `前摇 ${ultimate.windup} 帧 · 距离 ${ultimate.reach}` }
   }
 })
