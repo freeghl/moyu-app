@@ -34,7 +34,6 @@ export function registerPreferencesIpc(): void {
 
   ipcMain.handle('shortcuts:apply', async (
     event,
-    bossKey: unknown,
     hideKey: unknown,
     summonKey: unknown,
     videoSummonKey: unknown,
@@ -44,7 +43,6 @@ export function registerPreferencesIpc(): void {
   ) => {
     if (!isTrustedSender(event)) return { ok: false, error: '来源不可信' }
     const keys = {
-      bossKey: typeof bossKey === 'string' ? bossKey : '',
       hideKey: typeof hideKey === 'string' ? hideKey : '',
       summonKey: typeof summonKey === 'string' ? summonKey : '',
       videoSummonKey: typeof videoSummonKey === 'string' ? videoSummonKey : '',

@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed } from 'vue'
 import { CATEGORIES } from '@shared/categories'
 import type { ToolCategory, WorkspaceItem } from '@shared/types'
+import { toolRegistry } from '../registry'
 import { usePrefsStore } from './prefsStore'
 
 /** 分类展示信息（保留原导出名，供侧边栏与首页复用） */
@@ -15,8 +16,8 @@ export const useNavStore = defineStore('nav', () => {
   const activeWorkspace = computed(() => prefs.state.session.workspace)
   const activeCategory = computed(() => prefs.state.session.category)
   const sidebarCollapsed = computed(() => prefs.state.session.sidebarCollapsed)
-  const favorites = computed(() => new Set(prefs.state.favorites))
-  const recentTools = computed(() => prefs.state.recentTools)
+  const favorites = computed(() => new Set(prefs.state.favorites.filter((id) => toolRegistry.get(id))))
+  const recentTools = computed(() => prefs.state.recentTools.filter((id) => toolRegistry.get(id)))
   const collapsedCategories = computed(() => new Set(prefs.state.session.collapsedCategories))
 
   const isHome = computed(() => activeWorkspace.value === 'home' && !activeCategory.value)

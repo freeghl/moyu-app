@@ -51,15 +51,6 @@ const api: AppAPI = {
     isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
     onMaximizedChanged: (callback) => subscribe('window:maximized-changed', callback)
   },
-  sitePreview: {
-    show: (request) => ipcRenderer.invoke('site-preview:show', request),
-    hide: () => ipcRenderer.invoke('site-preview:hide'),
-    pin: (pinned) => ipcRenderer.invoke('site-preview:pin', pinned),
-    command: (command) => ipcRenderer.invoke('site-preview:command', command),
-    listSites: () => ipcRenderer.invoke('site-preview:list-sites'),
-    changeSite: (change) => ipcRenderer.invoke('site-preview:change-site', change),
-    onState: (callback) => subscribe('site-preview:state', callback)
-  },
   prefs: {
     get: () => ipcRenderer.invoke('prefs:get'),
     patch: (patch) => ipcRenderer.invoke('prefs:patch', patch)
@@ -72,9 +63,8 @@ const api: AppAPI = {
     quit: () => ipcRenderer.invoke('app:quit')
   },
   shortcuts: {
-    apply: (bossKey, hideKey, summonKey, videoSummonKey, videoPreviousKey, videoNextKey, ideaKey) => ipcRenderer.invoke(
+    apply: (hideKey, summonKey, videoSummonKey, videoPreviousKey, videoNextKey, ideaKey) => ipcRenderer.invoke(
       'shortcuts:apply',
-      bossKey,
       hideKey,
       summonKey,
       videoSummonKey,
@@ -148,12 +138,13 @@ const api: AppAPI = {
     onPlaybackCommand: (callback) => subscribe('wallpaper:playback-command', callback)
   },
   cookieSync: {
+    listSites: () => ipcRenderer.invoke('cookie-sync:list-sites'),
     detectBrowsers: () => ipcRenderer.invoke('cookie-sync:detect-browsers'),
     selectProfileDir: () => ipcRenderer.invoke('cookie-sync:select-profile-dir'),
     readBrowserCookies: (request) => ipcRenderer.invoke('cookie-sync:read-browser-cookies', request),
     parseCookieText: (text, urlOrDomain) => ipcRenderer.invoke('cookie-sync:parse-cookie-text', text, urlOrDomain),
     injectCookies: (request) => ipcRenderer.invoke('cookie-sync:inject-cookies', request),
-    listInjectedCookies: (url, partition) => ipcRenderer.invoke('cookie-sync:list-injected-cookies', url, partition),
+    listInjectedCookies: (url) => ipcRenderer.invoke('cookie-sync:list-injected-cookies', url),
     clearSiteCookies: (url) => ipcRenderer.invoke('cookie-sync:clear-site-cookies', url)
   },
   update: {
@@ -191,7 +182,6 @@ const api: AppAPI = {
     onFocusInput: (callback) => subscribe('idea:focus-input', callback),
     onDockState: (callback) => subscribe('idea:dock-state', callback)
   },
-  onToggleBoss: (callback) => subscribe('moyu:toggle-boss', callback),
   onToggleSearch: (callback) => subscribe('global:toggle-search', callback)
 }
 

@@ -1,9 +1,15 @@
 import { BrowserWindow, ipcMain } from 'electron'
-import type { CookieInjectRequest, CookieReadRequest, TargetPartition } from '@shared/cookieSync'
+import type { CookieInjectRequest, CookieReadRequest } from '@shared/cookieSync'
 import { cookieSyncService } from '../services/cookieSyncService'
+import { siteStore } from '../services/siteStore'
 import { isTrustedSender } from './guard'
 
 export function registerCookieSyncIpc(): void {
+  ipcMain.handle('cookie-sync:list-sites', (event) => {
+    if (!isTrustedSender(event)) return []
+    return siteStore.list()
+  })
+
   ipcMain.handle('cookie-sync:detect-browsers', async (event) => {
     if (!isTrustedSender(event)) return []
     return cookieSyncService.detectBrowsers()
@@ -36,9 +42,9 @@ export function registerCookieSyncIpc(): void {
     return cookieSyncService.injectCookies(request)
   })
 
-  ipcMain.handle('cookie-sync:list-injected-cookies', async (event, url: string, partition?: TargetPartition) => {
+  ipcMain.handle('cookie-sync:list-injected-cookies', async (event, url: string) => {
     if (!isTrustedSender(event)) return []
-    return cookieSyncService.listInjectedCookies(url, partition)
+    return cookieSyncService.listInjectedCookies(url)
   })
 
   ipcMain.handle('cookie-sync:clear-site-cookies', async (event, url: string) => {

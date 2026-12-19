@@ -1,7 +1,6 @@
 export { useTabStore } from './tabStore'
 export { useNavStore } from './navStore'
 export { usePrefsStore } from './prefsStore'
-export { useMoyuStore } from './moyuStore'
 export { useSettingsStore } from './settingsStore'
 export { useWallpaperStore } from './wallpaperStore'
 export { useAiStore } from './aiStore'

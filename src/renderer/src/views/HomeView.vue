@@ -60,7 +60,7 @@ function openSearch() {
             摸鱼神器
           </h1>
           <p class="text-xs mt-1.5 leading-relaxed" style="color: var(--color-text-tertiary)">
-            伪装成 IDE 的多站点浏览器 · 快捷键
+            按
             <span class="kbd-badge mx-1">Ctrl</span>
             <span class="kbd-badge mr-1">K</span>
             快速定位或打开工具

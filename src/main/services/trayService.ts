@@ -12,7 +12,6 @@ export interface TrayHandlers {
 }
 
 export interface TrayState {
-  bossKey: string
   hideKey: string
   summonKey: string
   ideaKey: string
@@ -42,7 +41,6 @@ function buildMenu(state: TrayState, handlers: TrayHandlers): Menu {
       click: handlers.toggleIdeaDock
     },
     { type: 'separator' },
-    { label: `老板键：${acceleratorLabel(state.bossKey)}`, enabled: false },
     { label: `快速隐藏：${acceleratorLabel(state.hideKey)}`, enabled: false },
     { label: `全局唤起：${acceleratorLabel(state.summonKey)}`, enabled: false },
     { label: `灵感快记：${acceleratorLabel(state.ideaKey)}`, enabled: false },
@@ -54,7 +52,7 @@ function buildMenu(state: TrayState, handlers: TrayHandlers): Menu {
 export function createTray(handlers: TrayHandlers, state: TrayState): Tray {
   const image = nativeImage.createFromPath(resourcePath('tray.png'))
   tray = new Tray(image.isEmpty() ? nativeImage.createEmpty() : image)
-  tray.setToolTip('Visual Studio Code')
+  tray.setToolTip('摸鱼神器')
   tray.setContextMenu(buildMenu(state, handlers))
   tray.on('click', () => handlers.show())
   return tray

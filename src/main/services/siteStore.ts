@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app } from 'electron'
-import { defaultSites, type Site, type SiteChange, type SiteChangeResult } from '@shared/sitePreview'
+import { defaultSites, type Site } from '@shared/cookieSync'
 
 function normalizeUrl(value: unknown): string | undefined {
   if (typeof value !== 'string') return
@@ -20,7 +20,6 @@ function isSavedSite(value: unknown): value is Site {
 
 class SiteStore {
   private sites?: Promise<Site[]>
-  private writes = Promise.resolve()
 
   private get filePath(): string {
     return join(app.getPath('userData'), 'sites.json')
@@ -32,16 +31,6 @@ class SiteStore {
   }
 
   list(): Promise<Site[]> {
-    return this.writes.then(() => this.read())
-  }
-
-  change(change: SiteChange): Promise<SiteChangeResult> {
-    const result = this.writes.then(() => this.apply(change))
-    this.writes = result.then(() => undefined, () => undefined)
-    return result
-  }
-
-  private read(): Promise<Site[]> {
     this.sites ??= this.load().catch((error) => {
       this.sites = undefined
       throw error
@@ -69,29 +58,6 @@ class SiteStore {
       // 文件不存在或内容损坏都回退默认值，不把错误抛给界面
       return undefined
     }
-  }
-
-  private async apply(change: SiteChange): Promise<SiteChangeResult> {
-    const sites = await this.read()
-    if (change?.type === 'remove') {
-      if (!sites.some((site) => site.id === change.id)) return { error: '该网站已不存在' }
-      const updated = sites.filter((site) => site.id !== change.id)
-      await this.persist(updated)
-      return { sites: updated }
-    }
-
-    if (change?.type !== 'save' || typeof change.name !== 'string') return { error: '网站信息无效' }
-    const name = change.name.trim()
-    const url = normalizeUrl(change.url)
-    if (!name) return { error: '请输入网站名称' }
-    if (!url) return { error: '请输入以 https:// 开头且不含账号密码的网址' }
-    if (change.id !== undefined && !sites.some((site) => site.id === change.id)) return { error: '该网站已不存在' }
-    if (sites.some((site) => site.url === url && site.id !== change.id)) return { error: '该网址已添加' }
-
-    const site = { id: change.id ?? randomUUID(), name, url }
-    const updated = change.id === undefined ? [...sites, site] : sites.map((item) => item.id === change.id ? site : item)
-    await this.persist(updated)
-    return { sites: updated, selectedId: change.id === undefined ? site.id : undefined }
   }
 
   private async persist(sites: Site[]): Promise<void> {

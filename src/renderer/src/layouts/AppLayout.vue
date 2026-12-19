@@ -2,24 +2,16 @@
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import TitleBar from '../components/TitleBar.vue'
 import Sidebar from '../components/Sidebar.vue'
-import CodeSidebar from '../components/CodeSidebar.vue'
 import TabBar from '../components/TabBar.vue'
 import WorkArea from '../components/WorkArea.vue'
 import StatusBar from '../components/StatusBar.vue'
 import SearchPalette from '../components/SearchPalette.vue'
 import WallpaperBackdrop from '../components/WallpaperBackdrop.vue'
-import { useMoyuStore, useNavStore, useSettingsStore, useTabStore, useWallpaperStore } from '../stores'
+import { useSettingsStore, useTabStore, useWallpaperStore } from '../stores'
 
 const tabStore = useTabStore()
-const navStore = useNavStore()
-const moyuStore = useMoyuStore()
 const settingsStore = useSettingsStore()
 const wallpaperStore = useWallpaperStore()
-const disguised = computed(() =>
-  moyuStore.bossMode &&
-  tabStore.activeTab?.toolId === 'moyu-resources' &&
-  !navStore.isSettings
-)
 
 const hasActiveBackground = computed(
   () =>
@@ -91,19 +83,18 @@ onBeforeUnmount(() => {
     <WallpaperBackdrop />
 
     <div class="relative z-10 flex h-full flex-col">
-      <TitleBar :disguise="disguised" />
+      <TitleBar />
 
       <div class="flex flex-1 min-h-0">
-        <CodeSidebar v-if="disguised" @settings="navStore.setWorkspace('settings')" />
-        <Sidebar v-else />
+        <Sidebar />
 
         <div class="flex flex-col flex-1 min-w-0">
-          <TabBar v-if="!disguised" />
+          <TabBar />
           <WorkArea />
         </div>
       </div>
 
-      <StatusBar :disguise="disguised" />
+      <StatusBar />
       <SearchPalette />
     </div>
   </div>

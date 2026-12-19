@@ -18,7 +18,7 @@ const isWallpaperActive = computed(() =>
     : backgroundSettings.hasBackground
 )
 
-type ShortcutField = 'bossKey' | 'hideKey' | 'summonKey' | 'videoSummonKey' | 'videoPreviousKey' | 'videoNextKey' | 'ideaKey'
+type ShortcutField = 'hideKey' | 'summonKey' | 'videoSummonKey' | 'videoPreviousKey' | 'videoNextKey' | 'ideaKey'
 
 const version = ref('')
 const dataDir = ref('')
@@ -215,7 +215,6 @@ async function apply(patch: Partial<Pick<AppSettings, ShortcutField>>): Promise<
   shortcutError.value = ''
   try {
     const result = await api.apply(
-      next.bossKey,
       next.hideKey,
       next.summonKey,
       next.videoSummonKey,
@@ -439,7 +438,6 @@ function hideToTray(): void {
         <div class="space-y-3 px-4 py-4">
           <div
             v-for="item in [
-              { field: 'bossKey' as const, title: '老板键', desc: '全局生效，切换假代码界面 / 摸鱼界面' },
               { field: 'hideKey' as const, title: '快速隐藏', desc: '全局生效，按下立即隐藏窗口，再按一次恢复' },
               { field: 'summonKey' as const, title: '全局唤起', desc: '在任何程序里唤起窗口并打开命令面板' },
               { field: 'videoSummonKey' as const, title: '视频播放 / 隐藏', desc: '在鼠标当前位置播放悬浮视频，支持键盘或键盘 + 鼠标组合' },

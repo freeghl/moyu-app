@@ -1,15 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import type { BrowserProfileInfo, CookieItem, TargetPartition } from '@shared/cookieSync'
-import type { Site } from '@shared/sitePreview'
-import { useMoyuStore, useTabStore } from '../../../stores'
+import type { BrowserProfileInfo, CookieItem, Site } from '@shared/cookieSync'
 
 interface SelectableCookie extends CookieItem {
   selected: boolean
 }
-
-const tabStore = useTabStore()
-const moyu = useMoyuStore()
 
 const sites = ref<Site[]>([])
 const targetUrl = ref('')
@@ -27,7 +22,6 @@ const showValues = ref(false)
 
 const cookies = ref<SelectableCookie[]>([])
 const injectedCookies = ref<CookieItem[]>([])
-const targetPartitions = ref<TargetPartition[]>(['moyu-sites', 'site-preview'])
 const clearExisting = ref(false)
 
 const warningMsg = ref('')
@@ -63,7 +57,7 @@ function clearFeedback(): void {
 
 async function loadSites(): Promise<void> {
   try {
-    sites.value = (await window.api?.sitePreview.listSites()) ?? []
+    sites.value = (await window.api?.cookieSync.listSites()) ?? []
     if (!targetUrl.value && sites.value[0]) {
       targetUrl.value = sites.value[0].url
     }
@@ -161,7 +155,7 @@ async function parseTextCookies(): Promise<void> {
   }
 }
 
-async function injectSelected(openInBrowser = false): Promise<void> {
+async function injectSelected(): Promise<void> {
   clearFeedback()
   const url = normalizeSiteUrl(targetUrl.value)
   if (!url) {
@@ -172,10 +166,6 @@ async function injectSelected(openInBrowser = false): Promise<void> {
     errorMsg.value = '请先读取或解析至少一条 Cookie'
     return
   }
-  if (!targetPartitions.value.length) {
-    errorMsg.value = '请至少选择一个目标浏览器会话'
-    return
-  }
 
   injecting.value = true
   try {
@@ -183,7 +173,6 @@ async function injectSelected(openInBrowser = false): Promise<void> {
     const res = await window.api?.cookieSync.injectCookies({
       url,
       cookies: plainCookies,
-      partitions: [...targetPartitions.value],
       clearExisting: clearExisting.value
     })
     if (!res) return
@@ -192,11 +181,7 @@ async function injectSelected(openInBrowser = false): Promise<void> {
     if (res.failedCount > 0) {
       warningMsg.value = `已注入 ${res.injectedCount} 条，失败 ${res.failedCount} 条：${res.errors[0] ?? ''}`
     } else {
-      statusMsg.value = `已成功注入 ${res.injectedCount} 条 Cookie 到目标浏览器会话`
-    }
-
-    if (openInBrowser) {
-      await openTargetInMoyu(url)
+      statusMsg.value = `已成功注入 ${res.injectedCount} 条 Cookie 到应用内临时会话`
     }
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '注入 Cookie 失败'
@@ -205,52 +190,13 @@ async function injectSelected(openInBrowser = false): Promise<void> {
   }
 }
 
-async function openTargetInMoyu(url: string): Promise<void> {
-  const parsed = new URL(url)
-  const existing = sites.value.find((s) => {
-    try {
-      return new URL(s.url).hostname === parsed.hostname
-    } catch {
-      return false
-    }
-  })
-
-  if (existing) {
-    moyu.requestOpenSite(existing.id)
-    tabStore.openTool('moyu-resources')
-    return
-  }
-
-  const addRes = await window.api?.sitePreview.changeSite({
-    type: 'save',
-    name: parsed.hostname,
-    url: parsed.origin
-  })
-  if (addRes && 'sites' in addRes) {
-    sites.value = addRes.sites
-    const targetId = addRes.selectedId || addRes.sites.find((s) => {
-      try {
-        return new URL(s.url).hostname === parsed.hostname
-      } catch {
-        return false
-      }
-    })?.id
-    if (targetId) {
-      moyu.requestOpenSite(targetId)
-      tabStore.openTool('moyu-resources')
-      return
-    }
-  }
-  errorMsg.value = (addRes && 'error' in addRes ? addRes.error : undefined) || '自动添加到摸鱼浏览器站点列表失败，请手动在“管理网站”中添加'
-}
-
 async function refreshInjected(): Promise<void> {
   const url = normalizeSiteUrl(targetUrl.value)
   if (!url) {
     injectedCookies.value = []
     return
   }
-  injectedCookies.value = (await window.api?.cookieSync.listInjectedCookies(url, 'moyu-sites')) ?? []
+  injectedCookies.value = (await window.api?.cookieSync.listInjectedCookies(url)) ?? []
 }
 
 async function clearTargetCookies(): Promise<void> {
@@ -259,7 +205,7 @@ async function clearTargetCookies(): Promise<void> {
   if (!url) return
   await window.api?.cookieSync.clearSiteCookies(url)
   await refreshInjected()
-  statusMsg.value = '已清除该站点在摸鱼浏览器中的 Cookie'
+  statusMsg.value = '已清除临时会话中该站点的 Cookie'
 }
 
 function maskValue(val: string): string {
@@ -267,18 +213,6 @@ function maskValue(val: string): string {
   if (val.length <= 8) return '••••••••'
   return `${val.slice(0, 4)}••••${val.slice(-4)}`
 }
-
-watch(
-  () => moyu.cookieTargetUrl,
-  (next) => {
-    if (next) {
-      targetUrl.value = next
-      moyu.cookieTargetUrl = ''
-      void refreshInjected()
-    }
-  },
-  { immediate: true }
-)
 
 watch(targetUrl, () => {
   void refreshInjected()
@@ -297,15 +231,9 @@ onMounted(async () => {
         <div>
           <h1 class="text-base font-semibold">站点 Cookie 同步</h1>
           <p class="mt-0.5 text-(--color-text-tertiary)">
-            从本地浏览器读取或导入指定网站的 Cookie，并注入到内置摸鱼浏览器中直接访问
+            从本地浏览器或文本导入 Cookie，注入应用内临时会话。退出应用后清空。
           </p>
         </div>
-        <button
-          class="rounded border border-(--color-border-default) px-3 py-1.5 hover:bg-(--color-bg-overlay)"
-          @click="tabStore.openTool('moyu-resources')"
-        >
-          打开摸鱼浏览器
-        </button>
       </header>
 
       <!-- 1. 目标站点 -->
@@ -458,14 +386,6 @@ onMounted(async () => {
           </div>
 
           <div class="flex flex-wrap items-center gap-3">
-            <label class="flex cursor-pointer items-center gap-1.5">
-              <input v-model="targetPartitions" type="checkbox" value="moyu-sites" />
-              <span>摸鱼浏览器</span>
-            </label>
-            <label class="flex cursor-pointer items-center gap-1.5">
-              <input v-model="targetPartitions" type="checkbox" value="site-preview" />
-              <span>老板模式预览</span>
-            </label>
             <label class="flex cursor-pointer items-center gap-1.5 text-(--color-text-tertiary)">
               <input v-model="clearExisting" type="checkbox" />
               <span>注入前清除旧 Cookie</span>
@@ -514,18 +434,11 @@ onMounted(async () => {
 
         <div class="mt-4 flex flex-wrap justify-end gap-2">
           <button
-            class="rounded border border-(--color-border-default) px-3.5 py-1.5 hover:bg-(--color-bg-overlay) disabled:opacity-50"
-            :disabled="injecting || !selectedCookies.length"
-            @click="injectSelected(false)"
-          >
-            {{ injecting ? '注入中…' : '仅注入 Cookie' }}
-          </button>
-          <button
             class="rounded bg-(--color-accent) px-4 py-1.5 font-medium text-white hover:opacity-90 disabled:opacity-50"
             :disabled="injecting || !selectedCookies.length"
-            @click="injectSelected(true)"
+            @click="injectSelected()"
           >
-            {{ injecting ? '处理中…' : '注入并在摸鱼浏览器中打开' }}
+            {{ injecting ? '注入中…' : '注入 Cookie' }}
           </button>
         </div>
       </div>

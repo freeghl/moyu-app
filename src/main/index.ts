@@ -4,7 +4,7 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import * as koffi from 'koffi'
 import type { AppPreferences, WindowState } from '@shared/preferences'
 import { windowService } from './services/windowService'
-import { hideSitePreview, registerAllIpc, setupSitePreview, setupTimeCoachEvents, setupWindowEvents } from './ipc'
+import { registerAllIpc, setupTimeCoachEvents, setupWindowEvents } from './ipc'
 import { preferenceStore } from './services/preferenceStore'
 import { createTray, destroyTray, updateTray, type TrayHandlers } from './services/trayService'
 import { shortcutService } from './services/shortcutService'
@@ -90,7 +90,7 @@ function windowOptions(state: WindowState): Electron.BrowserWindowConstructorOpt
     show: false,
     frame: false,
     titleBarStyle: 'hidden',
-    title: 'Visual Studio Code',
+    title: '摸鱼神器',
     backgroundColor: '#090a0d',
     icon: resourcePath('icon.png'),
     webPreferences: {
@@ -135,20 +135,8 @@ function showWindow(): void {
 function hideWindow(): void {
   const window = windowService.getMainWindow()
   if (!window || window.isDestroyed()) return
-  hideSitePreview(window)
   hoverVideoService.hide()
   window.hide()
-  syncTray()
-}
-
-function toggleBoss(): void {
-  const window = windowService.getMainWindow()
-  if (!window || window.isDestroyed()) return
-  hideSitePreview(window)
-  hoverVideoService.hide()
-  if (!window.isVisible()) window.show()
-  window.focus()
-  window.webContents.send('moyu:toggle-boss')
   syncTray()
 }
 
@@ -165,7 +153,6 @@ function toggleHide(): void {
 function summon(): void {
   const window = windowService.getMainWindow()
   if (!window || window.isDestroyed()) return
-  hideSitePreview(window)
   hoverVideoService.hide()
   if (!window.isVisible()) window.show()
   window.focus()
@@ -192,7 +179,6 @@ function syncTray(): void {
   updateTray(
     {
       windowVisible: Boolean(window && !window.isDestroyed() && window.isVisible()),
-      bossKey: preferences.settings.bossKey,
       hideKey: preferences.settings.hideKey,
       summonKey: preferences.settings.summonKey,
       ideaKey: preferences.settings.ideaKey,
@@ -209,7 +195,6 @@ function createWindow(state: WindowState): void {
   hoverVideoService.attach(mainWindow)
   wallpaperManager.attachWindow(mainWindow)
   setupWindowEvents(mainWindow)
-  setupSitePreview(mainWindow)
   setupTimeCoachEvents(mainWindow)
 
   mainWindow.once('ready-to-show', () => {
@@ -265,7 +250,6 @@ if (!locked) {
     await wallpaperManager.init()
     await activityTrackerService.init()
     shortcutService.setHandlers({
-      toggleBoss,
       toggleHide,
       summon,
       toggleVideo: () => hoverVideoService.toggleAtCursor(),
@@ -283,7 +267,6 @@ if (!locked) {
 
     createTray(trayHandlers, {
       windowVisible: false,
-      bossKey: preferences.settings.bossKey,
       hideKey: preferences.settings.hideKey,
       summonKey: preferences.settings.summonKey,
       ideaKey: preferences.settings.ideaKey,
