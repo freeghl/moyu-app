@@ -302,9 +302,11 @@ function look(e: MouseEvent) {
 }
 
 let frame = 0
+let resumeFrames: (() => void) | undefined
 let unsubscribe: (() => void) | undefined
 watch(active, visible => {
-  if (visible) return
+  if (visible) return resumeFrames?.()
+  cancelAnimationFrame(frame)
   clearInput()
   if (document.fullscreenElement === arena.value) void toggleScreen()
 })
@@ -366,7 +368,7 @@ onMounted(async () => {
   let finalPainted = false
   function draw(t: number) {
     frame = requestAnimationFrame(draw)
-    const dt = Math.min(100,t-previous)
+    const dt = previous ? Math.min(100, t - previous) : 0
     previous = t
     if (!active.value) return
     if (phase.value === 'playing') {
@@ -386,7 +388,11 @@ onMounted(async () => {
       last = t
     }
   }
-  frame = requestAnimationFrame(draw)
+  resumeFrames = () => {
+    previous = 0
+    frame = requestAnimationFrame(draw)
+  }
+  if (active.value) resumeFrames()
 })
 onBeforeUnmount(() => {
   document.removeEventListener('fullscreenchange',screenChange)

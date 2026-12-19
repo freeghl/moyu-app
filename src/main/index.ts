@@ -188,7 +188,7 @@ function syncTray(): void {
   )
 }
 
-function createWindow(state: WindowState): void {
+function createWindow(state: WindowState): BrowserWindow {
   const mainWindow = new BrowserWindow(windowOptions(state))
 
   windowService.setMainWindow(mainWindow)
@@ -227,6 +227,7 @@ function createWindow(state: WindowState): void {
   } else {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
+  return mainWindow
 }
 
 const locked = app.requestSingleInstanceLock()
@@ -247,8 +248,7 @@ if (!locked) {
 
     registerAllIpc()
     registerWallpaperProtocolHandler((id) => wallpaperStore.resolveItemDir(id))
-    await wallpaperManager.init()
-    await activityTrackerService.init()
+    await Promise.all([wallpaperManager.init(), activityTrackerService.init()])
     shortcutService.setHandlers({
       toggleHide,
       summon,
@@ -274,8 +274,10 @@ if (!locked) {
     })
 
     hoverVideoService.applyPreferences(preferences.hoverVideo)
-    createWindow(preferences.window)
-    ideaWindowService.init()
+    const mainWindow = createWindow(preferences.window)
+    mainWindow.once('ready-to-show', () => {
+      if (!lifecycle.isQuitting()) ideaWindowService.init()
+    })
     updateService.init()
 
     app.on('activate', () => {

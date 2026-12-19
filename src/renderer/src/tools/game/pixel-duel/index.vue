@@ -156,6 +156,7 @@ function preview(t: number) {
 }
 let held = 0
 let animation = 0
+let resumeFrames: (() => void) | undefined
 
 async function refresh() {
   networks.value = await api.addresses()
@@ -250,7 +251,11 @@ watch(() => active.value && phase.value === 'lobby', searching => {
   if (searching) searchRooms()
   else if (phase.value === 'lobby' || training.value) api.leave()
 }, { immediate: true })
-watch(active, visible => { if (!visible) release() })
+watch(active, visible => {
+  if (visible) return resumeFrames?.()
+  cancelAnimationFrame(animation)
+  release()
+})
 onMounted(async () => {
   void refresh()
   document.addEventListener('fullscreenchange', screenChange)
@@ -272,7 +277,10 @@ onMounted(async () => {
     if (active.value) paint(picking.value ? preview(t) : fight.value, t)
     animation = requestAnimationFrame(render)
   }
-  animation = requestAnimationFrame(render)
+  resumeFrames = () => {
+    animation = requestAnimationFrame(render)
+  }
+  if (active.value) resumeFrames()
 })
 onBeforeUnmount(() => {
   document.removeEventListener('fullscreenchange', screenChange)

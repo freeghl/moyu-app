@@ -24,9 +24,9 @@ function handleToolClick(toolId: string): void {
       <!-- Empty / Dashboard Home View when no tabs are opened -->
       <HomeView v-if="showHome" @open-tool="handleToolClick" />
 
-      <!-- Active Tool Tabs: Each open tool remains mounted and uses v-show to guarantee 100% state retention -->
+      <!-- Only visited tabs stay mounted, preserving their state across switches. -->
       <div
-        v-for="tab in tabStore.tabs"
+        v-for="tab in tabStore.mountedTabs"
         :key="tab.id"
         class="absolute inset-0 overflow-auto"
         v-show="tab.isActive"

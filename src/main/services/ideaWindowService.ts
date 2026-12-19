@@ -32,22 +32,8 @@ class IdeaWindowService {
   }
 
   init(): void {
-    const win = this.ensureWindow()
-    const mountCapsule = (): void => {
-      if (win.isDestroyed()) return
-      this.expanded = false
-      const bounds = this.computePillBounds()
-      this.applyBounds(win, bounds)
-      win.setAlwaysOnTop(true, 'floating')
-      win.showInactive()
-      this.emitState()
-    }
-
-    if (this.ready) {
-      mountCapsule()
-    } else {
-      win.once('ready-to-show', mountCapsule)
-    }
+    // A shortcut may already have opened the dock while the main window loaded.
+    if (!this.win) this.showDock()
   }
 
   showDock(): void {

@@ -47,7 +47,9 @@ class ActivityTrackerService {
     this.settings = await timeCoachStore.getSettings()
     this.todayDate = formatLocalDate()
     this.todaySegments = await timeCoachStore.getSegments(this.todayDate)
-    await timeCoachStore.cleanupExpired(this.settings.retentionDays)
+    void timeCoachStore.cleanupExpired(this.settings.retentionDays).catch(error => {
+      console.warn('[time-coach] Failed to clean up expired records', error)
+    })
 
     powerMonitor.on('lock-screen', () => {
       if (this.state === 'active' || this.state === 'idle') {

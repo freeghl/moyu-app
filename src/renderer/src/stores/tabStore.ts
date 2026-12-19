@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed, shallowRef, defineAsyncComponent, type Component } from 'vue'
+import { ref, computed, shallowReactive, defineAsyncComponent, type Component } from 'vue'
 import type { TabItem } from '@shared/types'
 import { toolRegistry } from '../registry'
 import { usePrefsStore } from './prefsStore'
@@ -14,7 +14,8 @@ export const useTabStore = defineStore('tabs', () => {
   const activeTabId = ref<string | null>(null)
 
   // Keep the async component identity stable for each open tab.
-  const tabComponents = shallowRef<Map<string, Component>>(new Map())
+  const tabComponents = shallowReactive(new Map<string, Component>())
+  const mountedTabs = computed(() => tabs.value.filter(tab => tabComponents.has(tab.id)))
   const closedStack: string[] = []
   let restoring = false
 
@@ -53,8 +54,6 @@ export const useTabStore = defineStore('tabs', () => {
       isActive: true
     }
 
-    tabComponents.value.set(tabId, defineAsyncComponent(tool.component))
-
     tabs.value.push(tab)
     activeTabId.value = tabId
     _updateActiveStates()
@@ -66,7 +65,7 @@ export const useTabStore = defineStore('tabs', () => {
     if (index === -1) return
 
     const [removed] = tabs.value.splice(index, 1)
-    tabComponents.value.delete(tabId)
+    tabComponents.delete(tabId)
     closedStack.push(removed.toolId)
     if (closedStack.length > MAX_CLOSED) closedStack.shift()
 
@@ -128,11 +127,11 @@ export const useTabStore = defineStore('tabs', () => {
       const target = tabs.value.find((tab) => tab.toolId === session.activeToolId)
       if (target) {
         activeTabId.value = target.id
-        _updateActiveStates()
       }
     } finally {
       restoring = false
     }
+    _updateActiveStates()
     persist()
   }
 
@@ -140,21 +139,29 @@ export const useTabStore = defineStore('tabs', () => {
     const index = tabs.value.findIndex((t) => t.id === tabId)
     if (index === -1) return
     tabs.value.splice(index, 1)
-    tabComponents.value.delete(tabId)
+    tabComponents.delete(tabId)
   }
 
   function _updateActiveStates(): void {
+    // Restore the entire tab strip before choosing the first component to mount.
+    if (restoring) return
+    const current = activeTab.value
+    if (current && !tabComponents.has(current.id)) {
+      const tool = toolRegistry.get(current.toolId)
+      if (tool) tabComponents.set(current.id, defineAsyncComponent(tool.component))
+    }
     tabs.value.forEach((t) => {
       t.isActive = t.id === activeTabId.value
     })
   }
 
   function getTabComponent(tabId: string) {
-    return tabComponents.value.get(tabId)
+    return tabComponents.get(tabId)
   }
 
   return {
     tabs,
+    mountedTabs,
     activeTabId,
     activeTab,
     openTool,
