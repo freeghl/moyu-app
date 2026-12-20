@@ -1,6 +1,6 @@
 import { dialog, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
-import { basename, relative } from 'node:path'
+import { relative } from 'node:path'
 import { writeFile } from 'node:fs/promises'
 import type { GitRequest, AgentTeam, AgentEngine, Decision, Mission, Workspace } from '../../shared/agent'
 import { validateEngine } from '../services/agentProtocol'
@@ -98,8 +98,7 @@ export function registerAgentIpc() {
     if (kind === 'files' && (!root || !roots.has(root))) throw Error('未授权项目')
     const result = await dialog.showOpenDialog(windowService.getMainWindow()!, {
       defaultPath: kind === 'files' ? root : undefined,
-      properties: kind === 'project' ? ['openDirectory'] : kind === 'files' ? ['openFile', 'multiSelections'] : ['openFile'],
-      filters: kind === 'skill' ? [{ name: 'SKILL.md', extensions: ['md'] }] : []
+      properties: kind === 'project' ? ['openDirectory'] : kind === 'files' ? ['openFile', 'multiSelections'] : ['openFile']
     })
     if (result.canceled) return []
     return result.filePaths.map(file => {
@@ -108,12 +107,6 @@ export function registerAgentIpc() {
       if (kind === 'project') {
         roots.add(path)
         return path
-      }
-      if (kind === 'skill') {
-        if (basename(path).toLowerCase() !== 'skill.md' || statSync(path).size > 32000) {
-          throw Error('请选择 32 KB 以内的 SKILL.md')
-        }
-        return readFileSync(path, 'utf8')
       }
       return relative(root!, path).replaceAll('\\', '/')
     })

@@ -37,7 +37,6 @@ export interface AgentRole {
   name: string
   engine: string
   prompt: string
-  skill: string
   readOnly?: boolean
 }
 
@@ -255,7 +254,7 @@ export interface AgentAPI {
   git(spaceId: string): Promise<ProjectGit[]>
   configure(action: 'save' | 'remove' | 'scan' | 'test' | 'export' | 'import', engine?: AgentEngine): Promise<string | AgentEngine>
   load(): Promise<AgentState>
-  pick(kind: 'project' | 'files' | 'skill' | 'program', root?: string): Promise<string[]>
+  pick(kind: 'project' | 'files' | 'program', root?: string): Promise<string[]>
   team(action: 'save' | 'remove', team: AgentTeam): Promise<void>
   save(space: Workspace): Promise<void>
   start(mission: Mission): Promise<string>

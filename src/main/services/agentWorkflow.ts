@@ -12,7 +12,7 @@ export function composeTeams(teams: AgentTeam[], mission: Mission) {
   }
   const roles: AgentRole[] = [{
     name: '总指挥', engine: required(commander, '总指挥模型'), choice: mission.commanderChoice,
-    prompt: '协调团队并验收', skill: '', readOnly: true
+    prompt: '协调团队并验收', readOnly: true
   }]
   const groups: TeamGroup[] = orders.map(order => {
     const team = teams.find(t => t.id === order.id)
@@ -156,7 +156,7 @@ export function agentPrompt(job: Job, role: number, index = job.steps.findIndex(
   const step = order ?? job.steps[index]
   const shared = {
     目标: job.goal, 规则: job.space.rules, 记忆: job.space.memory,
-    当前角色: member.name, 技能: member.skill
+    当前角色: member.name
   }
   const files = job.sources.flatMap(({ project, path, content, original }, id) => {
     // Old persisted steps predate fileIds. An explicit empty array never grants all files.
@@ -173,7 +173,7 @@ export function agentPrompt(job: Job, role: number, index = job.steps.findIndex(
         总方案: job.plan, 复核: job.review, 文件范围: order.fileIds, 文件: files,
         用户补充: job.messages.filter(m => m.startsWith('用户 · ')),
         允许修改: job.write, 项目直连: job.directProject != null,
-        成员: group.workers.map(id => ({ id, ...job.space.roles[id], skill: undefined })) })
+        成员: group.workers.map(id => ({ id, ...job.space.roles[id] })) })
   }
   const context = role === 0 ? {
     参与团队: job.groups,
@@ -237,7 +237,7 @@ export function prepareTurn(job: Job, role: number, engine: string, name: string
   const model = member.choice?.model ?? (engine === 'codex' || engine === 'agy' ? job.models?.[engine] : undefined)
   const prompt = question ?
     '这是用户单独向你提问。直接用中文回答，无需任务 JSON，禁止执行工具或修改文件。\n' +
-    JSON.stringify({ 角色: member.name, 职责: member.prompt, 技能: member.skill, 规则: job.space.rules,
+    JSON.stringify({ 角色: member.name, 职责: member.prompt, 规则: job.space.rules,
       记忆: job.space.memory, 任务: job.goal, 本人交付: job.steps.filter(s => s.role === role && s.result).map(s => s.result),
       问题: question }) : agentPrompt(job, role, index)
   const request = question ?? (job.stage === 'executing' ? step?.contextRequest || step?.task : job.goal) ?? job.goal

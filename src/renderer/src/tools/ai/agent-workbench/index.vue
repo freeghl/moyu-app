@@ -56,8 +56,8 @@ function newTeam(): AgentTeam {
   return {
     id: crypto.randomUUID(), name: '',
     roles: [
-      { name: '技术负责人', engine: 'claude', prompt: '分配队内任务，核对并汇报交付结果', skill: '' },
-      { name: '开发工程师', engine: 'codex', prompt: '实现最小变更，说明验证方法', skill: '' }
+      { name: '技术负责人', engine: 'claude', prompt: '分配队内任务，核对并汇报交付结果' },
+      { name: '开发工程师', engine: 'codex', prompt: '实现最小变更，说明验证方法' }
     ]
   }
 }
@@ -151,13 +151,6 @@ function addFiles(i: number) {
   perform(async () => {
     const paths = await api!.pick('files', space.value.projects[i])
     files.value[i] = [...new Set([...files.value[i].split('\n'), ...paths].filter(Boolean))].join('\n')
-  })
-}
-
-function pickSkill(role: AgentRole) {
-  perform(async () => {
-    const [text] = await api!.pick('skill')
-    if (text) role.skill = text
   })
 }
 
@@ -308,7 +301,6 @@ function decide(input: Decision) {
           :available="available"
           @edit-team="editTeam"
           @save-team="saveTeam"
-          @pick-skill="pickSkill"
           @swap="swap"
           @open-config="openConfig"
           @refresh="refreshAll"

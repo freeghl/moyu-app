@@ -20,7 +20,6 @@ const removingModel = defineModel<boolean>('removingModel', { default: false })
 const emit = defineEmits<{
   'edit-team': [team?: AgentTeam]
   'save-team': [action: 'join' | 'save' | 'remove']
-  'pick-skill': [role: AgentRole]
   swap: [role: AgentRole]
   'open-config': []
   refresh: []
@@ -59,7 +58,7 @@ const emit = defineEmits<{
       <label>团队名称（必填）<input v-model.trim="draft.name" name="teamName" required maxlength="60" placeholder="例如，后端团队"></label>
       <header>
         <h2>团队成员</h2>
-        <button type="button" @click="draft.roles.push({ name: '', prompt: '', skill: '', engine: 'codex' })">＋ 添加角色</button>
+        <button type="button" @click="draft.roles.push({ name: '', prompt: '', engine: 'codex' })">＋ 添加角色</button>
       </header>
       <fieldset v-for="(role, i) in draft.roles" :key="i">
         <legend>{{ i === 0 ? '团队指挥 · 只读' : '执行 Agent ' + i }}</legend>
@@ -79,17 +78,6 @@ const emit = defineEmits<{
         </div>
         <label>职责与提示词<textarea v-model="role.prompt" rows="2"></textarea></label>
         <label v-if="i" class="check"><input v-model="role.readOnly" type="checkbox">只读角色，仅允许提交分析和交接消息</label>
-        <details>
-          <summary>高级设置 · 技能文档{{ role.skill ? '（已配置）' : '（可选）' }}</summary>
-          <section>
-            <p>用技能文档补充这个角色的工作步骤和规范。执行任务时，文档正文会随提示词一起发送给模型。</p>
-            <div class="row">
-              <button type="button" @click="emit('pick-skill', role)">导入技能文档</button>
-              <small>请选择不超过 32 KB 的 SKILL.md。再次导入会替换当前内容。</small>
-            </div>
-            <label v-if="role.skill">技能内容<textarea v-model="role.skill" rows="4"></textarea></label>
-          </section>
-        </details>
         <div class="row">
           <button type="button" @click="draft.roles.push({ ...role, name: role.name + ' 副本' })">复制为执行角色</button>
           <button v-if="i && draft.roles.length > 2" type="button" @click="draft.roles.splice(i, 1)">移除角色</button>
