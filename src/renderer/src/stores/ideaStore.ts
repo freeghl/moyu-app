@@ -65,6 +65,8 @@ function writeFallbackIdeas(items: IdeaItem[]): void {
 
 export const useIdeaStore = defineStore('idea', () => {
   const items = ref<IdeaItem[]>([])
+  // 跨工具传递一次性正文快照，不写入灵感记录。
+  const pendingAgentGoal = ref('')
   const loaded = ref(false)
   const loading = ref(false)
   const searchQuery = ref('')
@@ -278,6 +280,7 @@ export const useIdeaStore = defineStore('idea', () => {
 
   return {
     items,
+    pendingAgentGoal,
     loaded,
     loading,
     searchQuery,

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useIdeaStore } from '@/stores/ideaStore'
 import type { AgentTeam, AgentState, Workspace, Mission, AgentRole, Decision } from '@shared/agent'
 import { useAiStore } from '@/stores/aiStore'
 import { useAi } from '@/utils/useAi'
@@ -36,7 +37,7 @@ const state = ref<AgentState>({ spaces: [], jobs: [], available: [], engines: []
 const error = ref('')
 const busy = ref(false)
 const ready = ref(false)
-const nav = { publish: '任务中心', chat: '独立对话', engines: 'Agent 管理', team: '团队管理', setup: '工作空间', monitor: '执行监控', usage: '用量统计', guide: '使用说明' }
+const nav = { publish: '任务中心', chat: '独立对话', engines: 'Agent 管理', team: '团队管理', setup: '工作空间', usage: '用量统计', guide: '使用说明' }
 const page = ref<keyof typeof nav | 'job'>('setup')
 const today = ref(since(1))
 const clock = setInterval(() => { today.value = since(1) }, 30000)
@@ -68,6 +69,36 @@ const selected = ref('')
 const space = ref(fresh())
 const files = ref<string[]>([])
 const goal = ref('')
+const ideas = useIdeaStore()
+const goalEditor = ref<HTMLTextAreaElement>()
+const importedGoal = ref('')
+const incomingIdea = ref('')
+
+function importIdea() {
+  const content = incomingIdea.value
+  if (!content) return
+  if (!goal.value) {
+    files.value = space.value.projects.map(() => '')
+    tasks.value = {}
+    direct.value = -1
+    mode.value = 'review'
+    clearGitOptions()
+  }
+  if (goal.value !== content) goal.value = [goal.value, content].filter(Boolean).join('\n\n')
+  auto.value = consent.value = false
+  importedGoal.value = goal.value
+  incomingIdea.value = ''
+  nextTick(() => goalEditor.value?.focus())
+}
+
+watch([ready, busy, () => ideas.pendingAgentGoal], ([loaded, working, content]) => {
+  if (!loaded || working || !content) return
+  incomingIdea.value = content
+  ideas.pendingAgentGoal = ''
+  page.value = draftSpace.value ? 'setup' : 'publish'
+  if (!goal.value || goal.value === content) importIdea()
+  else nextTick(() => goalEditor.value?.scrollIntoView({ block: 'center' }))
+})
 const level = computed(() => difficulty.value === 'auto'
   ? estimateDifficulty(page.value === 'chat' ? question.value : goal.value,
     page.value === 'chat' || direct.value >= 0 ? 0 : files.value.flatMap(f => f.split('\n').filter(s => s.trim())).length)
@@ -104,9 +135,20 @@ const draft = ref(newTeam())
 const removing = ref(false)
 const chosen = ref<string[]>([])
 const tasks = ref<Record<string, string>>({})
-const commander = ref('')
-const commanderChoice = ref<AgentRole['choice']>()
+const customCommander = ref('')
+const customChoice = ref<AgentRole['choice']>()
 const roster = computed(() => chosen.value.flatMap(id => teams.value.filter(t => t.id === id)))
+const lead = computed(() => roster.value[0]?.roles[0])
+const commander = computed(() => customCommander.value || lead.value?.engine || '')
+const commanderChoice = computed(() => customCommander.value ? customChoice.value : lead.value?.choice)
+const authorizedPaths = computed(() => files.value.flatMap((text, i) =>
+  text.split('\n').map(p => p.trim()).filter(Boolean).map(p => files.value.length > 1 ? `项目 ${i + 1} / ${p}` : p)
+))
+const monitor = ref<HTMLElement>()
+const lanes = computed(() => groups.map(group => ({
+  name: group.name,
+  jobs: history.value.filter(j => group.phases.includes(j.phase) && j.goal.includes(filter.value.trim()))
+})))
 const available = (id: string) => engines.value.some(e => e.id === id && e.available)
 const engineName = (id: string) => engines.value.find(e => e.id === id)?.name ?? '不可用'
 const invalid = computed(() => !available(commander.value) || roster.value.some(t => t.roles.some(r => !available(r.engine))))
@@ -151,10 +193,6 @@ function saveTeam(action: 'join' | 'save' | 'remove' = 'join') {
       editTeam()
     } else {
       if (!chosen.value.includes(item.id)) chosen.value.push(item.id)
-      if (!available(commander.value)) {
-        commander.value = item.roles[0].engine
-        commanderChoice.value = item.roles[0].choice
-      }
       page.value = 'publish'
     }
   })
@@ -166,13 +204,19 @@ function moveUp(index: number) {
 function clone<T>(input: T): T { return JSON.parse(JSON.stringify(input)) }
 function switchSpace(item?: Workspace) {
   space.value = item ? clone(item) : fresh()
-  const migrated = teams.value.find(t => t.id === item?.id)
-  chosen.value = migrated ? [migrated.id] : []
-  commander.value = migrated?.roles[0].engine ?? ''
-  commanderChoice.value = migrated?.roles[0].choice
+  const last = history.value.find(j => j.chatRole == null && j.groups?.length)
+  const previous = last?.groups?.map(g => g.id).filter(id => teams.value.some(t => t.id === id)) ?? []
+  const fallback = teams.value.find(t => t.id === item?.id) ?? teams.value[0]
+  chosen.value = previous.length ? previous : fallback ? [fallback.id] : []
+  customCommander.value = ''
+  customChoice.value = undefined
+  filter.value = ''
+  mode.value = 'review'
   tasks.value = {}
   files.value = space.value.projects.map(() => '')
-  goal.value = question.value = error.value = ''
+  if (goal.value !== importedGoal.value) importedGoal.value = ''
+  goal.value = importedGoal.value
+  question.value = error.value = ''
   chatRole.value = 0
   chatEngine.value = ''
   difficulty.value = 'auto'
@@ -259,7 +303,7 @@ function publish() {
       directProject: direct.value < 0 ? undefined : direct.value,
       write: direct.value >= 0 || write.value, autoApply: direct.value < 0 && mode.value === 'auto' && write.value && auto.value
     })))
-    goal.value = ''
+    goal.value = importedGoal.value = ''
     tasks.value = {}
     clearGitOptions()
     auto.value = consent.value = false
@@ -313,7 +357,7 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
         </label>
         <nav aria-label="工作台导航">
           <button v-for="(label,key) in nav" :key="key" :aria-current="page === key ? 'page' : undefined"
-            @click="page = key; error = ''">{{ label }}<span v-if="key === 'monitor'">{{ history.length }}</span></button>
+            @click="page = key; error = ''">{{ label }}<span v-if="key === 'publish'">{{ history.length }}</span></button>
         </nav>
         <button @click="switchSpace()">＋ 新建工作空间</button>
         <h2>最近任务</h2>
@@ -336,7 +380,7 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
             <button :disabled="subscriptions.some(s => s.loading)" @click="refresh">刷新用量</button>
           </div>
         </div>
-        <section v-if="page === 'publish' || page === 'chat'" class="model-choice">
+        <section v-if="page === 'chat'" class="model-choice">
           <label>任务难度<select v-model="difficulty">
             <option value="auto">自动判断{{ level ? ' · ' + levels[level] : '' }}</option>
             <option v-for="(label,id) in levels" :key="id" :value="id">{{ label }}</option>
@@ -371,6 +415,7 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
           </button>
         </form>
         <form v-else-if="page === 'setup'" aria-label="工作空间设置" @submit.prevent="save(teams.length ? 'publish' : 'team')">
+          <p v-if="importedGoal" class="notice">已带入灵感正文。保存工作空间并选择团队后，即可查看任务草稿。</p>
           <header><h2>工作空间</h2><span class="badge">{{ space.projects.length }} 个项目</span></header>
           <label>工作空间名称<input v-model.trim="space.name" name="space" required maxlength="60" placeholder="例如，商城开发组"></label>
           <fieldset>
@@ -449,117 +494,155 @@ onUnmounted(() => { unsubscribe?.(); offOutput?.() })
             <button type="button" @click="openConfig">AI 模型配置</button>
           </div>
         </form>
-        <article v-else-if="page === 'monitor'">
-          <header><h2>执行监控</h2><button class="primary" @click="page = 'publish'">＋ 发布任务</button></header>
-          <label>搜索任务<input v-model="filter" type="search" placeholder="输入任务关键词"></label>
-          <div class="columns">
-            <section v-for="group in groups" :key="group.name" class="lane">
-              <h3>{{ group.name }}</h3>
-              <button v-for="j in history.filter(t => group.phases.includes(t.phase) && t.goal.includes(filter))" :key="j.id" class="history" @click="show(j.id)">
-                <strong>{{ j.goal }}</strong>
-                <small>{{ labels[j.phase] }} · {{ j.steps.filter(s => s.result).length }}/{{ j.steps.length }} 步</small>
-              </button>
-            </section>
-          </div>
-          <p v-if="!history.length">当前工作空间还没有任务。</p>
-        </article>
-        <form v-else-if="page === 'publish'" aria-label="发布任务" @submit.prevent="publish">
-          <header><h2>任务中心</h2><button type="button" @click="page = 'team'">编辑团队</button></header>
-          <UsagePanel v-if="!draftSpace" overview :state="state" :space-id="space.id" :today="today" :engines="engines" />
-          <GitOverview v-if="!changed" :space-id="space.id" />
-          <div v-if="changed" class="notice">请先保存工作空间。 <button type="button" @click="page = 'setup'">前往设置</button></div>
-          <div class="columns">
-            <label>总指挥运行方式（必选）
-              <select v-model="commander" name="commander" required @change="commanderChoice = undefined">
-                <option value="" disabled>选择负责全局规划和验收的模型</option>
-                <option v-for="e in engines" :key="e.id" :value="e.id" :disabled="!e.available">{{ e.name }}</option>
-              </select>
-            </label>
-            <ModelPicker v-model="commanderChoice" :engine="commander" />
-          <label>执行模式
-            <select v-model="mode">
-              <option value="manual">手动 · 指定各队任务和顺序，逐步确认</option>
-              <option value="review">半自动 · 审批方案和最终验收</option>
-              <option value="auto">全自动 · 自动规划、执行和复核</option>
-            </select>
-          </label>
-          </div>
-          <fieldset>
-            <legend>参与团队 · 已选 {{ roster.length }} 队</legend>
-            <button v-if="!teams.length" type="button" @click="editTeam(); page = 'team'">＋ 创建首个团队</button>
-            <div v-for="t in teams" :key="t.id" class="team-choice">
-              <label class="check">
-                <input v-model="chosen" name="teams" type="checkbox" :value="t.id">
-                <strong>{{ t.name }}</strong> · {{ t.roles.length }} 人 · 指挥 {{ engineName(t.roles[0].engine) }}
-              </label>
-              <details>
-                <summary>查看成员</summary>
-                <p v-for="(r,i) in t.roles" :key="i">{{ i ? (r.readOnly ? '只读' : '执行') : '指挥' }} · {{ r.name }} / {{ [engineName(r.engine), r.choice?.model, r.choice?.effort].filter(Boolean).join(' · ') }}</p>
-                <button type="button" @click="editTeam(t); page = 'team'">编辑此团队</button>
-              </details>
+        <template v-else-if="page === 'publish'">
+          <form class="task-form" aria-label="发布任务" @submit.prevent="publish">
+            <header>
+              <h2>任务中心</h2>
+              <button type="button" @click="monitor?.focus(); monitor?.scrollIntoView({ block: 'start' })">执行监控 · {{ history.length }}</button>
+            </header>
+            <div v-if="changed" class="notice">请先保存工作空间。 <button type="button" @click="page = 'setup'">前往设置</button></div>
+            <div v-if="incomingIdea" class="notice">
+              <p>已有任务草稿，要追加这条灵感吗？</p>
+              <pre>{{ incomingIdea }}</pre>
+              <div class="row">
+                <button type="button" @click="importIdea">追加到任务目标</button>
+                <button type="button" @click="incomingIdea = ''">取消导入</button>
+              </div>
             </div>
-            <p v-if="!chosen.length">至少选择一个团队。可同时选择多个团队协作。</p>
-          </fieldset>
-          <fieldset v-if="mode === 'manual' && roster.length">
-            <legend>按以下顺序执行</legend>
-            <div v-for="(t,i) in roster" :key="t.id">
-              <label>{{ i + 1 }} · {{ t.name }} 的任务（必填）
-                <textarea v-model.trim="tasks[t.id]" :name="'task-' + t.id" required rows="2"></textarea>
+            <small v-else-if="importedGoal && goal" role="status">已从灵感库带入正文，请确认工作空间、团队和文件权限后再发布。</small>
+            <label>任务目标<textarea ref="goalEditor" v-model.trim="goal" required rows="4" placeholder="描述需求、限制条件和验收标准"></textarea></label>
+            <details v-if="teams.length">
+              <summary>参与团队 · {{ roster.map(t => t.name).join('、') || '请选择团队' }}</summary>
+              <section>
+                <div v-for="t in teams" :key="t.id" class="team-choice">
+                  <label class="check">
+                    <input v-model="chosen" name="teams" type="checkbox" :value="t.id">
+                    <strong>{{ t.name }}</strong> · {{ t.roles.length }} 人 · 指挥 {{ engineName(t.roles[0].engine) }}
+                  </label>
+                  <details>
+                    <summary>查看成员</summary>
+                    <p v-for="(r,i) in t.roles" :key="i">{{ i ? (r.readOnly ? '只读' : '执行') : '指挥' }} · {{ r.name }} / {{ [engineName(r.engine), r.choice?.model, r.choice?.effort].filter(Boolean).join(' · ') }}</p>
+                    <button type="button" @click="editTeam(t); page = 'team'">编辑此团队</button>
+                  </details>
+                </div>
+                <p v-if="!chosen.length">至少选择一个团队。可同时选择多个团队协作。</p>
+                <button type="button" @click="editTeam(); page = 'team'">＋ 新建团队</button>
+              </section>
+            </details>
+            <button v-else type="button" @click="editTeam(); page = 'team'">＋ 创建首个团队</button>
+            <div class="columns">
+              <label>执行模式
+                <select v-model="mode">
+                  <option value="manual">手动 · 指定各队任务和顺序，逐步确认</option>
+                  <option value="review">半自动 · 审批方案和最终验收</option>
+                  <option value="auto">全自动 · 自动规划、执行和复核</option>
+                </select>
               </label>
-              <button v-if="i" type="button" @click="moveUp(i)">上移 {{ t.name }}</button>
+              <label>项目操作方式
+                <select v-model="direct" @change="consent = false">
+                  <option :value="-1">授权文件 · {{ write ? (auto && mode === 'auto' ? '复核后自动写入' : '预览后写入') : '只读' }}</option>
+                  <option v-for="(path, i) in space.projects" :key="path" :value="i">项目直连 · {{ path }}</option>
+                </select>
+              </label>
             </div>
-          </fieldset>
-          <p v-if="invalid && commander" class="warn">总指挥或参与团队有不可用的运行方式，请更换。</p>
-          <label>任务目标<textarea v-model.trim="goal" required rows="5" placeholder="描述需求、限制条件和验收标准"></textarea></label>
-
-          <label>项目操作方式
-            <select v-model="direct" @change="consent = false">
-              <option :value="-1">授权文件 · 预览变更后写入</option>
-              <option v-for="(path, i) in space.projects" :key="path" :value="i">项目直连 · {{ path }}</option>
-            </select>
-          </label>
-          <template v-if="direct >= 0">
-            <p v-if="!canDirect" class="warn">项目直连需要至少一位可写的执行角色，所有可写执行角色都要使用 CLI。</p>
-            <p>可写执行角色在所选项目目录内运行。主 Agent 和只读角色根据规则与交接信息工作。自定义程序遵循其自身的权限配置。</p>
-            <label class="check"><input v-model="consent" required type="checkbox">允许执行工具直接读写项目和执行命令。变更即时生效，取消或拒绝验收不会撤销。</label>
-          </template>
-          <div v-else class="file-list">
-          <fieldset v-for="(path,i) in space.projects" :key="path">
-            <legend>项目 {{ i + 1 }}</legend>
-            <code>{{ path }}</code>
-            <label>授权文件（每行一个相对路径，可填写待新建文件）
-              <textarea v-model="files[i]" rows="3" placeholder="不填则仅附带项目根目录 AGENTS.md"></textarea>
-            </label>
-            <button type="button" @click="addFiles(i)">选择已有文件</button>
-          </fieldset>
-
-          </div>
-          <label v-if="direct < 0" class="check"><input v-model="write" type="checkbox">允许生成文件变更，验收后写入</label>
-          <label v-if="direct < 0 && write && mode === 'auto'" class="check"><input v-model="auto" type="checkbox">复核通过后自动写入授权文件，跳过人工验收</label>
-
-          <details v-if="!changed && (write || direct >= 0)">
-            <summary>Git 自动化 · {{ newBranch || autoCommit ? '仅本次任务' : '默认关闭' }}</summary>
-            <section>
-              <label v-if="direct < 0">目标项目<select v-model="gitProject">
-                <option v-for="(path, i) in space.projects" :key="path" :value="i">{{ path }}</option>
-              </select></label>
-              <p>需要干净且已有提交的本地分支。取消任务会保留新分支和已有变更。不会自动推送。</p>
-              <label class="check"><input v-model="newBranch" type="checkbox">发布时创建并切换到 Agent 分支</label>
-              <label v-if="newBranch">新分支名<input v-model.trim="branchName" required></label>
-              <label class="check"><input v-model="autoCommit" type="checkbox">验收完成后自动提交到本地</label>
-              <template v-if="autoCommit">
-                <label v-if="direct >= 0">允许自动提交的文件（每行一个项目相对路径，包含这些文件的全部修改）
-                  <textarea v-model.trim="commitPaths" required rows="3" placeholder="src/index.ts" />
+            <fieldset v-if="mode === 'manual' && roster.length">
+              <legend>按以下顺序执行</legend>
+              <div v-for="(t,i) in roster" :key="t.id">
+                <label>{{ i + 1 }} · {{ t.name }} 的任务（必填）
+                  <textarea v-model.trim="tasks[t.id]" :name="'task-' + t.id" required rows="2"></textarea>
                 </label>
-                <p v-else>只提交目标项目中由本次任务写入的授权文件。</p>
-                <label>提交信息<input v-model.trim="commitMessage" required maxlength="4000"></label>
-              </template>
-            </section>
-          </details>
+                <button v-if="i" type="button" @click="moveUp(i)">上移 {{ t.name }}</button>
+              </div>
+            </fieldset>
+            <p v-if="invalid && roster.length" class="warn">总指挥或团队成员不可用，请检查参与团队和高级设置。</p>
+            <template v-if="direct >= 0">
+              <p v-if="!canDirect" class="warn">项目直连需要至少一位可写的执行角色，所有可写执行角色都要使用 CLI。</p>
+              <p>可写执行角色在所选项目目录内运行。主 Agent 和只读角色根据规则与交接信息工作。自定义程序遵循其自身的权限配置。</p>
+              <label class="check"><input v-model="consent" required type="checkbox">允许执行工具直接读写项目和执行命令。变更即时生效，取消或拒绝验收不会撤销。</label>
+            </template>
+            <details v-else>
+              <summary>授权文件 · {{ authorizedPaths.length ? authorizedPaths.join('、') : '仅附带项目根目录 AGENTS.md' }}</summary>
+              <div class="file-list">
+                <fieldset v-for="(path,i) in space.projects" :key="path">
+                  <legend>项目 {{ i + 1 }}</legend>
+                  <code>{{ path }}</code>
+                  <label>授权文件（每行一个相对路径，可填写待新建文件）
+                    <textarea v-model="files[i]" rows="3" placeholder="不填则仅附带项目根目录 AGENTS.md"></textarea>
+                  </label>
+                  <button type="button" @click="addFiles(i)">选择已有文件</button>
+                </fieldset>
+              </div>
+            </details>
+            <label v-if="direct < 0" class="check"><input v-model="write" type="checkbox">允许生成文件变更，验收后写入</label>
+            <label v-if="direct < 0 && write && mode === 'auto'" class="check"><input v-model="auto" type="checkbox">复核通过后自动写入授权文件，跳过人工验收</label>
+            <details>
+              <summary>高级设置 · 总指挥 {{ commander ? engineName(commander) : '待选择团队' }}{{ commanderChoice ? ' / ' + commanderChoice.model : '' }} · {{ difficulty === 'auto' ? '自动判断难度' : level ? levels[level] : '沿用默认模型' }}</summary>
+              <section>
+                <div class="columns">
+                  <label>总指挥运行方式
+                    <select v-model="customCommander" name="commander" @change="customChoice = undefined">
+                      <option value="">跟随首个团队的指挥</option>
+                      <option v-for="e in engines" :key="e.id" :value="e.id" :disabled="!e.available">{{ e.name }}</option>
+                    </select>
+                  </label>
+                  <ModelPicker v-if="customCommander" v-model="customChoice" :engine="customCommander" />
+                </div>
+                <label>任务难度<select v-model="difficulty">
+                  <option value="auto">自动判断{{ level ? ' · ' + levels[level] : '' }}</option>
+                  <option v-for="(label,id) in levels" :key="id" :value="id">{{ label }}</option>
+                  <option value="default">沿用 Agent 默认模型</option>
+                </select></label>
+                <small v-if="level">Codex · {{ models.codex || '默认模型' }}　Antigravity · {{ models.agy || '默认模型' }}。手动指定的模型优先。其他 Agent 沿用原配置。</small>
+              </section>
+            </details>
+            <details v-if="!changed && (write || direct >= 0)">
+              <summary>Git 自动化 · {{ newBranch || autoCommit ? '仅本次任务' : '默认关闭' }}</summary>
+              <section>
+                <label v-if="direct < 0">目标项目<select v-model="gitProject">
+                  <option v-for="(path, i) in space.projects" :key="path" :value="i">{{ path }}</option>
+                </select></label>
+                <p>需要干净且已有提交的本地分支。取消任务会保留新分支和已有变更。不会自动推送。</p>
+                <label class="check"><input v-model="newBranch" type="checkbox">发布时创建并切换到 Agent 分支</label>
+                <label v-if="newBranch">新分支名<input v-model.trim="branchName" required></label>
+                <label class="check"><input v-model="autoCommit" type="checkbox">验收完成后自动提交到本地</label>
+                <template v-if="autoCommit">
+                  <label v-if="direct >= 0">允许自动提交的文件（每行一个项目相对路径，包含这些文件的全部修改）
+                    <textarea v-model.trim="commitPaths" required rows="3" placeholder="src/index.ts" />
+                  </label>
+                  <p v-else>只提交目标项目中由本次任务写入的授权文件。</p>
+                  <label>提交信息<input v-model.trim="commitMessage" required maxlength="4000"></label>
+                </template>
+              </section>
+            </details>
 
-          <p>所选模型将收到任务、项目规则、记忆、角色及上下文。记录保存在本机。仅使用可信程序，临时目录无法隔离程序的系统权限。</p>
-          <button class="primary" :disabled="busy || !chosen.length || invalid || changed || (direct >= 0 && !canDirect)">发布并生成方案</button>
-        </form>
+            <small>所选模型将收到任务、项目规则、记忆、角色及上下文。记录保存在本机。仅使用可信程序，临时目录无法隔离程序的系统权限。</small>
+            <button class="primary" :disabled="busy || !!incomingIdea || !chosen.length || invalid || changed || (direct >= 0 && !canDirect)">发布并生成方案</button>
+          </form>
+          <article ref="monitor" class="task-monitor" tabindex="-1">
+            <header>
+              <h2>执行监控</h2>
+              <input v-model="filter" type="search" aria-label="搜索任务" placeholder="搜索任务目标">
+            </header>
+            <div v-if="lanes.some(l => l.jobs.length)" class="columns">
+              <section v-for="group in lanes" :key="group.name" class="lane">
+                <h3>{{ group.name }} · {{ group.jobs.length }}</h3>
+                <button v-for="j in group.jobs" :key="j.id" class="history" @click="show(j.id)">
+                  <strong>{{ j.goal }}</strong>
+                  <small>{{ labels[j.phase] }} · {{ j.steps.filter(s => s.result).length }}/{{ j.steps.length }} 步</small>
+                </button>
+              </section>
+            </div>
+            <p v-else>{{ history.length ? '没有匹配的任务。' : '当前工作空间还没有任务。' }}</p>
+          </article>
+          <details v-if="!changed" class="task-extra">
+            <summary>源代码管理 · {{ space.projects.length }} 个项目</summary>
+            <GitOverview :space-id="space.id" />
+          </details>
+          <details v-if="!draftSpace" class="task-extra">
+            <summary>工作空间用量</summary>
+            <UsagePanel overview :state="state" :space-id="space.id" :today="today" :engines="engines" />
+          </details>
+        </template>
         <JobDetail v-else-if="job" :key="job.id" :job="job" :exhausted="exhausted" :engines="engines" :busy="busy" @decide="decide">
           <details>
             <summary>Agent 用量 · {{ jobUsage.length ? sum(jobUsage).text + ' Token' : '暂无记录' }}</summary>

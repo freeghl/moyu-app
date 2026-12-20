@@ -29,6 +29,12 @@
   }
   & form, & article, & fieldset, & section:not(.desk-body), & label { display:grid; gap:1rem; min-width:0; align-content:start }
   & form, & article, & .warn { max-width:55rem; margin-inline:auto }
+  & form.task-form { gap:.7rem }
+  & .task-form > .primary { justify-self:end; padding-inline:1.5rem }
+  & .task-monitor { margin-top:1.75rem; scroll-margin-top:1rem }
+  & .task-monitor header input[type=search] { width:min(100%,18rem) }
+  & .task-monitor .lane { max-height:26rem; overflow:auto; gap:.55rem }
+  & .task-extra { max-width:55rem; margin:1rem auto 0 }
   & header, & .row { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem }
   & header { justify-content:space-between }
   & .columns { display:grid; gap:.85rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)) }

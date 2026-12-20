@@ -15,10 +15,11 @@ import {
   type IdeaItem,
   type IdeaStatus
 } from '@shared/idea'
-import { useAiStore, useIdeaStore } from '../../../stores'
+import { useAiStore, useIdeaStore, useTabStore } from '../../../stores'
 import { useAi } from '../../../utils/useAi'
 
 const ideaStore = useIdeaStore()
+const tabs = useTabStore()
 const aiStore = useAiStore()
 const ai = useAi()
 
@@ -31,6 +32,13 @@ const submitting = ref(false)
 const selectedId = ref<string | null>(null)
 const editContent = ref('')
 const savingEdit = ref(false)
+
+function sendToWorkbench() {
+  const content = editContent.value.trim()
+  if (!content) return
+  ideaStore.pendingAgentGoal = content
+  tabs.openTool('agent-workbench')
+}
 
 const clipboardFeedback = ref('')
 const exportFeedback = ref('')
@@ -712,6 +720,16 @@ onBeforeUnmount(() => {
                   {{ savingEdit ? '保存中…' : '保存修改' }}
                 </button>
               </div>
+              <button
+                type="button"
+                class="mt-2 w-full rounded-lg border px-3 py-2 text-xs font-medium disabled:opacity-40"
+                style="background: var(--color-accent-muted); border-color: var(--color-accent); color: var(--color-text-primary)"
+                :disabled="!editContent.trim()"
+                title="将当前正文填入任务草稿，确认发布后才会执行"
+                @click="sendToWorkbench"
+              >
+                发送到 Agent 工作台
+              </button>
             </div>
 
             <!-- Status & Color Controls -->
