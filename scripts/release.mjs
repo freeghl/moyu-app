@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { releaseNotes } from './release-notes.mjs'
 
 process.chdir(fileURLToPath(new URL('../', import.meta.url)))
 const git = (...args) => execFileSync('git', args, {
@@ -38,7 +39,10 @@ function release() {
   }
   if (git('tag', '--list', tag) || refs.has('refs/tags/' + tag)) throw new Error(tag + ' 标签已存在')
   console.log(`develop · ${current} → ${tag}`)
-  if (dryRun) return console.log('预览完成，未修改文件或推送')
+  if (dryRun) {
+    console.log(releaseNotes(tag, 'HEAD').plain)
+    return console.log('预览完成，未修改文件或推送')
+  }
 
   writeFileSync('package.json', source.replace(/("version"\s*:\s*")[^"]+"/, `$1${next.join('.')}"`))
   git('commit', '-m', tag, '--', 'package.json')

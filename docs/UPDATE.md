@@ -31,11 +31,17 @@ disabled：开发模式或未配置更新源，不参与更新
 正式客户端从 [freeghl/moyu-app 的 Releases](https://github.com/freeghl/moyu-app/releases) 获取更新。打包时由 `package.json` 中的 `build.publish` 生成 `resources/app-update.yml`。使用旧占位地址的客户端需要手动安装一次新版。请确保没有设置覆盖更新源的 `DEVBOX_UPDATE_URL`。
 
 1. 在 `develop` 上提交要发布的改动，确保工作区干净，并同步远端。
-2. 可选执行 `pnpm release --dry-run` 预览版本号和检查远端，不提交或推送。
+2. 可选执行 `pnpm release --dry-run` 预览版本号、中文更新说明并检查远端，不提交或推送。
 3. 执行 `pnpm release` 发布补丁版本（1.0.0 → 1.0.1）。新增功能用 `pnpm release minor`，大版本用 `pnpm release major`。脚本只提交 package.json 的版本变更，创建带注释的标签，将 develop 所有待推送提交和本次标签原子推送到 origin。
 4. 在 [Windows release](https://github.com/freeghl/moyu-app/actions/workflows/release.yml) 查看结果。仅推送与版本号相符的正式版本标签才会发布。构建任务校验安装包和清单，发布任务用内置 GitHub Token 上传 `.exe`、`.exe.blockmap` 和 `latest.yml`。不要重复使用已发布的标签。
 
 在 Actions 选择 Run workflow 或修改 develop 上的工作流文件会试打包，产物保留 7 天，不创建 Release。首次正式发布前没有可供客户端检查的版本。可先安装 1.0.0，再发布 1.0.1 验证自动下载和重启安装。
+
+### 更新说明
+
+正式发版时，Actions 从当前提交历史中选取低于本次版本的最高正式标签，汇总该标签之后的非合并提交标题。没有旧标签时读取全部历史。请在提交标题中写清用户能感知的变化，例如 `[feat] 支持自定义安装目录`、`[fix] 修复窗口位置丢失`。脚本按类型和关键词分组、去重，跳过版本号和 docs、test、style、ci 类型的提交。说明沿用标题原文，不自动翻译。
+
+GitHub 发布页使用 Markdown，客户端从 `latest.yml` 的 `releaseNotes` 读取纯文本，在发现更新到安装前显示。执行 `node scripts/release-notes.mjs v1.0.2` 可预览指定本地标签的发布说明。预览和构建均需完整的 Git 历史及标签。
 
 ## 本地验证
 

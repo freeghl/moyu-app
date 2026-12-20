@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -32,6 +33,9 @@ jobs:
           version: 11.21.0
       - run: pnpm install --frozen-lockfile --node-linker=hoisted
       - run: npm run dist:win
+      - name: Generate Chinese release notes
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: node scripts/release-notes.mjs "$env:GITHUB_REF_NAME" dist
       - name: Verify update files
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
@@ -49,6 +53,7 @@ jobs:
             dist/*.exe
             dist/*.exe.blockmap
             dist/latest.yml
+            dist/release-notes.md
 
   publish:
     needs: build
@@ -65,5 +70,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes \
+            --verify-tag --title "$GITHUB_REF_NAME" --notes-file release-notes.md \
             ./*.exe ./*.exe.blockmap latest.yml
