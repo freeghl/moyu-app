@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import type { AgentModel, AgentCliStatus, AgentEngine, AgentState, SubscriptionItem } from '@shared/agent'
+import { computed, ref } from 'vue'
+import type { AgentEngine, AgentState, SubscriptionItem } from '@shared/agent'
 import { blankEngine, templates } from '@shared/agentEngines'
 import { useAiStore } from '@/stores/aiStore'
 import { useAi } from '@/utils/useAi'
+import { useWorkbenchContext } from './useWorkbench'
 
 const props = defineProps<{ state: AgentState; subscriptions: SubscriptionItem[] }>()
 const emit = defineEmits<{ refresh: [] }>()
@@ -20,46 +21,19 @@ const removing = ref('')
 const kinds = { cli: '本地 CLI', api: '全局 API', http: '自定义 HTTP' }
 const profile = computed(() => ai.enabledProfiles.find(p => p.id === draft.value?.profile))
 
-const catalog = ref<Record<string, AgentModel[]>>({})
-const checks = ref<Record<string, AgentCliStatus | undefined>>({})
+const workbench = useWorkbenchContext()
+const checks = computed(() => workbench?.cliChecks.value ?? {})
 const loginCommands: Record<string, string> = { codex: 'codex login', agy: 'agy login', claude: 'claude auth login' }
-function detectCli() {
-  checks.value = {}
-  catalog.value = {}
-  const current = checks.value
-  for (const item of templates) {
-    if (!props.state.available.includes(item.id)) continue
-    if (item.id === 'agy' || item.id === 'opencode') {
-      catalog.value[item.id] = []
-      api.catalog(item.id).then(result => {
-        if (current !== checks.value) return
-        current[item.id] = result.status
-        catalog.value[item.id] = result.models
-      }).catch(() => { current[item.id] = {} })
-      continue
-    }
-    api.cliStatus(item.id).catch(() => ({})).then(result => {
-      current[item.id] = result
-    })
-  }
-}
 
 function modelList(id: string) {
-  return id === 'codex' ? (props.subscriptions.find(s => s.id === id)?.catalog ?? []) : catalog.value[id] ?? []
+  if (id === 'codex') {
+    return props.subscriptions.find(s => s.id === id)?.catalog ?? workbench?.catalogMap.value.codex ?? []
+  }
+  return workbench?.catalogMap.value[id] ?? []
 }
 const resetTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 const percent = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
-let timer: number
 const list = ref<HTMLElement>()
-onMounted(() => {
-  detectCli()
-  timer = window.setInterval(() => {
-    if (!document.hidden && list.value?.getClientRects().length) {
-      detectCli()
-    }
-  }, 300000)
-})
-onUnmounted(() => window.clearInterval(timer))
 
 function edit(source = blankEngine(), copy = false) {
   draft.value = JSON.parse(JSON.stringify(source))
@@ -85,7 +59,7 @@ async function manage(action: Parameters<typeof api.configure>[0], config?: Agen
   try {
     const result = await api.configure(action, config ? JSON.parse(JSON.stringify(config)) : draft.value ? current() : undefined)
     if (action === 'scan') {
-      detectCli()
+      workbench?.detectAllCli()
       emit('refresh')
     }
     if (typeof result === 'string') {

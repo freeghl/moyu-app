@@ -1,29 +1,45 @@
-<script lang="ts">
-import type { AgentAPI, AgentModel, ModelChoice } from '@shared/agent'
-const pending = new Map<string, ReturnType<AgentAPI['catalog']>>()
-</script>
-
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import type { AgentModel, ModelChoice } from '@shared/agent'
+import { useWorkbenchContext } from './useWorkbench'
+
 const props = defineProps<{ engine: string }>()
 const choice = defineModel<ModelChoice>()
+const workbench = useWorkbenchContext()
 const supported = computed(() => ['codex', 'agy', 'opencode'].includes(props.engine))
-const models = ref<AgentModel[]>([])
+const fallbackModels = ref<AgentModel[]>([])
+const fallbackLoading = ref(false)
+
+const models = computed(() => {
+  if (!supported.value) return []
+  if (workbench) {
+    return props.engine === 'codex'
+      ? (workbench.catalogMap.value.codex ?? workbench.subscriptions.value.find(s => s.id === 'codex')?.catalog ?? [])
+      : (workbench.catalogMap.value[props.engine] ?? [])
+  }
+  return fallbackModels.value
+})
+const loading = computed(() => workbench ? Boolean(workbench.catalogLoading.value[props.engine]) : fallbackLoading.value)
 const selected = computed(() => models.value.find(m => m.id === choice.value?.model))
-const loading = ref(false)
 
 watch(() => props.engine, async (id, _, cleanup) => {
-  models.value = []
-  loading.value = supported.value
-  if (!supported.value) return
+  if (!supported.value) {
+    fallbackModels.value = []
+    fallbackLoading.value = false
+    return
+  }
+  if (workbench) {
+    if (!models.value.length) void workbench.ensureCatalog(id)
+    return
+  }
   let stale = false
   cleanup(() => { stale = true })
-  const request = pending.get(id) ?? window.api!.agents.catalog(id).finally(() => pending.delete(id))
-  pending.set(id, request)
-  const result = await request.catch(() => undefined)
+  fallbackModels.value = []
+  fallbackLoading.value = true
+  const result = await window.api?.agents.catalog(id).catch(() => undefined)
   if (!stale) {
-    models.value = result?.models ?? []
-    loading.value = false
+    fallbackModels.value = result?.models ?? []
+    fallbackLoading.value = false
   }
 }, { immediate: true })
 
@@ -55,7 +71,7 @@ function selectEffort(event: Event) {
       </select>
     </label>
     <small v-if="loading" role="status">正在读取模型…</small>
-    <small v-else-if="!models.length" role="status">未获取到模型，请在 Agent 管理中重新检测。</small>
+    <small v-else-if="!models.length" role="status">未获取到模型，请在 Agent 引擎中重新检测。</small>
     <small v-else-if="choice && !selected" class="warn">当前列表中没有已保存的模型，请复核。</small>
   </div>
 </template>

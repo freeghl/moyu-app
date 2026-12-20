@@ -43,6 +43,15 @@
   & aside nav, & .file-list { display:grid; gap:.5rem }
   & aside nav button { display:flex; align-items:center; justify-content:space-between; border-color:transparent; color:var(--color-text-secondary) }
   & aside nav button[aria-current=page] { background:color-mix(in srgb, var(--accent) 28%, transparent); color:var(--color-text-primary); box-shadow:inset 3px 0 var(--accent) }
+  & .aside-foot { margin-top:auto; padding-top:.75rem; border-top:1px solid var(--edge); display:grid; grid-template-columns:1fr 1fr; gap:.4rem }
+  & .aside-foot button { font-size:.8125rem; padding:.35rem .5rem; color:var(--color-text-secondary); border-color:transparent }
+  & .aside-foot button[aria-current=page] { background:color-mix(in srgb, var(--accent) 28%, transparent); color:var(--color-text-primary) }
+  & .sub-tabs { display:flex; gap:.4rem; max-width:55rem; margin:0 auto 1rem; padding:.3rem; background:var(--control-bg); border:1px solid var(--edge); border-radius:.6rem }
+  & .sub-tabs button { flex:1; border-color:transparent; background:transparent; color:var(--color-text-secondary) }
+  & .sub-tabs button[aria-pressed=true] { background:var(--panel); border-color:var(--edge); color:var(--color-text-primary); font-weight:600 }
+  & .preset-bar { display:flex; flex-wrap:wrap; gap:.45rem }
+  & .preset-bar button { font-size:.8125rem; padding:.38rem .75rem; color:var(--color-text-secondary) }
+  & .preset-bar button[aria-pressed=true] { background:var(--color-accent-muted); border-color:var(--accent); color:var(--color-text-primary); font-weight:600 }
   & aside h2 { border-top:1px solid var(--edge); padding-top:1rem }
   & header { padding-bottom:.75rem; border-bottom:1px solid var(--edge) }
   & .notice { border-left:3px solid var(--accent); background:var(--color-accent-subtle); padding:.75rem 1rem; color:inherit }
@@ -106,7 +115,7 @@
   .agent-desk aside { max-height:14rem; padding:.75rem; border-right:0; border-bottom:1px solid var(--panel-border) }
   .agent-desk aside nav { display:flex; gap:.35rem; overflow-x:auto }
   .agent-desk aside nav button { gap:.5rem }
-  .agent-desk aside :is(h2,.history,p) { display:none }
+  .agent-desk aside :is(h2,.history,p,.aside-foot) { display:none }
   .agent-desk .desk-body { width:calc(100% - 1.5rem); margin:.75rem auto; padding:1rem; scrollbar-gutter:auto }
 }
 

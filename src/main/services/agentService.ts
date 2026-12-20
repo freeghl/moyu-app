@@ -51,11 +51,25 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     }
   }
 
-  function persist() {
+  let persistTimer: ReturnType<typeof setTimeout> | undefined
+  function flushPersist() {
+    if (persistTimer) {
+      clearTimeout(persistTimer)
+      persistTimer = undefined
+    }
     db.run('INSERT OR REPLACE INTO workspace_state VALUES (1, ?)', [JSON.stringify(state)])
     writeFileSync(path + '.tmp', db.export(), { mode: 0o600 })
     renameSync(path + '.tmp', path)
+  }
+
+  function persist(immediate = false) {
     notify(state)
+    if (immediate) {
+      flushPersist()
+      return
+    }
+    if (persistTimer) clearTimeout(persistTimer)
+    persistTimer = setTimeout(flushPersist, 300)
   }
 
   function configure(action: string, config?: AgentEngine) {
@@ -72,7 +86,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       notify(state)
       return '已重新检测本机程序'
     }
-    persist()
+    persist(true)
     return '已更新运行配置'
   }
 
@@ -90,14 +104,14 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       if (index < 0) teams.push(item)
       else teams[index] = item
     } else throw Error('未知团队操作')
-    persist()
+    persist(true)
   }
 
   function save(space: Workspace) {
     if (!space.id || !space.name.trim() || !space.projects.length) throw Error('请填写工作空间并选择项目')
     space.roles = []
     state.spaces = [space, ...state.spaces.filter(s => s.id !== space.id)]
-    persist()
+    persist(true)
   }
 
   function log(job: Job, text: string) {
@@ -172,6 +186,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     }
     job.phase = 'done'
     log(job, '验收完成')
+    persist(true)
   }
 
   async function drive(job: Job) {
@@ -369,7 +384,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     if (job.phase === 'done' || job.phase === 'cancelled') {
       if (action !== 'remove') throw Error('任务已结束')
       state.jobs = state.jobs.filter(j => j !== job)
-      return persist()
+      return persist(true)
     }
     job.space.projects.forEach(ensureIdle)
     if (action === 'pause' || action === 'cancel') {
@@ -408,7 +423,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     if (action === 'accept' && job.phase === 'acceptance') {
       job.error = ''
       await finish(job)
-      return persist()
+      return persist(true)
     }
     const pending = assignments && job.stage === 'executing' && action === 'continue'
       ? updateAssignments(job, assignments) : undefined
@@ -449,6 +464,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
   app.once('before-quit', () => {
     active.forEach(c => c.abort())
     active.clear()
+    flushPersist()
   })
   return { state, team, save, start, decide, configure, gitAction }
 }
