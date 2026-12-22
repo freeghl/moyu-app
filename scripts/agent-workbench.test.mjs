@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { operateGit, workspaceGit } from '../src/main/services/agentGit.ts'
+import { isTestFile, operateGit, workspaceGit } from '../src/main/services/agentGit.ts'
 import { recordUsage } from '../src/main/services/agentUsage.ts'
 import { byAgent, since, sum } from '../src/renderer/src/tools/ai/agent-workbench/usage.ts'
 import { test } from 'node:test'
@@ -558,4 +558,75 @@ test('parallel work respects file overlap, direct mode and partial completion', 
   receive(j, '{"result":"ui-report"}', 3)
   receive(j, review)
   assert.equal(j.phase, 'done')
+})
+
+test('worker-only teams compose without a lead, mix with led teams, and support manual/review flows', t => {
+  const job = fixture(t, 'review')
+  const teams = [
+    { id: 'led', name: '后端', hasLead: true, roles: [{ name: '负责人', engine: 'be-lead' }, { name: '开发', engine: 'be-dev' }] },
+    { id: 'solo', name: '前端', hasLead: false, roles: [{ name: '前端开发', engine: 'fe-dev' }, { name: '样式', engine: 'fe-css' }] }
+  ]
+  const { roles, groups } = composeTeams(teams, {
+    commander: 'chief', orders: [{ id: 'led' }, { id: 'solo' }], mode: 'review'
+  })
+  assert.deepEqual(roles.map(r => r.engine), ['chief', 'be-lead', 'be-dev', 'fe-dev', 'fe-css'])
+  assert.equal(groups[0].lead, 1)
+  assert.deepEqual(groups[0].workers, [2])
+  assert.equal(groups[1].lead, undefined)
+  assert.deepEqual(groups[1].workers, [3, 4])
+  assert.equal(roles[3].readOnly, false)
+  job.space.roles = roles
+  job.groups = groups
+  assert.match(agentPrompt(job, 0), /无指挥的纯执行团队/)
+
+  // Dispatch led team (1) and worker-only team (3 & 4)
+  receive(job, JSON.stringify({ plan: 'mix', steps: [
+    { role: 1, task: 'api', fileIds: [0] },
+    { role: 3, task: 'ui', fileIds: [1], dependsOn: [1] }
+  ] }))
+  // Only led team needs delegation
+  assert.equal(currentRole(job), 1)
+  receive(job, split(2))
+  assert.equal(job.phase, 'approval')
+  assert.deepEqual(job.steps.map(s => s.role), [2, 1, 3])
+  assert.deepEqual(job.steps[2].dependsOn, [2])
+
+  // Pure worker-only team skips delegation entirely
+  const soloJob = fixture(t, 'manual')
+  const soloTeams = [{ id: 'solo', name: '快速组', hasLead: false, roles: [{ name: '开发', engine: 'dev' }] }]
+  const composed = composeTeams(soloTeams, { commander: 'chief', orders: [{ id: 'solo', task: 'fix bug' }], mode: 'manual' })
+  soloJob.space.roles = composed.roles
+  soloJob.groups = composed.groups
+  receive(soloJob, JSON.stringify({ plan: 'direct', steps: [{ role: 1, task: 'ignored', fileIds: [0] }] }))
+  assert.equal(soloJob.phase, 'approval')
+  assert.equal(soloJob.dispatch, undefined)
+  assert.deepEqual(soloJob.steps.map(s => ({ role: s.role, task: s.task })), [{ role: 1, task: 'fix bug' }])
+  receive(soloJob, '{"result":"done"}')
+  assert.equal(soloJob.stage, 'reviewing')
+  receive(soloJob, '{"review":"retry","pass":false,"steps":[{"role":1,"task":"polish","fileIds":[0],"dependsOn":[1]}]}')
+  assert.equal(soloJob.phase, 'approval')
+  assert.equal(soloJob.steps.length, 2)
+  assert.equal(soloJob.steps[1].task, 'polish')
+})
+
+test('isTestFile matches common test file patterns and excludes production files', () => {
+  for (const file of [
+    'src/app.test.ts',
+    'src/app.spec.tsx',
+    'src/__tests__/util.js',
+    'tests/unit/login.py',
+    'e2e/checkout.cy.ts',
+    'pkg/service_test.go',
+    'src/test_helper.py',
+    'src/main/java/FooTest.java',
+    'src\\components\\Button.test.vue'
+  ]) assert.equal(isTestFile(file), true, file)
+
+  for (const file of [
+    'src/index.ts',
+    'src/components/ContestCard.vue',
+    'src/utils/latest.ts',
+    'src/main/services/agentGit.ts',
+    'docs/testing-guide.md'
+  ]) assert.equal(isTestFile(file), false, file)
 })

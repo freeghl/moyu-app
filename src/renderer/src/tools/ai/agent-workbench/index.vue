@@ -272,7 +272,6 @@ function decide(input: Decision) {
         </div>
       </aside>
       <section class="desk-body" :key="page + selected">
-        <p v-if="error" class="warn" role="alert">{{ error }}</p>
         <div v-if="alerts.length" class="quota-alert" role="alert">
           <p v-for="(w, i) in alerts" :key="i">
             <strong>{{ w.name }} · {{ w.label }}</strong>
@@ -362,6 +361,13 @@ function decide(input: Decision) {
           </details>
         </JobDetail>
       </section>
+    </div>
+    <div v-if="ready && error" class="desk-error-toast" role="alert">
+      <div class="desk-error-body">
+        <strong>操作未完成</strong>
+        <p>{{ error }}</p>
+      </div>
+      <button type="button" class="desk-error-close" aria-label="关闭提示" @click="error = ''">✕</button>
     </div>
   </div>
 </template>

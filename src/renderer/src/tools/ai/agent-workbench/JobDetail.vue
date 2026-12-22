@@ -110,15 +110,20 @@ function diff(source: Source) {
     <p v-if="job.difficulty">任务难度 · {{ { simple: '简单', normal: '常规', complex: '复杂' }[job.difficulty] }}</p>
     <slot />
     <p v-if="direct" class="notice">项目直连 · {{ job.space.projects[job.directProject!] }}。文件修改即时生效，取消和重新规划都不会撤销修改。</p>
+    <p v-if="job.gitTask?.branch && (job.phase === 'done' || job.phase === 'acceptance')" class="notice">
+      分支提示：本次任务在分支 {{ job.gitTask.branch }} 上实现{{ job.gitTask.baseBranch ? '，请确认是否需要合并回 ' + job.gitTask.baseBranch + ' 分支' : '，请确认是否需要合并到目标分支' }}（可在工作空间「源代码管理」中查看或切换分支）。
+    </p>
+    <p v-else-if="job.gitTask?.branch && job.gitTask.autoSwitched" class="notice">
+      分支提示：原工作区有未提交改动，已自动切换到分支 {{ job.gitTask.branch }}{{ job.gitTask.baseBranch ? '（原分支 ' + job.gitTask.baseBranch + '）' : '' }} 执行，完成后会提醒您确认是否合并。
+    </p>
     <div v-if="job.groups" class="row">
       <span class="badge">{{ engines.find(e => e.id === job.space.roles[0].engine)?.name ?? job.space.roles[0].engine }}</span>
-      <span v-for="g in job.groups" :key="g.id" class="badge">{{ g.name }} · {{ g.workers.length + 1 }} 人</span>
+      <span v-for="g in job.groups" :key="g.id" class="badge">{{ g.name }} · {{ g.workers.length + (g.lead != null ? 1 : 0) }} 人{{ g.lead == null ? ' · 纯执行' : '' }}</span>
     </div>
     <p v-if="!standalone">{{ job.space.roles[0].name }} · {{ { manual: '手动', review: '半自动', auto: '全自动' }[job.mode] }} · 已完成 {{ completed }} / {{ job.steps.length }} 步</p>
     <progress v-if="job.steps.length" :value="completed" :max="job.steps.length" aria-label="任务进度" />
     <pre v-if="job.plan">{{ job.plan }}</pre>
     <pre v-if="job.review">{{ job.review }}</pre>
-    <p v-if="job.error" role="alert" class="warn">{{ job.error }}</p>
     <nav v-if="!standalone" class="job-tabs" aria-label="任务视图">
       <button v-for="v in views" :key="v" :aria-pressed="v === view" @click="view = v">{{ v }}{{ v === '变更' ? ' · ' + changed.length : '' }}</button>
     </nav>
@@ -278,6 +283,10 @@ function diff(source: Source) {
         </select></label>
       </div>
     </fieldset>
+    <div v-if="job.error" role="alert" class="job-error-banner">
+      <strong>执行异常</strong>
+      <p>{{ job.error }}</p>
+    </div>
     <template v-if="!finished">
       <label v-if="!running && !standalone">{{ job.phase === 'question' ? '回答主 Agent 的问题' : '补充说明或返工要求' }}
         <textarea v-model.trim="note" rows="2"></textarea>

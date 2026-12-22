@@ -49,6 +49,15 @@ async function projectGit(path: string): Promise<ProjectGit> {
   }
 }
 
+export function isTestFile(filePath: string): boolean {
+  const normalized = filePath.replaceAll('\\', '/')
+  return /(^|\/)(__tests__|tests?|specs?|e2e|__mocks__)\//i.test(normalized) ||
+    /\.(test|spec|e2e|cy)\.[^./]+$/i.test(normalized) ||
+    /[_-](test|spec)\.[^./]+$/i.test(normalized) ||
+    /(^|\/)(test|spec)_[^/]+$/i.test(normalized) ||
+    /(?:Tests?|Spec|IT)\.(java|kt|groovy|cs)$/i.test(normalized)
+}
+
 export function workspaceGit(projects: string[]) {
   return Promise.all(projects.map(projectGit))
 }

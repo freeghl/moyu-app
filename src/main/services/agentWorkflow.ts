@@ -16,12 +16,20 @@ export function composeTeams(teams: AgentTeam[], mission: Mission) {
   }]
   const groups: TeamGroup[] = orders.map(order => {
     const team = teams.find(t => t.id === order.id)
-    if (!team || team.roles.length < 2) throw Error('团队已变化，请重新选择')
-    const lead = roles.length
-    team.roles.forEach((r, i) => roles.push({
-      ...r, name: team.name + ' · ' + (i ? '' : '指挥 · ') + r.name, readOnly: !i || !!r.readOnly
+    const hasLead = team?.hasLead !== false
+    if (!team || team.roles.length < (hasLead ? 2 : 1)) throw Error('团队已变化，请重新选择')
+    const start = roles.length
+    if (hasLead) {
+      team.roles.forEach((r, i) => roles.push({
+        ...r, name: team.name + ' · ' + (i ? '' : '指挥 · ') + r.name, readOnly: !i || !!r.readOnly
+      }))
+      return { id: team.id, name: team.name, lead: start, workers: team.roles.slice(1).map((_, i) => start + i + 1),
+        task: mode === 'manual' ? required(order.task, team.name + '的任务') : undefined }
+    }
+    team.roles.forEach(r => roles.push({
+      ...r, name: team.name + ' · ' + r.name, readOnly: !!r.readOnly
     }))
-    return { id: team.id, name: team.name, lead, workers: team.roles.slice(1).map((_, i) => lead + i + 1),
+    return { id: team.id, name: team.name, lead: undefined, workers: team.roles.map((_, i) => start + i),
       task: mode === 'manual' ? required(order.task, team.name + '的任务') : undefined }
   })
   return { roles, groups }
@@ -60,25 +68,68 @@ function dispatchTeams(job: Job, steps: Step[], repair = false) {
   if (!Array.isArray(steps) || !steps.length || steps.length > Math.max(12, groups.length)) {
     throw Error('请为参与团队分配有效任务')
   }
-  const seen = new Set<number>()
+  const seenLeads = new Set<number>()
+  const coveredGroups = new Set<string>()
   const orders = steps.map((step, i) => {
-    const group = groups.find(g => g.lead === step.role)
-    if (!group || seen.has(step.role)) throw Error('每队只能分配一次，必须指定团队指挥')
-    seen.add(step.role)
+    const group = groups.find(g => g.lead === step.role || (g.lead == null && g.workers.includes(step.role)))
+    if (!group) throw Error('角色不属于任何参与团队')
+    if (group.lead != null) {
+      if (seenLeads.has(group.lead)) throw Error('有指挥的团队每队只能分配一次，必须指定团队指挥')
+      seenLeads.add(group.lead)
+    }
+    coveredGroups.add(group.id)
     const scope = allocation(job, step, job.steps.length + i)
     if (job.mode === 'manual' && !repair) {
-      if (groups[i]?.lead !== step.role) throw Error('方案与指定团队顺序不符，请重新规划')
+      if (groups[i]?.id !== group.id) throw Error('方案与指定团队顺序不符，请重新规划')
       if (i && !scope.dependsOn.includes(i)) scope.dependsOn.push(i)
-      return { role: group.lead, task: group.task!, ...scope }
+      if (group.lead != null) return { role: group.lead, task: group.task!, ...scope }
+      return {
+        role: step.role, task: group.task!, ...scope,
+        workers: [{ role: step.role, task: group.task!, fileIds: scope.fileIds, brief: scope.brief }]
+      }
     }
-    return { ...assignment(job, step), ...scope }
+    const base = { ...assignment(job, step), ...scope }
+    if (group.lead != null) return base
+    return {
+      ...base,
+      workers: [{ role: base.role, task: base.task, fileIds: base.fileIds, brief: base.brief }]
+    }
   })
-  if (!repair && seen.size !== groups.length) throw Error('方案遗漏了参与团队，请重新规划')
+  if (!repair && coveredGroups.size !== groups.length) throw Error('方案遗漏了参与团队，请重新规划')
   return orders
 }
 
 function nextOrder(job: Job) {
   return job.dispatch?.find(order => !order.workers)
+}
+
+function finalizeDispatch(job: Job) {
+  const base = job.steps.length
+  const reports = new Map<number, number>()
+  const queue = job.dispatch!.map((order, i) => ({ order, number: base + i + 1, children: [] as number[] }))
+  while (queue.length) {
+    const ready = queue.filter(({ order }) => order.dependsOn!.every(n => n <= base || reports.has(n)))
+    for (const item of ready) {
+      const { order, children } = item
+      const group = job.groups!.find(g => g.lead === order.role || (g.lead == null && g.workers.includes(order.role)))!
+      const parents = order.dependsOn!.map(n => reports.get(n) ?? n)
+      const worker = order.workers![children.length]
+      if (worker) {
+        children.push(job.steps.push({ ...worker, dependsOn: [...parents, ...children] }))
+        if (group.lead == null && children.length === order.workers!.length) {
+          reports.set(item.number, children.at(-1)!)
+          queue.splice(queue.indexOf(item), 1)
+        }
+      } else {
+        reports.set(item.number, job.steps.push({ role: order.role, task: '汇总并核对本队交付 · ' + order.task,
+          brief: order.brief, dependsOn: [...parents, ...children], fileIds: order.fileIds }))
+        queue.splice(queue.indexOf(item), 1)
+      }
+    }
+  }
+  delete job.dispatch
+  job.stage = 'executing'
+  job.phase = job.mode === 'auto' ? 'executing' : 'approval'
 }
 
 // Team dependencies point to reports. Resolve them to stable global step numbers before approval.
@@ -94,27 +145,7 @@ function delegate(job: Job, steps: Step[]) {
   })
   job.messages.push(group.name + ' · 已分配 ' + steps.length + ' 个执行步骤')
   if (nextOrder(job)) return
-  const base = job.steps.length
-  const reports = new Map<number, number>()
-  const queue = job.dispatch!.map((order, i) => ({ order, number: base + i + 1, children: [] as number[] }))
-  while (queue.length) {
-    const ready = queue.filter(({ order }) => order.dependsOn!.every(n => n <= base || reports.has(n)))
-    for (const item of ready) {
-      const { order, children } = item
-      const parents = order.dependsOn!.map(n => reports.get(n) ?? n)
-      const worker = order.workers![children.length]
-      if (worker) {
-        children.push(job.steps.push({ ...worker, dependsOn: [...parents, ...children] }))
-      } else {
-        reports.set(item.number, job.steps.push({ role: order.role, task: '汇总并核对本队交付 · ' + order.task,
-          brief: order.brief, dependsOn: [...parents, ...children], fileIds: order.fileIds }))
-        queue.splice(queue.indexOf(item), 1)
-      }
-    }
-  }
-  delete job.dispatch
-  job.stage = 'executing'
-  job.phase = job.mode === 'auto' ? 'executing' : 'approval'
+  finalizeDispatch(job)
 }
 
 export function parallelCount(job: Job) {
@@ -210,7 +241,10 @@ export function agentPrompt(job: Job, role: number, index = job.steps.findIndex(
         : '只读任务，只提供文本结果，edits 必须为空。')
   }
   if (job.groups && !role && job.stage !== 'executing') {
-    task += ' 你是总指挥。steps 中 role 只能使用参与团队的 lead 编号，每队一项，由团队指挥细分。无依赖团队可并行，明确接口约定。' +
+    const hasWorkerOnly = job.groups.some(g => g.lead == null)
+    task += (hasWorkerOnly
+      ? ' 你是总指挥。有指挥团队（含 lead）的 steps 中 role 必须使用该队 lead 编号，每队一项，由团队指挥细分；无指挥的纯执行团队（无 lead）的 steps 中 role 直接使用该队 workers 中的执行成员编号，可按需分配 1 至多项步骤。无依赖团队可并行，明确接口约定。'
+      : ' 你是总指挥。steps 中 role 只能使用参与团队的 lead 编号，每队一项，由团队指挥细分。无依赖团队可并行，明确接口约定。') +
       (job.stage === 'reviewing' ? '仅分配需返工团队。' : '必须覆盖所有团队。' +
         (job.mode === 'manual' ? '严格沿用参与团队顺序和用户指定的 task。' : ''))
   }
@@ -275,6 +309,7 @@ export function receive(job: Job, raw: string, index = job.steps.findIndex(s => 
       const orders = dispatchTeams(job, data.steps)
       job.plan = required(data.plan, '方案')
       job.dispatch = orders
+      if (!nextOrder(job)) finalizeDispatch(job)
       return
     }
     const steps = validatePlan(job, data.steps)
@@ -349,7 +384,11 @@ export function receive(job: Job, raw: string, index = job.steps.findIndex(s => 
     job.revisions++
     if (job.groups) {
       job.dispatch = repairs
-      job.stage = job.phase = 'planning'
+      if (nextOrder(job)) {
+        job.stage = job.phase = 'planning'
+        return
+      }
+      finalizeDispatch(job)
       return
     }
     job.steps.push(...repairs)

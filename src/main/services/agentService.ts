@@ -8,7 +8,7 @@ import { parallelCount, composeTeams, prepareTurn, currentRole, receive, updateA
 import { applySources, snapshot } from './agentFiles'
 import { availableAgents, engineById, runAgent } from './agentRunner'
 import { recordUsage } from './agentUsage'
-import { operateGit, workspaceGit } from './agentGit'
+import { isTestFile, operateGit, workspaceGit } from './agentGit'
 import { validateEngine } from './agentProtocol'
 import { discoverDesktopCodex, discoverDesktopWorkBuddy } from './agentProgram'
 
@@ -97,10 +97,14 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       teams.splice(index, 1)
     } else if (action === 'save') {
       const name = input.name.trim()
-      if (!input.id || !name || input.roles.length < 2 ||
-        input.roles.some(r => !r.name.trim() || !r.engine)) throw Error('请填写团队名称、指挥和执行角色')
+      const hasLead = input.hasLead !== false
+      const minRoles = hasLead ? 2 : 1
+      if (!input.id || !name || input.roles.length < minRoles ||
+        input.roles.some(r => !r.name.trim() || !r.engine)) {
+        throw Error(hasLead ? '请填写团队名称、指挥和执行角色' : '请填写团队名称和至少一名执行角色')
+      }
       if (teams.some(t => t.id !== input.id && t.name === name)) throw Error('团队名称已存在')
-      const item = { id: input.id, name, roles: input.roles }
+      const item = { id: input.id, name, hasLead, roles: input.roles }
       if (index < 0) teams.push(item)
       else teams[index] = item
     } else throw Error('未知团队操作')
@@ -172,17 +176,30 @@ export async function openWorkbench(notify: (state: AgentState) => void,
         const { info } = await operateGit(path, { ...request, action: 'inspect' })
         const initial = job.git?.[task.project]
         if (initial?.branch !== info.branch || initial?.head !== info.head) throw Error('分支或提交已变化')
-        const paths = job.directProject != null ? task.paths ?? [] : job.sources
-          .filter(s => s.project === task.project && s.content !== (s.original ?? '')).map(s => s.path)
-        const files = info.files.filter(f => paths.includes(f.path)).map(f => f.path)
+        const written = new Set(job.sources
+          .filter(s => s.project === task.project && s.content !== (s.original ?? '')).map(s => s.path))
+        const candidates = job.directProject != null
+          ? (task.paths?.length ? info.files.filter(f => task.paths!.includes(f.path)) : info.files.filter(f => f.status !== '冲突'))
+          : info.files.filter(f => written.has(f.path))
+        const skippedTests = candidates.filter(f => isTestFile(f.path))
+        const files = candidates.filter(f => !isTestFile(f.path)).map(f => f.path)
         if (files.length) {
           await operateGit(path, { ...request, action: 'commit', files, message: task.message, expected: info })
-          log(job, '已自动提交 ' + files.length + ' 个文件，未推送')
-        } else log(job, '没有符合自动提交范围的变更')
+          log(job, '已自动提交 ' + files.length + ' 个文件' + (skippedTests.length ? '（已排除 ' + skippedTests.length + ' 个测试文件）' : '') + '，未推送')
+        } else {
+          log(job, skippedTests.length ? '变更均为测试文件（' + skippedTests.length + ' 个），已跳过自动提交' : '没有符合自动提交范围的变更')
+        }
       } catch (error) {
         job.error = '自动提交未完成，请检查本地变更：' + String(error)
         log(job, job.error)
       } finally { gitBusy.delete(path) }
+    }
+    if (task?.branch) {
+      const mergeHint = task.baseBranch
+        ? `本次任务在分支 ${task.branch} 上完成，请确认是否需要合并回 ${task.baseBranch} 分支。`
+        : `本次任务在分支 ${task.branch} 上完成，请确认是否需要合并到目标分支。`
+      log(job, mergeHint)
+      job.messages.push('系统 · ' + mergeHint)
     }
     job.phase = 'done'
     log(job, '验收完成')
@@ -340,34 +357,54 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     space.projects.forEach(p => ensureTaskAccess(p, !!task && p === space.projects[task.project]))
     let expectedBranch = ''
     let expectedHead = ''
+    let resolvedGitTask = task
     if (task) {
       const path = space.projects[task.project]
       if (!Number.isInteger(task.project) || !path || (mission.directProject != null && mission.directProject !== task.project)) {
         throw Error('请选择任务使用的 Git 项目')
       }
-      if (task.message && (!mission.write || !task.message.trim() || (mission.directProject != null && !task.paths?.length))) {
-        throw Error('请确认自动提交的文件范围和提交信息')
+      if (task.message && (!mission.write || !task.message.trim())) {
+        throw Error('请确认写入权限和自动提交信息')
       }
       const { info } = await gitAction({ spaceId: space.id, path, action: 'inspect' })
       if (!state.spaces.includes(space)) throw Error('工作空间已更新，请重新发布')
-      if (info.files.length || info.head === '(initial)' || info.branch === '(detached)') throw Error('任务自动化需要干净且已有提交的本地分支')
-      expectedBranch = task.branch || info.branch
-      expectedHead = info.head
-      if (task.branch) await gitAction({ spaceId: space.id, path, action: 'create', name: task.branch, expected: info })
+      if (info.head === '(initial)') throw Error('请先在项目创建首次提交')
+      if (info.files.some(f => f.status === '冲突')) throw Error('当前分支存在未解决的冲突，请先处理')
+      const dirty = info.files.length > 0
+      const detached = info.branch === '(detached)'
+      const targetBranch = task.branch?.trim() || (dirty || detached ? 'agent/' + randomUUID().slice(0, 8) : '')
+      if (targetBranch) {
+        const baseBranch = detached ? undefined : info.branch
+        const autoSwitched = !task.branch?.trim()
+        await gitAction({ spaceId: space.id, path, action: 'create', name: targetBranch, expected: info })
+        resolvedGitTask = { ...task, branch: targetBranch, baseBranch, autoSwitched }
+        expectedBranch = targetBranch
+        expectedHead = info.head
+      } else {
+        resolvedGitTask = { ...task }
+        expectedBranch = info.branch
+        expectedHead = info.head
+      }
     }
     const git = mission.chatRole == null ? await workspaceGit(space.projects) : undefined
     space.projects.forEach(ensureIdle)
     space.projects.forEach(p => ensureTaskAccess(p, !!task && p === space.projects[task.project]))
     if (task) {
       const initial = git![task.project]
-      if (initial.head !== expectedHead || initial.branch !== expectedBranch || initial.changed || initial.added || initial.deleted || initial.conflicts) throw Error('请检查任务分支状态后重新发布')
+      if (initial.head !== expectedHead || initial.branch !== expectedBranch || initial.conflicts) throw Error('请检查任务分支状态后重新发布')
     }
     if (!state.spaces.includes(space)) throw Error('工作空间已更新，请重新发布')
     const job: Job = {
-      ...mission, git, space: team, engines, groups, dispatch: undefined, turns: [], chat: undefined,
+      ...mission, gitTask: resolvedGitTask, git, space: team, engines, groups, dispatch: undefined, turns: [], chat: undefined,
       id: randomUUID(), version: 0, created: Date.now(),
       stage: 'planning', phase: 'planning', sources,
       plan: '', steps: [], logs: [], messages: [], review: '', error: '', revisions: 0
+    }
+    if (resolvedGitTask?.branch) {
+      const baseText = resolvedGitTask.baseBranch ? `（原分支 ${resolvedGitTask.baseBranch}）` : ''
+      log(job, resolvedGitTask.autoSwitched
+        ? `检测到工作区有未提交变更，已自动创建并切换到分支 ${resolvedGitTask.branch}${baseText}`
+        : `已创建并切换到分支 ${resolvedGitTask.branch}${baseText}`)
     }
     if (mission.chatRole != null) {
       job.chat = { role: mission.chatRole, text: mission.goal, previous: 'chatReady', error: '' }

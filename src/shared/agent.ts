@@ -43,6 +43,7 @@ export interface AgentRole {
 export interface AgentTeam {
   id: string
   name: string
+  hasLead?: boolean
   roles: AgentRole[]
 }
 
@@ -53,7 +54,7 @@ export interface TeamOrder {
 
 export interface TeamGroup extends TeamOrder {
   name: string
-  lead: number
+  lead?: number
   workers: number[]
 }
 
@@ -69,6 +70,8 @@ export interface Workspace {
 export interface GitTask {
   project: number
   branch?: string
+  baseBranch?: string
+  autoSwitched?: boolean
   message?: string
   paths?: string[]
 }

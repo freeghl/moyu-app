@@ -44,7 +44,9 @@ export function useWorkbench(onInitialLoad?: () => void) {
     if (busy.value) return
     busy.value = true
     error.value = ''
-    try { await fn() } catch (e) { error.value = String(e) }
+    try { await fn() } catch (e) {
+      error.value = String(e).replace(/^Error: Error invoking remote method .*?Error: /, '').replace(/^Error:\s*/, '')
+    }
     finally { busy.value = false }
   }
 

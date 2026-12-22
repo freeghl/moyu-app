@@ -68,14 +68,13 @@ const newBranch = ref(false)
 const branchName = ref('')
 const autoCommit = ref(false)
 const commitMessage = ref('')
-const commitPaths = ref('')
 
 const goalEditor = ref<HTMLTextAreaElement>()
 const monitor = ref<HTMLElement>()
 
 function clearGitOptions() {
   newBranch.value = autoCommit.value = false
-  branchName.value = commitMessage.value = commitPaths.value = ''
+  branchName.value = commitMessage.value = ''
   gitProject.value = 0
 }
 
@@ -114,7 +113,7 @@ watch(newBranch, enabled => {
 })
 
 const roster = computed(() => chosen.value.flatMap(id => props.teams.filter(t => t.id === id)))
-const lead = computed(() => roster.value[0]?.roles[0])
+const lead = computed(() => roster.value.find(t => t.hasLead !== false)?.roles[0] ?? roster.value[0]?.roles[0])
 const commander = computed(() => customCommander.value || lead.value?.engine || '')
 const commanderChoice = computed(() => customCommander.value ? customChoice.value : lead.value?.choice)
 
@@ -142,7 +141,7 @@ const models = computed(() => {
 
 const invalid = computed(() => !props.available(commander.value) || roster.value.some(t => t.roles.some(r => !props.available(r.engine))))
 const canDirect = computed(() => {
-  const workers = roster.value.flatMap(t => t.roles.slice(1)).filter(r => !r.readOnly)
+  const workers = roster.value.flatMap(t => t.hasLead === false ? t.roles : t.roles.slice(1)).filter(r => !r.readOnly)
   return workers.length && workers.every(r => props.engines.some(e => e.id === r.engine && e.cli))
 })
 
@@ -199,8 +198,7 @@ function submit() {
     gitTask: newBranch.value || autoCommit.value ? {
       project: direct.value >= 0 ? direct.value : gitProject.value,
       branch: newBranch.value ? branchName.value.trim() : undefined,
-      message: autoCommit.value ? commitMessage.value.trim() : undefined,
-      paths: autoCommit.value && direct.value >= 0 ? commitPaths.value.split('\n').map(p => p.trim().replaceAll('\\', '/')).filter(Boolean) : undefined
+      message: autoCommit.value ? commitMessage.value.trim() : undefined
     } : undefined
   })
 }
@@ -238,11 +236,11 @@ function submit() {
           <div v-for="t in teams" :key="t.id" class="team-choice">
             <label class="check">
               <input v-model="chosen" name="teams" type="checkbox" :value="t.id">
-              <strong>{{ t.name }}</strong> · {{ t.roles.length }} 人 · 指挥 {{ engineName(t.roles[0].engine) }}
+              <strong>{{ t.name }}</strong> · {{ t.roles.length }} 人 · {{ t.hasLead === false ? '纯执行团队' : '指挥 ' + engineName(t.roles[0].engine) }}
             </label>
             <details>
               <summary>查看成员</summary>
-              <p v-for="(r, i) in t.roles" :key="i">{{ i ? (r.readOnly ? '只读' : '执行') : '指挥' }} · {{ r.name }} / {{ [engineName(r.engine), r.choice?.model, r.choice?.effort].filter(Boolean).join(' · ') }}</p>
+              <p v-for="(r, i) in t.roles" :key="i">{{ (t.hasLead !== false && i === 0) ? '指挥' : (r.readOnly ? '只读' : '执行') }} · {{ r.name }} / {{ [engineName(r.engine), r.choice?.model, r.choice?.effort].filter(Boolean).join(' · ') }}</p>
               <button type="button" @click="emit('edit-team', t)">编辑此团队</button>
             </details>
           </div>
@@ -311,7 +309,7 @@ function submit() {
           <div class="columns">
             <label>总指挥运行方式
               <select v-model="customCommander" name="commander" @change="customChoice = undefined">
-                <option value="">跟随首个团队的指挥</option>
+                <option value="">自动选择（优先首个团队指挥，否则首个成员）</option>
                 <option v-for="e in engines" :key="e.id" :value="e.id" :disabled="!e.available">{{ e.name }}</option>
               </select>
             </label>
@@ -332,15 +330,12 @@ function submit() {
           <label v-if="direct < 0">目标项目<select v-model="gitProject">
             <option v-for="(path, i) in space.projects" :key="path" :value="i">{{ path }}</option>
           </select></label>
-          <p>需要干净且已有提交的本地分支。取消任务会保留新分支和已有变更。不会自动推送。</p>
+          <p>无需保持工作区干净：若当前分支有未提交改动，发布时会自动新建并切换分支实现，完成后提示您确认是否合并。不会自动推送。</p>
           <label class="check"><input v-model="newBranch" type="checkbox">发布时创建并切换到 Agent 分支</label>
           <label v-if="newBranch">新分支名<input v-model.trim="branchName" required></label>
           <label class="check"><input v-model="autoCommit" type="checkbox">验收完成后自动提交到本地</label>
           <template v-if="autoCommit">
-            <label v-if="direct >= 0">允许自动提交的文件（每行一个项目相对路径，包含这些文件的全部修改）
-              <textarea v-model.trim="commitPaths" required rows="3" placeholder="src/index.ts" />
-            </label>
-            <p v-else>只提交目标项目中由本次任务写入的授权文件。</p>
+            <p>{{ direct >= 0 ? '验收完成后将自动提交目标项目中的所有改动文件（自动排除测试文件），不会自动推送。' : '验收完成后将自动提交本次任务写入的授权文件（自动排除测试文件），不会自动推送。' }}</p>
             <label>提交信息<input v-model.trim="commitMessage" required maxlength="4000"></label>
           </template>
         </section>
