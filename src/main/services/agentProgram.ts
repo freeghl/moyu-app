@@ -121,7 +121,7 @@ export function resolveProgram(name: string, includeInstalled = false): string[]
       failure ??= error
     }
   }
-  if (includeInstalled && name === 'workbuddy') {
+  if (includeInstalled && (name === 'workbuddy' || name === 'codebuddy')) {
     for (const path of candidates('codebuddy', true)) {
       try { return launcher(path) } catch (error) {
         failure ??= error
@@ -145,7 +145,7 @@ function launcher(path: string): string[] {
   if (/\.exe$/i.test(path)) return [path]
   if (!/\.cmd$/i.test(path) || statSync(path).size > 16384) throw Error('请选择 .exe 或 npm 生成的 .cmd')
   const source = readFileSync(path, 'utf8')
-  const entry = source.match(/"%dp0%[\\/]node_modules[\\/]([^"%\r\n]+\.(?:exe|[cm]?js))"\s+%\*/i)?.[1]
+  const entry = source.match(/"%dp0%[\\/]node_modules[\\/]([^"%\r\n]+)"\s+%\*/i)?.[1]
   if (!entry || entry.split(/[\\/]/).includes('..')) throw Error('无法解析此启动器，请直接选择可执行文件')
   const dir = dirname(path)
   const target = join(dir, 'node_modules', entry)

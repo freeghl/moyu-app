@@ -22,7 +22,8 @@ export const templates: AgentEngine[] = [
   template('gemini', 'Gemini CLI', ['-p', '请按标准输入中的要求作答', '--approval-mode', 'plan', '-o', 'json'], 'response'),
   { ...template('agy', 'Antigravity', agyArgs('plan'), 'result.response'), input: 'agy', output: 'stream' },
   template('opencode', 'OpenCode', ['run', '--pure', '--agent', 'plan', '--format', 'json'], 'part.text'),
-  template('workbuddy', 'WorkBuddy', ['-p', '--permission-mode', 'plan', '--tools', '', '--no-session-persistence', '--output-format', 'json'], 'result')
+  // 内部 id 保持 workbuddy 以兼容已保存的数据；实际调用 CodeBuddy CLI（codebuddy）
+  { ...template('workbuddy', 'CodeBuddy', ['-p', '--permission-mode', 'plan', '--tools', '', '--no-session-persistence', '--output-format', 'json'], 'result'), command: 'codebuddy' }
 ]
 
 export function projectArgs(id: string) {

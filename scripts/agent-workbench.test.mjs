@@ -684,3 +684,32 @@ test('exclusiveProjectPath, hasExclusiveConflict and nextQueuedJob schedule FIFO
   queuedA1.phase = 'cancelled'
   assert.equal(nextQueuedJob([queuedA2, queuedA1, activeA], new Set()), queuedA2)
 })
+
+test('private chat gives commander full summary, team lead own team, and worker own deliverables', t => {
+  const j = multiTeam(t, 'auto')
+  j.plan = 'overall-plan-text'
+  j.review = 'overall-review-text'
+  j.gitTask = { project: 0, branch: 'agent/abc12345', baseBranch: 'develop', message: 'fix: task' }
+  j.logs = ['10:00:00  已自动提交 1 个文件，未推送']
+  j.sources[0].content = 'updated-content'
+  j.steps = [
+    { role: 2, task: 'be-work', result: 'backend-deliverable' },
+    { role: 4, task: 'fe-work', result: 'frontend-deliverable' }
+  ]
+  j.chat = { role: 0, text: '改在了哪个分支和文件？' }
+
+  const commanderTurn = prepareTurn(j, 0, 'agy', 'Antigravity', false)
+  for (const token of ['overall-plan-text', 'overall-review-text', 'backend-deliverable', 'frontend-deliverable', 'app.ts', 'agent/abc12345', '已自动提交 1 个文件']) {
+    assert.ok(commanderTurn.prompt.includes(token), `commander missing ${token}`)
+  }
+
+  const beLeadTurn = prepareTurn(j, 1, 'agy', 'Antigravity', false)
+  assert.ok(beLeadTurn.prompt.includes('backend-deliverable'))
+  assert.ok(beLeadTurn.prompt.includes('agent/abc12345'))
+  assert.ok(!beLeadTurn.prompt.includes('frontend-deliverable'))
+
+  const beWorkerTurn = prepareTurn(j, 2, 'agy', 'Antigravity', false)
+  assert.ok(beWorkerTurn.prompt.includes('backend-deliverable'))
+  assert.ok(beWorkerTurn.prompt.includes('agent/abc12345'))
+  assert.ok(!beWorkerTurn.prompt.includes('frontend-deliverable'))
+})

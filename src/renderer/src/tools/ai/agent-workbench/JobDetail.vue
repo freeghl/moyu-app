@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import type { Action, Decision, EngineOption, Job, Source, Step } from '@shared/agent'
+import MarkdownContent from '@/components/MarkdownContent.vue'
 import { labels } from './labels'
 
 const props = defineProps<{ job: Job; exhausted: string[]; busy: boolean; engines: EngineOption[] }>()
@@ -146,7 +147,7 @@ function diff(source: Source) {
       </div>
     </header>
     <p v-if="queued" class="notice" role="status">排队中：目标项目有前序直连或 Git 自动化任务正在处理，前序任务完成或取消后将自动开始执行。</p>
-    <pre v-if="!standalone">{{ job.goal }}</pre>
+    <MarkdownContent v-if="!standalone" class="md-panel" :content="job.goal" compact />
     <div v-if="!finished && !running && !queued && job.space.roles.some(r => r.backup)" class="row">
       <template v-for="(role,i) in job.space.roles" :key="i">
         <button v-if="role.backup && role.backup !== role.engine && (!standalone || job.chatRole === i)"
@@ -171,8 +172,8 @@ function diff(source: Source) {
     </div>
     <p v-if="!standalone">{{ job.space.roles[0].name }} · {{ { manual: '手动', review: '半自动', auto: '全自动' }[job.mode] }} · 已完成 {{ completed }} / {{ job.steps.length }} 步</p>
     <progress v-if="job.steps.length" :value="completed" :max="job.steps.length" aria-label="任务进度" />
-    <pre v-if="job.plan">{{ job.plan }}</pre>
-    <pre v-if="job.review">{{ job.review }}</pre>
+    <MarkdownContent v-if="job.plan" class="md-panel" :content="job.plan" />
+    <MarkdownContent v-if="job.review" class="md-panel" :content="job.review" />
     <nav v-if="!standalone" class="job-tabs" aria-label="任务视图">
       <button v-for="v in views" :key="v" :aria-pressed="v === view" @click="view = v">{{ v }}{{ v === '变更' ? ' · ' + changed.length : '' }}</button>
     </nav>
@@ -191,7 +192,8 @@ function diff(source: Source) {
               <p v-for="id in step.fileIds" :key="id">项目 {{ job.sources[id].project + 1 }} / {{ job.sources[id].path }}</p>
             </template>
             <p v-else>旧版步骤 · 全部授权文件</p>
-            <pre>{{ step.result || '尚无交付结果' }}</pre>
+            <MarkdownContent v-if="step.result" class="md-panel" :content="step.result" compact />
+            <p v-else>尚无交付结果</p>
           </details>
         </template>
       </section>
@@ -226,7 +228,7 @@ function diff(source: Source) {
             </div>
             <div v-else class="chat-row chat-row--request">
               <span class="chat-request-tag">任务指令</span>
-              <span class="chat-request-text">{{ turn.request }}</span>
+              <MarkdownContent class="chat-request-text" :content="turn.request" compact />
             </div>
             <div class="chat-row chat-row--assistant">
               <div class="chat-card">
@@ -243,7 +245,7 @@ function diff(source: Source) {
                     </button>
                   </div>
                 </div>
-                <div v-if="turn.answer" class="chat-answer">{{ turn.answer }}</div>
+                <MarkdownContent v-if="turn.answer" class="chat-answer" :content="turn.answer" />
                 <div v-if="turn.error" role="alert" class="chat-error">
                   <span>{{ turn.error }}</span>
                   <button v-if="turn.question && !finished && !running && !queued" type="button" :disabled="busy" @click="send(turn.question, turn.role)">在原会话重试</button>

@@ -65,6 +65,7 @@
     "@electron-toolkit/preload": "^3.0.1",
     "@electron-toolkit/utils": "^3.0.0",
     "@tailwindcss/vite": "^4.0.0",
+    "@types/dompurify": "^3.2.0",
     "@types/node": "^22.10.0",
     "@types/sql.js": "^1.16.1",
     "@types/three": "0.180.0",
@@ -79,8 +80,10 @@
     "vue-tsc": "^2.1.0"
   },
   "dependencies": {
+    "dompurify": "^3.5.2",
     "electron-updater": "^6.8.11",
     "koffi": "^3.3.8",
+    "marked": "^18.4.2",
     "pinia": "^2.2.0",
     "sql.js": "^1.17.0",
     "systeminformation": "^5.33.24",
