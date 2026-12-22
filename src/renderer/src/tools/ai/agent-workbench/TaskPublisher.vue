@@ -48,7 +48,7 @@ const workbench = useWorkbenchContext()
 const levels = { simple: '简单', normal: '常规', complex: '复杂' }
 const groups = [
   { name: '待处理', phases: ['approval', 'question', 'checkpoint', 'acceptance', 'failed', 'paused', 'chatReady'] },
-  { name: '运行中', phases: ['planning', 'executing', 'reviewing', 'chatting'] },
+  { name: '运行中', phases: ['queued', 'planning', 'executing', 'reviewing', 'chatting'] },
   { name: '已结束', phases: ['done', 'cancelled'] }
 ]
 
@@ -125,6 +125,14 @@ watch(() => JSON.stringify([props.space.projects, roster.value, commander.value,
 const authorizedPaths = computed(() => files.value.flatMap((text, i) =>
   text.split('\n').map(p => p.trim()).filter(Boolean).map(p => files.value.length > 1 ? `项目 ${i + 1} / ${p}` : p)
 ))
+
+const hasWritableFiles = computed(() =>
+  files.value.some(text => text.split('\n').some(p => {
+    const trimmed = p.trim()
+    return Boolean(trimmed) && !/(^|[\\/])AGENTS\.md$/i.test(trimmed)
+  }))
+)
+const missingWritableFiles = computed(() => direct.value < 0 && write.value && !hasWritableFiles.value)
 
 const level = computed(() => difficulty.value === 'auto'
   ? estimateDifficulty(goal.value, direct.value >= 0 ? 0 : files.value.flatMap(f => f.split('\n').filter(s => s.trim())).length)
@@ -341,8 +349,16 @@ function submit() {
         </section>
       </details>
 
+      <div v-if="missingWritableFiles" class="notice" role="alert">
+        <p>当前为受控写入模式，但未填写可修改的授权文件（AGENTS.md 仅作只读规范，直接发布只会生成文字方案）。</p>
+        <div class="row">
+          <button v-if="space.projects.length && canDirect" type="button" @click="applyPreset('direct')">切换为项目直连</button>
+          <button type="button" @click="applyPreset('readonly')">切换为只读分析</button>
+        </div>
+      </div>
+
       <small>所选模型将收到任务、项目规则、记忆、角色及上下文。记录保存在本机。仅使用可信程序，临时目录无法隔离程序的系统权限。</small>
-      <button class="primary" :disabled="busy || !!incomingIdea || !chosen.length || invalid || changed || (direct >= 0 && !canDirect)">发布并生成方案</button>
+      <button class="primary" :disabled="busy || !!incomingIdea || !chosen.length || invalid || changed || missingWritableFiles || (direct >= 0 && !canDirect)">发布并生成方案</button>
     </form>
 
     <article ref="monitor" class="task-monitor" tabindex="-1">

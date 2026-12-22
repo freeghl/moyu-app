@@ -4,8 +4,8 @@ import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import initSqlJs from 'sql.js'
 import type { GitRequest, AgentTeam, AgentCall, AgentEngine, AgentState, Decision, Job, Mission, Workspace } from '../../shared/agent'
-import { parallelCount, composeTeams, prepareTurn, currentRole, receive, updateAssignments } from './agentWorkflow'
-import { applySources, snapshot } from './agentFiles'
+import { parallelCount, composeTeams, prepareTurn, currentRole, receive, updateAssignments, exclusiveProjectPath, hasExclusiveConflict, nextQueuedJob } from './agentWorkflow'
+import { applySources, hasWritableSource, snapshot } from './agentFiles'
 import { availableAgents, engineById, runAgent } from './agentRunner'
 import { recordUsage } from './agentUsage'
 import { isTestFile, operateGit, workspaceGit } from './agentGit'
@@ -128,11 +128,11 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     if (gitBusy.has(path)) throw Error('项目正在执行 Git 操作，请稍后重试')
   }
 
-  function ensureTaskAccess(path: string, exclusive = false, self?: Job) {
-    const conflict = state.jobs.some(j => j !== self && !['done', 'cancelled'].includes(j.phase) &&
-      ((j.gitTask && j.space.projects[j.gitTask.project] === path) ||
-        (exclusive && running(j) && j.space.projects.includes(path))))
-    if (conflict) throw Error('项目有运行中的任务或未结束的 Git 自动化任务，请先处理该任务')
+  function ensureExclusiveFree(job: Job) {
+    const exclPath = exclusiveProjectPath(job)
+    if (exclPath && hasExclusiveConflict(state.jobs, exclPath, job)) {
+      throw Error('项目有未结束的直连或 Git 自动化任务，请先处理该任务')
+    }
   }
 
   async function checkTaskBranch(job: Job) {
@@ -151,10 +151,15 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     if (!space?.projects.includes(path)) throw Error('未授权的项目目录')
     if (action === 'inspect' || action === 'diff') return operateGit(path, request)
     ensureIdle(path)
-    ensureTaskAccess(path, true)
+    if (hasExclusiveConflict(state.jobs, path)) {
+      throw Error('项目有未结束的直连或 Git 自动化任务，请先处理该任务')
+    }
     gitBusy.add(path)
     try { return await operateGit(path, request) }
-    finally { gitBusy.delete(path) }
+    finally {
+      gitBusy.delete(path)
+      void drainQueue()
+    }
   }
 
   async function finish(job: Job) {
@@ -162,13 +167,16 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     const task = job.gitTask
     const path = task && job.space.projects[task.project]
     job.space.projects.forEach(ensureIdle)
-    job.space.projects.forEach(p => ensureTaskAccess(p, false, job))
+    ensureExclusiveFree(job)
     if (task && path) {
       gitBusy.add(path)
       try { await checkTaskBranch(job) }
       finally { gitBusy.delete(path) }
     }
     applySources(job.space.projects, job.sources)
+    if (job.write && job.directProject == null && !job.sources.some(s => s.content !== (s.original ?? ''))) {
+      log(job, '注意：本次写入任务未产生任何文件变更')
+    }
     if (task?.message && path) {
       gitBusy.add(path)
       try {
@@ -204,6 +212,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     job.phase = 'done'
     log(job, '验收完成')
     persist(true)
+    void drainQueue()
   }
 
   async function drive(job: Job) {
@@ -332,6 +341,96 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     return structuredClone(state.engines.filter(e => selected.includes(e) || space.roles.some(r => r.backup === e.id)))
   }
 
+  async function prepareExecution(job: Job) {
+    const task = job.gitTask
+    let expectedBranch = ''
+    let expectedHead = ''
+    let resolvedGitTask = task
+    if (task) {
+      const path = job.space.projects[task.project]
+      if (!Number.isInteger(task.project) || !path || (job.directProject != null && job.directProject !== task.project)) {
+        throw Error('请选择任务使用的 Git 项目')
+      }
+      if (task.message && (!job.write || !task.message.trim())) {
+        throw Error('请确认写入权限和自动提交信息')
+      }
+      ensureIdle(path)
+      gitBusy.add(path)
+      try {
+        const { info } = await operateGit(path, { spaceId: job.space.id, path, action: 'inspect' })
+        if (info.head === '(initial)') throw Error('请先在项目创建首次提交')
+        if (info.files.some(f => f.status === '冲突')) throw Error('当前分支存在未解决的冲突，请先处理')
+        const dirty = info.files.length > 0
+        const detached = info.branch === '(detached)'
+        const targetBranch = task.branch?.trim() || (dirty || detached ? 'agent/' + randomUUID().slice(0, 8) : '')
+        if (targetBranch) {
+          const baseBranch = detached ? undefined : info.branch
+          const autoSwitched = !task.branch?.trim()
+          await operateGit(path, { spaceId: job.space.id, path, action: 'create', name: targetBranch, expected: info })
+          resolvedGitTask = { ...task, branch: targetBranch, baseBranch, autoSwitched }
+          expectedBranch = targetBranch
+          expectedHead = info.head
+        } else {
+          resolvedGitTask = { ...task }
+          expectedBranch = info.branch
+          expectedHead = info.head
+        }
+      } finally {
+        gitBusy.delete(path)
+      }
+    }
+    const git = job.chatRole == null ? await workspaceGit(job.space.projects) : undefined
+    if (task) {
+      const initial = git![task.project]
+      if (initial.head !== expectedHead || initial.branch !== expectedBranch || initial.conflicts) {
+        throw Error('请检查任务分支状态后重新发布')
+      }
+    }
+    job.gitTask = resolvedGitTask
+    job.git = git
+    if (resolvedGitTask?.branch) {
+      const baseText = resolvedGitTask.baseBranch ? `（原分支 ${resolvedGitTask.baseBranch}）` : ''
+      log(job, resolvedGitTask.autoSwitched
+        ? `检测到工作区有未提交变更，已自动创建并切换到分支 ${resolvedGitTask.branch}${baseText}`
+        : `已创建并切换到分支 ${resolvedGitTask.branch}${baseText}`)
+    }
+  }
+
+  let draining = false
+  async function drainQueue() {
+    if (draining) return
+    draining = true
+    try {
+      while (true) {
+        const next = nextQueuedJob(state.jobs, gitBusy)
+        if (!next) break
+        try {
+          next.sources = next.chatRole == null ? snapshot(next) : []
+          if (next.chatRole == null && next.directProject == null && next.write && !hasWritableSource(next.sources)) {
+            throw Error('当前为受控写入模式，但未指定可修改的授权文件（AGENTS.md 仅作只读规范）。')
+          }
+          await prepareExecution(next)
+          if (next.chatRole != null) {
+            next.chat = { role: next.chatRole, text: next.goal, previous: 'chatReady', error: '' }
+            next.phase = 'chatting'
+          } else {
+            next.phase = 'planning'
+          }
+          log(next, '前序任务已结束，自动开始执行')
+          persist(true)
+          void drive(next)
+        } catch (error) {
+          next.phase = 'failed'
+          next.error = '排队任务启动失败：' + String(error)
+          log(next, next.error)
+          persist(true)
+        }
+      }
+    } finally {
+      draining = false
+    }
+  }
+
   async function start(mission: Mission) {
     const space = state.spaces.find(s => s.id === mission.space.id)
     if (!space || !mission.goal.trim() || !['manual','review','auto'].includes(mission.mode)) {
@@ -340,7 +439,6 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     const chatRoles = mission.chatTeam ? teams.find(t => t.id === mission.chatTeam)?.roles ?? [] : space.roles
     if (mission.chatRole != null && (!Number.isInteger(mission.chatRole) || !chatRoles[mission.chatRole] ||
       mission.directProject != null || mission.gitTask || mission.write || mission.autoApply)) throw Error('对话角色或权限无效')
-    space.projects.forEach(ensureIdle)
     const { roles, groups } = mission.chatRole == null
       ? composeTeams(teams, mission)
       : { roles: chatRoles, groups: undefined }
@@ -352,12 +450,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       member.engine = mission.chatEngine
     }
     const engines = resolveTeam(team, mission.directProject)
-    const sources = mission.chatRole == null ? snapshot({ ...mission, space }) : []
     const task = mission.gitTask
-    space.projects.forEach(p => ensureTaskAccess(p, !!task && p === space.projects[task.project]))
-    let expectedBranch = ''
-    let expectedHead = ''
-    let resolvedGitTask = task
     if (task) {
       const path = space.projects[task.project]
       if (!Number.isInteger(task.project) || !path || (mission.directProject != null && mission.directProject !== task.project)) {
@@ -366,51 +459,38 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       if (task.message && (!mission.write || !task.message.trim())) {
         throw Error('请确认写入权限和自动提交信息')
       }
-      const { info } = await gitAction({ spaceId: space.id, path, action: 'inspect' })
-      if (!state.spaces.includes(space)) throw Error('工作空间已更新，请重新发布')
-      if (info.head === '(initial)') throw Error('请先在项目创建首次提交')
-      if (info.files.some(f => f.status === '冲突')) throw Error('当前分支存在未解决的冲突，请先处理')
-      const dirty = info.files.length > 0
-      const detached = info.branch === '(detached)'
-      const targetBranch = task.branch?.trim() || (dirty || detached ? 'agent/' + randomUUID().slice(0, 8) : '')
-      if (targetBranch) {
-        const baseBranch = detached ? undefined : info.branch
-        const autoSwitched = !task.branch?.trim()
-        await gitAction({ spaceId: space.id, path, action: 'create', name: targetBranch, expected: info })
-        resolvedGitTask = { ...task, branch: targetBranch, baseBranch, autoSwitched }
-        expectedBranch = targetBranch
-        expectedHead = info.head
-      } else {
-        resolvedGitTask = { ...task }
-        expectedBranch = info.branch
-        expectedHead = info.head
+    }
+    const sources = mission.chatRole == null ? snapshot({ ...mission, space }) : []
+    if (mission.chatRole == null && mission.directProject == null && mission.write && !hasWritableSource(sources)) {
+      throw Error('当前为受控写入模式，但未指定可修改的授权文件（AGENTS.md 仅作只读规范）。请填写授权文件路径、改用「项目直连」模式，或切换为「只读分析」。')
+    }
+    const exclPath = exclusiveProjectPath({ gitTask: task, directProject: mission.directProject, space: team })
+    if (exclPath && (gitBusy.has(exclPath) || hasExclusiveConflict(state.jobs, exclPath))) {
+      const job: Job = {
+        ...mission, gitTask: task ? { ...task } : undefined, git: undefined, space: team, engines, groups, dispatch: undefined, turns: [], chat: undefined,
+        id: randomUUID(), version: 0, created: Date.now(),
+        stage: 'planning', phase: 'queued', sources: [],
+        plan: '', steps: [], logs: [], messages: [], review: '', error: '', revisions: 0
       }
+      log(job, '目标项目有前序直连或 Git 自动化任务正在处理，已自动加入排队，待前序任务结束后自动开始')
+      state.jobs.unshift(job)
+      persist(true)
+      return job.id
     }
-    const git = mission.chatRole == null ? await workspaceGit(space.projects) : undefined
-    space.projects.forEach(ensureIdle)
-    space.projects.forEach(p => ensureTaskAccess(p, !!task && p === space.projects[task.project]))
-    if (task) {
-      const initial = git![task.project]
-      if (initial.head !== expectedHead || initial.branch !== expectedBranch || initial.conflicts) throw Error('请检查任务分支状态后重新发布')
-    }
-    if (!state.spaces.includes(space)) throw Error('工作空间已更新，请重新发布')
     const job: Job = {
-      ...mission, gitTask: resolvedGitTask, git, space: team, engines, groups, dispatch: undefined, turns: [], chat: undefined,
+      ...mission, gitTask: task ? { ...task } : undefined, git: undefined, space: team, engines, groups, dispatch: undefined, turns: [], chat: undefined,
       id: randomUUID(), version: 0, created: Date.now(),
       stage: 'planning', phase: 'planning', sources,
       plan: '', steps: [], logs: [], messages: [], review: '', error: '', revisions: 0
     }
-    if (resolvedGitTask?.branch) {
-      const baseText = resolvedGitTask.baseBranch ? `（原分支 ${resolvedGitTask.baseBranch}）` : ''
-      log(job, resolvedGitTask.autoSwitched
-        ? `检测到工作区有未提交变更，已自动创建并切换到分支 ${resolvedGitTask.branch}${baseText}`
-        : `已创建并切换到分支 ${resolvedGitTask.branch}${baseText}`)
-    }
+    await prepareExecution(job)
+    if (!state.spaces.includes(space)) throw Error('工作空间已更新，请重新发布')
     if (mission.chatRole != null) {
       job.chat = { role: mission.chatRole, text: mission.goal, previous: 'chatReady', error: '' }
       job.phase = 'chatting'
     }
     state.jobs.unshift(job)
+    persist(true)
     void drive(job)
     return job.id
   }
@@ -421,7 +501,17 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     if (job.phase === 'done' || job.phase === 'cancelled') {
       if (action !== 'remove') throw Error('任务已结束')
       state.jobs = state.jobs.filter(j => j !== job)
-      return persist(true)
+      persist(true)
+      void drainQueue()
+      return
+    }
+    if (job.phase === 'queued') {
+      if (action !== 'cancel') throw Error('任务排队中，等待前序任务完成后自动开始（可先取消）')
+      job.phase = 'cancelled'
+      log(job, '已取消排队')
+      persist(true)
+      void drainQueue()
+      return
     }
     job.space.projects.forEach(ensureIdle)
     if (action === 'pause' || action === 'cancel') {
@@ -432,10 +522,12 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       interrupt(job)
       if (action === 'cancel') job.phase = job.chatRole != null ? 'done' : 'cancelled'
       log(job, action === 'cancel' ? job.chatRole != null ? '已结束对话' : '已取消' : '已停止当前调用')
-      return persist()
+      persist()
+      if (action === 'cancel') void drainQueue()
+      return
     }
     if (running(job)) throw Error('请先暂停任务')
-    job.space.projects.forEach(p => ensureTaskAccess(p, false, job))
+    ensureExclusiveFree(job)
     if (action === 'backup') {
       const member = role != null && Number.isInteger(role) ? job.space.roles[role] : undefined
       if (!member?.backup || member.backup === member.engine) throw Error('请先指定备用 Agent')
@@ -503,5 +595,6 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     active.clear()
     flushPersist()
   })
+  void drainQueue()
   return { state, team, save, start, decide, configure, gitAction }
 }

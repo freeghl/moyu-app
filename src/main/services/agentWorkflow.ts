@@ -400,3 +400,25 @@ export function receive(job: Job, raw: string, index = job.steps.findIndex(s => 
   job.phase = data.pass && job.mode === 'auto' && (!changed || job.autoApply) ? 'done' : 'acceptance'
   if (!data.pass) job.review = '复核未通过 · ' + job.review
 }
+
+export function exclusiveProjectPath(job: Pick<Job, 'gitTask' | 'directProject' | 'space'>): string | undefined {
+  if (job.gitTask != null) return job.space.projects[job.gitTask.project]
+  if (job.directProject != null) return job.space.projects[job.directProject]
+  return undefined
+}
+
+export function hasExclusiveConflict(jobs: Job[], path: string, self?: Job): boolean {
+  return jobs.some(j => j !== self && !['done', 'cancelled', 'queued'].includes(j.phase) && exclusiveProjectPath(j) === path)
+}
+
+export function nextQueuedJob(jobs: Job[], busyPaths: ReadonlySet<string>): Job | undefined {
+  for (let i = jobs.length - 1; i >= 0; i--) {
+    const candidate = jobs[i]
+    if (candidate.phase !== 'queued') continue
+    const path = exclusiveProjectPath(candidate)
+    if (!path || (!busyPaths.has(path) && !hasExclusiveConflict(jobs, path, candidate))) {
+      return candidate
+    }
+  }
+  return undefined
+}

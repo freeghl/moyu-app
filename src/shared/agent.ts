@@ -137,7 +137,7 @@ export interface Step {
   result?: string
 }
 
-export type Phase = 'chatting' | 'chatReady' | 'planning' | 'question' | 'approval' | 'executing' | 'checkpoint' |
+export type Phase = 'queued' | 'chatting' | 'chatReady' | 'planning' | 'question' | 'approval' | 'executing' | 'checkpoint' |
   'reviewing' | 'acceptance' | 'paused' | 'failed' | 'done' | 'cancelled'
 
 export interface AgentCall {

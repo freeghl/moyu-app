@@ -54,6 +54,10 @@ export function snapshot({ space, files, directProject }: Mission): Source[] {
   return sources
 }
 
+export function hasWritableSource(sources: Source[]): boolean {
+  return sources.some(s => !/(^|[\\/])AGENTS\.md$/i.test(s.path))
+}
+
 export function applySources(projects: string[], sources: Source[]) {
   const changes = sources.filter(s => s.content !== (s.original ?? ''))
   function check(s: Source, create = false) {

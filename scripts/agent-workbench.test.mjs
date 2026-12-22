@@ -9,8 +9,8 @@ import { dirname, join, resolve } from 'node:path'
 import { registerHooks } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
-import { snapshot, applySources } from '../src/main/services/agentFiles.ts'
-import { composeTeams, parallelCount, agentPrompt, currentRole, prepareTurn, receive, updateAssignments } from '../src/main/services/agentWorkflow.ts'
+import { snapshot, applySources, hasWritableSource } from '../src/main/services/agentFiles.ts'
+import { composeTeams, parallelCount, agentPrompt, currentRole, prepareTurn, receive, updateAssignments, exclusiveProjectPath, hasExclusiveConflict, nextQueuedJob } from '../src/main/services/agentWorkflow.ts'
 import { agentEnvironment, expandArgs, extract, httpBody, validateEngine } from '../src/main/services/agentProtocol.ts'
 import { blankEngine, templates, projectArgs } from '../src/shared/agentEngines.ts'
 import { cliModels, codexModels, withModel, workbuddyModels } from '../src/shared/agentModels.ts'
@@ -629,4 +629,58 @@ test('isTestFile matches common test file patterns and excludes production files
     'src/main/services/agentGit.ts',
     'docs/testing-guide.md'
   ]) assert.equal(isTestFile(file), false, file)
+})
+
+test('hasWritableSource rejects empty or AGENTS.md-only snapshots', () => {
+  assert.equal(hasWritableSource([]), false)
+  assert.equal(hasWritableSource([{ project: 0, path: 'AGENTS.md', original: '', content: '' }]), false)
+  assert.equal(hasWritableSource([{ project: 0, path: 'sub/agents.md', original: '', content: '' }]), false)
+  assert.equal(hasWritableSource([
+    { project: 0, path: 'AGENTS.md', original: '', content: '' },
+    { project: 0, path: 'src/index.ts', original: '', content: '' }
+  ]), true)
+})
+
+test('exclusiveProjectPath, hasExclusiveConflict and nextQueuedJob schedule FIFO without blocking non-exclusive jobs', () => {
+  const space = { id: 's', name: 's', projects: ['P:/repo-a', 'P:/repo-b'], rules: '', memory: '', roles: [] }
+  const makeJob = (id, phase, extra = {}) => ({ id, phase, space, ...extra })
+
+  const activeA = makeJob('a1', 'executing', { gitTask: { project: 0 } })
+  const chatJob = makeJob('chat', 'chatting', { chatRole: 1 })
+  const snapshotJob = makeJob('snap', 'planning')
+  const directB = makeJob('b1', 'executing', { directProject: 1 })
+  const queuedA1 = makeJob('qa1', 'queued', { directProject: 0 })
+  const queuedA2 = makeJob('qa2', 'queued', { gitTask: { project: 0 } })
+  const queuedB = makeJob('qb', 'queued', { gitTask: { project: 1 } })
+  const queuedNonExcl = makeJob('qne', 'queued')
+
+  assert.equal(exclusiveProjectPath(chatJob), undefined)
+  assert.equal(exclusiveProjectPath(snapshotJob), undefined)
+  assert.equal(exclusiveProjectPath(activeA), 'P:/repo-a')
+  assert.equal(exclusiveProjectPath(directB), 'P:/repo-b')
+
+  // Newest jobs are at index 0 (unshift order), so FIFO runs from the end
+  const jobs = [queuedNonExcl, queuedA2, queuedA1, activeA, chatJob, snapshotJob]
+  assert.equal(hasExclusiveConflict(jobs, 'P:/repo-a'), true)
+  assert.equal(hasExclusiveConflict(jobs, 'P:/repo-a', activeA), false)
+  assert.equal(hasExclusiveConflict(jobs, 'P:/repo-b'), false)
+  assert.equal(hasExclusiveConflict([chatJob, snapshotJob], 'P:/repo-a'), false)
+
+  // Non-exclusive queued job can start even while repo-a is occupied
+  assert.equal(nextQueuedJob([queuedA1, queuedNonExcl, activeA], new Set()), queuedNonExcl)
+
+  // While repo-a is occupied, queued exclusive jobs for repo-a wait
+  assert.equal(nextQueuedJob([queuedA2, queuedA1, activeA], new Set()), undefined)
+
+  // Different project is not blocked
+  assert.equal(nextQueuedJob([queuedB, queuedA1, activeA], new Set()), queuedB)
+
+  // busyPaths also holds back queued jobs for that project
+  assert.equal(nextQueuedJob([queuedA2, queuedA1], new Set(['P:/repo-a'])), undefined)
+
+  // Once active job finishes or is cancelled, oldest queued job (qa1) runs first (FIFO)
+  activeA.phase = 'done'
+  assert.equal(nextQueuedJob([queuedA2, queuedA1, activeA], new Set()), queuedA1)
+  queuedA1.phase = 'cancelled'
+  assert.equal(nextQueuedJob([queuedA2, queuedA1, activeA], new Set()), queuedA2)
 })

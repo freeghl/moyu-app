@@ -43,6 +43,7 @@ const goal = ref('')
 const chosen = ref<string[]>([])
 const draft = ref(newTeam())
 const removing = ref(false)
+const publishing = ref(false)
 const publisherRef = ref<InstanceType<typeof TaskPublisher>>()
 
 const ideas = useIdeaStore()
@@ -176,6 +177,17 @@ function swap(role: AgentRole) {
   role.backup = primary
 }
 
+async function runPublish(fn: () => Promise<void>) {
+  if (publishing.value) return
+  publishing.value = true
+  error.value = ''
+  try { await fn() } catch (e) {
+    error.value = String(e).replace(/^Error: Error invoking remote method .*?Error: /, '').replace(/^Error:\s*/, '')
+  } finally {
+    publishing.value = false
+  }
+}
+
 function startChat(payload: {
   chatTeam?: string
   chatRole: number
@@ -184,7 +196,7 @@ function startChat(payload: {
   difficulty?: 'simple' | 'normal' | 'complex'
   models: Partial<Record<'codex' | 'agy', string>>
 }) {
-  perform(async () => {
+  void runPublish(async () => {
     if (changed.value) throw Error('请先保存工作空间设置')
     show(await api!.start(clone({
       ...payload,
@@ -209,12 +221,21 @@ function publish(payload: {
   autoApply: boolean
   gitTask?: { project: number; branch?: string; message?: string; paths?: string[] }
 }) {
-  perform(async () => {
+  void runPublish(async () => {
     if (changed.value) throw Error('请先保存工作空间')
     if (!chosen.value.length) throw Error('请选择参与团队')
     if (!available(payload.commander)) throw Error('请检查总指挥的运行方式')
     if (payload.gitTask?.branch === '') throw Error('请输入新分支名')
     if (payload.gitTask?.message === '') throw Error('请输入自动提交信息')
+    if (payload.direct < 0 && payload.write) {
+      const hasWritable = files.value.some(text => text.split('\n').some(p => {
+        const trimmed = p.trim()
+        return Boolean(trimmed) && !/(^|[\\/])AGENTS\.md$/i.test(trimmed)
+      }))
+      if (!hasWritable) {
+        throw Error('当前为受控写入模式，但未指定可修改的授权文件（AGENTS.md 仅作只读规范）。请填写授权文件路径、改用「项目直连」模式，或切换为「只读分析」。')
+      }
+    }
     show(await api!.start(clone({
       commander: payload.commander,
       commanderChoice: payload.commanderChoice,
@@ -310,7 +331,7 @@ function decide(input: Decision) {
           :engines="engines"
           :history="history"
           :changed="changed"
-          :busy="busy"
+          :busy="publishing"
           @start="startChat"
           @open-job="show"
           @edit-teams="openTeams(teams[0], 'teams')"
@@ -337,7 +358,7 @@ function decide(input: Decision) {
           :engines="engines"
           :history="history"
           :changed="changed"
-          :busy="busy"
+          :busy="publishing"
           :incoming-idea="incomingIdea"
           :imported-goal="importedGoal"
           :available="available"
@@ -350,7 +371,7 @@ function decide(input: Decision) {
           @edit-team="t => openTeams(t, 'teams')"
           @open-job="show"
         />
-        <JobDetail v-else-if="job" :key="job.id" :job="job" :exhausted="exhausted" :engines="engines" :busy="busy" @decide="decide">
+        <JobDetail v-else-if="job" :key="job.id" :job="job" :exhausted="exhausted" :engines="engines" :busy="busy" @decide="decide" @new-task="page = 'publish'; error = ''">
           <details>
             <summary>Agent 用量 · {{ jobUsage.length ? sum(jobUsage).text + ' Token' : '暂无记录' }}</summary>
             <UsagePanel :state="state" :space-id="job.space.id" :job-id="job.id" :today="today" :engines="engines" />

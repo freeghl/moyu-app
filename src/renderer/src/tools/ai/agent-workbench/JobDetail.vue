@@ -7,7 +7,7 @@ const props = defineProps<{ job: Job; exhausted: string[]; busy: boolean; engine
 const selection = ref<string[]>([])
 const direct = computed(() => props.job.directProject != null)
 const refresh = ref(false)
-const emit = defineEmits<{ decide: [decision: Decision] }>()
+const emit = defineEmits<{ decide: [decision: Decision]; 'new-task': [] }>()
 const note = ref('')
 const removing = ref(false)
 const views = ['看板', '流程图', '对话', '终端', '变更']
@@ -48,12 +48,13 @@ watch(() => props.job.turns?.length, () => {
 })
 const pending = ref<Step[]>([])
 const running = computed(() => ['planning', 'executing', 'reviewing', 'chatting'].includes(props.job.phase))
+const queued = computed(() => props.job.phase === 'queued')
 function canAssign(from: number, to: number) {
   return !props.job.groups || from === to || props.job.groups.some(g => g.workers.includes(from) && g.workers.includes(to))
 }
 const pendingNumbers = computed(() => props.job.steps.flatMap((step, i) => step.result ? [] : [i + 1]))
 const finished = computed(() => ['cancelled', 'done'].includes(props.job.phase))
-const editable = computed(() => !running.value && !finished.value && props.job.stage === 'executing')
+const editable = computed(() => !running.value && !queued.value && !finished.value && props.job.stage === 'executing')
 const changed = computed(() => props.job.sources.filter(f => f.content !== (f.original ?? '')))
 const completed = computed(() => props.job.steps.filter(s => s.result).length)
 watch(() => props.job.space.roles.map(r => r.engine).join('\n'), () => {
@@ -96,9 +97,16 @@ function diff(source: Source) {
 
 <template>
   <article class="job-detail">
-    <header><h2>{{ standalone ? '独立对话' : '任务详情' }}</h2><span role="status" class="badge" :class="{ 'is-running': running }">{{ labels[job.phase] }}</span></header>
+    <header>
+      <h2>{{ standalone ? '独立对话' : '任务详情' }}</h2>
+      <div class="row">
+        <button type="button" @click="emit('new-task')">＋ 新建任务</button>
+        <span role="status" class="badge" :class="{ 'is-running': running }">{{ labels[job.phase] }}</span>
+      </div>
+    </header>
+    <p v-if="queued" class="notice" role="status">排队中：目标项目有前序直连或 Git 自动化任务正在处理，前序任务完成或取消后将自动开始执行。</p>
     <pre v-if="!standalone">{{ job.goal }}</pre>
-    <div v-if="!finished && !running && job.space.roles.some(r => r.backup)" class="row">
+    <div v-if="!finished && !running && !queued && job.space.roles.some(r => r.backup)" class="row">
       <template v-for="(role,i) in job.space.roles" :key="i">
         <button v-if="role.backup && role.backup !== role.engine && (!standalone || job.chatRole === i)"
           :disabled="busy || !engines.some(e => e.id === role.backup && e.available && (!direct || !i || role.readOnly || e.cli))"
@@ -196,7 +204,7 @@ function diff(source: Source) {
               <div v-if="turn.answer" class="chat-answer">{{ turn.answer }}</div>
               <div v-if="turn.error" role="alert" class="chat-error">
                 <span>{{ turn.error }}</span>
-                <button v-if="turn.question && !finished && !running" type="button" :disabled="busy" @click="send(turn.question, turn.role)">在原会话重试</button>
+                <button v-if="turn.question && !finished && !running && !queued" type="button" :disabled="busy" @click="send(turn.question, turn.role)">在原会话重试</button>
               </div>
               <details class="chat-prompt">
                 <summary>查看完整请求{{ turn.thread ? ' · Codex 会话 ' + turn.thread : '' }}</summary>
@@ -218,7 +226,7 @@ function diff(source: Source) {
           <pre class="chat-stream-out">{{ job.output }}</pre>
         </div>
       </div>
-      <form v-if="!finished && !running" ref="composerFormRef" class="chat-composer" @submit.prevent="send(message, recipient)">
+      <form v-if="!finished && !running && !queued" ref="composerFormRef" class="chat-composer" @submit.prevent="send(message, recipient)">
         <div v-if="!standalone" class="chat-composer-top">
           <span class="chat-composer-label">单独提问</span>
           <select v-model="recipient" aria-label="选择提问角色">
@@ -288,12 +296,12 @@ function diff(source: Source) {
       <p>{{ job.error }}</p>
     </div>
     <template v-if="!finished">
-      <label v-if="!running && !standalone">{{ job.phase === 'question' ? '回答主 Agent 的问题' : '补充说明或返工要求' }}
+      <label v-if="!running && !queued && !standalone">{{ job.phase === 'question' ? '回答主 Agent 的问题' : '补充说明或返工要求' }}
         <textarea v-model.trim="note" rows="2"></textarea>
       </label>
       <div class="row job-actions">
         <button v-if="running" :disabled="busy" @click="decide('pause')">{{ job.chat ? '停止回复' : '暂停' }}</button>
-        <template v-else-if="!standalone">
+        <template v-else-if="!standalone && !queued">
           <button v-if="job.phase === 'acceptance'" class="primary" :disabled="busy" @click="decide('accept')">
             {{ changed.length ? '验收并写入 ' + changed.length + ' 个文件' : '确认验收' }}
           </button>
