@@ -6,6 +6,56 @@ import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
 
 const win = process.platform === 'win32'
 let desktopCodex: string | undefined
+let desktopWorkBuddy: string | undefined
+
+function parseInstallDir(raw: string): string | undefined {
+  let value = raw.trim()
+  if (!value) return undefined
+  if (value.startsWith('"')) {
+    const end = value.indexOf('"', 1)
+    if (end > 1) value = value.slice(1, end)
+  } else {
+    value = value.replace(/,\d+$/, '').trim()
+    const exeIndex = value.toLowerCase().indexOf('.exe ')
+    if (exeIndex >= 0) value = value.slice(0, exeIndex + 4)
+  }
+  value = value.replace(/,\d+$/, '').trim()
+  if (!isAbsolute(value)) return undefined
+  return /\.exe$/i.test(value) ? dirname(value) : value
+}
+
+export async function discoverDesktopWorkBuddy() {
+  if (desktopWorkBuddy && isFile(desktopWorkBuddy)) return
+  if (process.platform === 'darwin') {
+    const cli = '/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy'
+    if (isFile(cli)) desktopWorkBuddy = cli
+    return
+  }
+  if (!win) return
+  const roots = new Set<string>()
+  try {
+    const run = promisify(execFile)
+    const shell = join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
+    const { stdout } = await run(shell, ['-NoProfile', '-NonInteractive', '-Command',
+      'Get-ItemProperty "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*", "HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*", "HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "*WorkBuddy*" } | ForEach-Object { $_.InstallLocation; $_.DisplayIcon; $_.UninstallString }'],
+    { windowsHide: true, timeout: 5000 })
+    for (const line of stdout.split(/\r?\n/)) {
+      const dir = parseInstallDir(line)
+      if (dir) roots.add(dir)
+    }
+  } catch { /* Unregistered installations fall back to common directories. */ }
+  roots.add(join(process.env.LOCALAPPDATA || join(homedir(), 'AppData/Local'), 'Programs/WorkBuddy'))
+  roots.add(join(process.env.ProgramFiles || 'C:\\Program Files', 'WorkBuddy'))
+  roots.add('D:\\WorkBuddy')
+  roots.add('D:\\workbuddy')
+  for (const root of roots) {
+    const cli = join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy')
+    if (isFile(cli)) {
+      desktopWorkBuddy = cli
+      return
+    }
+  }
+}
 
 // Electron started from Explorer may not inherit the desktop application's PATH.
 export async function discoverDesktopCodex() {
@@ -69,6 +119,18 @@ export function resolveProgram(name: string, includeInstalled = false): string[]
     try { return launcher(path) } catch (error) {
       if (!includeInstalled) throw error
       failure ??= error
+    }
+  }
+  if (includeInstalled && name === 'workbuddy') {
+    for (const path of candidates('codebuddy', true)) {
+      try { return launcher(path) } catch (error) {
+        failure ??= error
+      }
+    }
+    if (desktopWorkBuddy && isFile(desktopWorkBuddy)) {
+      const node = candidates(win ? 'node.exe' : 'node', false).next().value
+      if (!node) throw Error('此程序需要 Node.js')
+      return [node, desktopWorkBuddy]
     }
   }
   throw failure ?? Error('未找到程序 ' + name + '，请检查 PATH 或使用绝对路径')

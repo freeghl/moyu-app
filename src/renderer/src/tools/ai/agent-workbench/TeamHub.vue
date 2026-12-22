@@ -44,24 +44,36 @@ const emit = defineEmits<{
       @refresh="emit('refresh')"
     />
 
-    <form v-else aria-label="团队管理" @submit.prevent="emit('save-team', ($event.submitter as HTMLButtonElement)?.value === 'save' ? 'save' : 'join')">
+    <form v-else class="team-form" aria-label="团队管理" @submit.prevent="emit('save-team', ($event.submitter as HTMLButtonElement)?.value === 'save' ? 'save' : 'join')">
       <header>
         <h2>团队管理</h2>
         <button type="button" @click="subTab = 'engines'">管理运行方式</button>
       </header>
       <p>团队可跨工作空间复用。每队由一名指挥拆分任务并汇报结果，至少配置一名执行成员。</p>
-      <div class="row">
+      <div class="team-pills">
         <button v-for="t in teams" :key="t.id" type="button" :aria-pressed="draft.id === t.id"
           @click="emit('edit-team', t)">{{ t.name }} · {{ t.roles.length }} 人</button>
-        <button type="button" @click="emit('edit-team')">＋ 新建团队</button>
+        <button type="button" class="btn-dashed" @click="emit('edit-team')">＋ 新建团队</button>
       </div>
-      <label>团队名称（必填）<input v-model.trim="draft.name" name="teamName" required maxlength="60" placeholder="例如，后端团队"></label>
-      <header>
-        <h2>团队成员</h2>
-        <button type="button" @click="draft.roles.push({ name: '', prompt: '', engine: 'codex' })">＋ 添加角色</button>
-      </header>
-      <fieldset v-for="(role, i) in draft.roles" :key="i">
-        <legend>{{ i === 0 ? '团队指挥 · 只读' : '执行 Agent ' + i }}</legend>
+      <div class="form-card">
+        <label>团队名称（必填）<input v-model.trim="draft.name" name="teamName" required maxlength="60" placeholder="例如，后端团队"></label>
+      </div>
+      <div class="section-head">
+        <h3>团队成员</h3>
+        <span class="badge">{{ draft.roles.length }} 人</span>
+        <button type="button" class="btn-dashed section-head-action" @click="draft.roles.push({ name: '', prompt: '', engine: 'codex' })">＋ 添加角色</button>
+      </div>
+      <div v-for="(role, i) in draft.roles" :key="i" class="role-card">
+        <div class="role-card-head">
+          <div class="role-card-title">
+            <span class="role-badge" :class="{ 'is-lead': i === 0 }">{{ i === 0 ? '团队指挥 · 只读' : '执行 Agent ' + i }}</span>
+            <strong v-if="role.name">{{ role.name }}</strong>
+          </div>
+          <div class="role-card-actions">
+            <button type="button" class="btn-ghost" @click="draft.roles.push({ ...role, name: role.name + ' 副本' })">复制</button>
+            <button v-if="i && draft.roles.length > 2" type="button" class="btn-ghost btn-danger-ghost" @click="draft.roles.splice(i, 1)">移除</button>
+          </div>
+        </div>
         <div class="columns">
           <label>角色名称<input v-model.trim="role.name" required></label>
           <label>运行方式<select v-model="role.engine" required @change="role.choice = undefined; role.backup === role.engine && (role.backup = '')">
@@ -69,34 +81,34 @@ const emit = defineEmits<{
           </select></label>
           <ModelPicker v-model="role.choice" :engine="role.engine" />
         </div>
-        <div class="columns">
+        <div class="backup-row">
           <label>备用 Agent<select :value="role.backup || ''" @change="role.backup = ($event.target as HTMLSelectElement).value">
             <option value="">不指定</option>
             <option v-for="e in engines.filter(e => e.id !== role.engine)" :key="e.id" :value="e.id" :disabled="!e.available">{{ e.name }}</option>
           </select></label>
           <button v-if="role.backup" type="button" @click="emit('swap', role)">互换主备 · 保存后生效</button>
         </div>
-        <label>职责与提示词<textarea v-model="role.prompt" rows="2"></textarea></label>
+        <label>职责与提示词<textarea v-model="role.prompt" rows="2" class="auto-textarea" placeholder="描述该角色的职责、输出规范或边界…" /></label>
         <label v-if="i" class="check"><input v-model="role.readOnly" type="checkbox">只读角色，仅允许提交分析和交接消息</label>
-        <div class="row">
-          <button type="button" @click="draft.roles.push({ ...role, name: role.name + ' 副本' })">复制为执行角色</button>
-          <button v-if="i && draft.roles.length > 2" type="button" @click="draft.roles.splice(i, 1)">移除角色</button>
-        </div>
-      </fieldset>
-      <p v-if="draft.roles.some(r => !available(r.engine))">未检测到部分引擎。可改选全局 AI 模型，或安装对应 CLI 并重启应用。</p>
+      </div>
+      <p v-if="draft.roles.some(r => !available(r.engine))" class="notice">未检测到部分引擎。可改选全局 AI 模型，或安装对应 CLI 并重启应用。</p>
 
-      <div class="row">
-        <button class="primary" :disabled="busy">保存并加入本次任务</button>
-        <button type="submit" value="save" :disabled="busy">保存并新建下一个团队</button>
-        <template v-if="teams.some(t => t.id === draft.id)">
-          <button v-if="!removing && !removingModel" type="button" @click="removingModel = true">删除团队</button>
-          <template v-else>
-            <span>从所有工作空间移除？历史任务保留。</span>
-            <button type="button" :disabled="busy" @click="emit('save-team', 'remove')">确认删除</button>
-            <button type="button" @click="removingModel = false">取消</button>
+      <div class="form-actions">
+        <div class="row">
+          <button class="primary" :disabled="busy">保存并加入本次任务</button>
+          <button type="submit" value="save" :disabled="busy">保存并新建下一个团队</button>
+        </div>
+        <div class="row form-actions-right">
+          <button type="button" @click="emit('open-config')">AI 模型配置</button>
+          <template v-if="teams.some(t => t.id === draft.id)">
+            <button v-if="!removing && !removingModel" type="button" class="btn-danger-ghost" @click="removingModel = true">删除团队</button>
+            <template v-else>
+              <span class="confirm-hint">从所有工作空间移除？历史任务保留。</span>
+              <button type="button" class="btn-danger" :disabled="busy" @click="emit('save-team', 'remove')">确认删除</button>
+              <button type="button" @click="removingModel = false">取消</button>
+            </template>
           </template>
-        </template>
-        <button type="button" @click="emit('open-config')">AI 模型配置</button>
+        </div>
       </div>
     </form>
   </section>

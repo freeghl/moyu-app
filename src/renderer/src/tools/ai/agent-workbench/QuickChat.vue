@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import type { AgentTeam, Difficulty, EngineOption, Job, Mission, SubscriptionProvider } from '@shared/agent'
 import { labels } from './labels'
 import { estimateDifficulty, selectModel } from './subscriptions'
@@ -26,6 +26,8 @@ const chatTeam = ref('')
 const chatRole = ref(0)
 const question = ref('')
 const chatEngine = ref('')
+const inputId = useId()
+const formRef = ref<HTMLFormElement | null>(null)
 
 const chatRoster = computed(() => props.teams.find(t => t.id === chatTeam.value) ?? props.teams[0])
 watch(() => chatRoster.value?.id, () => {
@@ -47,6 +49,11 @@ const models = computed(() => {
   }
 })
 
+const activeEngineName = computed(() =>
+  props.engines.find(e => e.id === (chatEngine.value || chatRoster.value?.roles[chatRole.value]?.engine))?.name ?? ''
+)
+const chatHistory = computed(() => props.history.filter(j => j.chatRole != null))
+
 const canSubmit = computed(() =>
   !props.busy &&
   !props.changed &&
@@ -54,6 +61,14 @@ const canSubmit = computed(() =>
   Boolean(question.value) &&
   props.engines.some(e => e.id === (chatEngine.value || chatRoster.value?.roles[chatRole.value]?.engine) && e.available)
 )
+
+function onInputKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.isComposing || e.keyCode === 229) return
+    e.preventDefault()
+    if (canSubmit.value) formRef.value?.requestSubmit()
+  }
+}
 
 function submit() {
   if (!canSubmit.value) return
@@ -80,31 +95,65 @@ function submit() {
       <small v-if="level">Codex · {{ models.codex || '默认模型' }}　Antigravity · {{ models.agy || '默认模型' }}。手动指定的模型优先。其他 Agent 沿用原配置。</small>
     </section>
 
-    <form aria-label="快速对话" @submit.prevent="submit">
+    <form ref="formRef" class="quick-chat-form" aria-label="快速对话" @submit.prevent="submit">
       <header>
         <h2>快速对话</h2>
         <button type="button" @click="emit('edit-teams')">编辑团队</button>
       </header>
       <p>只向选定角色发送消息、角色设置、工作空间规则和记忆。不会启动规划或项目直连。</p>
-      <div class="columns">
-        <label>团队<select :value="chatRoster?.id" required @change="chatTeam = ($event.target as HTMLSelectElement).value">
-          <option v-for="t in teams" :key="t.id" :value="t.id">{{ t.name }}</option>
-        </select></label>
-        <label>角色<select v-model="chatRole" required>
-          <option v-for="(r, i) in chatRoster?.roles" :key="i" :value="i">{{ r.name }}</option>
-        </select></label>
-        <label>本次对话使用的 Agent<select v-model="chatEngine">
-          <option value="">角色默认 · {{ engines.find(e => e.id === chatRoster?.roles[chatRole]?.engine)?.name }}</option>
-          <option v-for="e in engines" :key="e.id" :value="e.id" :disabled="!e.available">{{ e.name }}</option>
-        </select></label>
+      <div class="qc-card">
+        <div class="qc-selectors">
+          <label>团队<select :value="chatRoster?.id" required @change="chatTeam = ($event.target as HTMLSelectElement).value">
+            <option v-for="t in teams" :key="t.id" :value="t.id">{{ t.name }}</option>
+          </select></label>
+          <label>角色<select v-model="chatRole" required>
+            <option v-for="(r, i) in chatRoster?.roles" :key="i" :value="i">{{ r.name }}</option>
+          </select></label>
+          <label>本次对话使用的 Agent<select v-model="chatEngine">
+            <option value="">角色默认 · {{ engines.find(e => e.id === chatRoster?.roles[chatRole]?.engine)?.name }}</option>
+            <option v-for="e in engines" :key="e.id" :value="e.id" :disabled="!e.available">{{ e.name }}</option>
+          </select></label>
+        </div>
       </div>
-      <label>消息<textarea v-model.trim="question" required rows="5" /></label>
-      <p v-if="changed">请先保存工作空间设置。</p>
-      <button class="primary" :disabled="!canSubmit">开始对话</button>
-      <h3>历史对话</h3>
-      <button v-for="j in history.filter(j => j.chatRole != null)" :key="j.id" type="button" class="history" @click="emit('open-job', j.id)">
-        <strong>{{ j.goal }}</strong><small>{{ j.space.roles[j.chatRole!].name }} · {{ labels[j.phase] }}</small>
-      </button>
+      <div class="qc-composer">
+        <label :for="inputId" class="sr-only">消息</label>
+        <textarea
+          :id="inputId"
+          v-model.trim="question"
+          class="qc-composer-input"
+          required
+          rows="4"
+          placeholder="输入你想问的问题，开始与该角色独立对话…"
+          @keydown="onInputKeydown"
+        />
+        <div class="qc-composer-foot">
+          <div class="qc-target">
+            <span class="qc-target-dot" aria-hidden="true" />
+            <span>发给 <strong>{{ chatRoster?.roles[chatRole]?.name || '未选择角色' }}</strong></span>
+            <template v-if="activeEngineName">
+              <span class="qc-target-sep">·</span>
+              <span>{{ activeEngineName }}</span>
+            </template>
+          </div>
+          <div class="qc-composer-actions">
+            <span class="qc-shortcut">Enter 发送 · Shift + Enter 换行</span>
+            <button type="submit" class="primary" :disabled="!canSubmit">开始对话</button>
+          </div>
+        </div>
+      </div>
+      <p v-if="changed" class="notice">请先保存工作空间设置。</p>
+      <div v-if="chatHistory.length" class="qc-history">
+        <div class="qc-history-head">
+          <h3>历史对话</h3>
+          <span class="badge">{{ chatHistory.length }}</span>
+        </div>
+        <div class="qc-history-list">
+          <button v-for="j in chatHistory" :key="j.id" type="button" class="qc-history-item" @click="emit('open-job', j.id)">
+            <strong class="qc-history-goal">{{ j.goal }}</strong>
+            <span class="qc-history-meta">{{ j.space.roles[j.chatRole!]?.name }} · {{ labels[j.phase] }}</span>
+          </button>
+        </div>
+      </div>
     </form>
   </section>
 </template>

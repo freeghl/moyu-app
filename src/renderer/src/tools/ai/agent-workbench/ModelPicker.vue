@@ -6,7 +6,7 @@ import { useWorkbenchContext } from './useWorkbench'
 const props = defineProps<{ engine: string }>()
 const choice = defineModel<ModelChoice>()
 const workbench = useWorkbenchContext()
-const supported = computed(() => ['codex', 'agy', 'opencode'].includes(props.engine))
+const supported = computed(() => ['codex', 'agy', 'opencode', 'workbuddy'].includes(props.engine))
 const fallbackModels = ref<AgentModel[]>([])
 const fallbackLoading = ref(false)
 
@@ -56,7 +56,7 @@ function selectEffort(event: Event) {
 </script>
 
 <template>
-  <div v-if="supported">
+  <div v-if="supported" class="model-picker">
     <label>模型
       <select :value="choice?.model ?? ''" @change="selectModel">
         <option value="">使用 CLI 默认模型</option>

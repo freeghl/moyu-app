@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import type { Action, Decision, EngineOption, Job, Source, Step } from '@shared/agent'
 import { labels } from './labels'
 
@@ -16,10 +16,32 @@ const view = ref(standalone.value ? '对话' : views[0])
 const recipient = ref(props.job.chatRole ?? 0)
 const message = ref('')
 const roleFilter = ref(-1)
+const copiedIndex = ref<number | null>(null)
+const composerId = useId()
+const composerFormRef = ref<HTMLFormElement | null>(null)
+const recipientRole = computed(() => props.job.space.roles[recipient.value])
+const recipientEngineName = computed(() => props.engines.find(e => e.id === recipientRole.value?.engine)?.name ?? recipientRole.value?.engine ?? '')
 const turns = computed(() => (props.job.turns ?? []).filter(t => roleFilter.value < 0 || t.role === roleFilter.value))
 function send(text: string, role: number) {
   roleFilter.value = role
   emit('decide', { action: 'chat', id: props.job.id, version: props.job.version, note: text, role })
+}
+function formatTime(ts: number) {
+  return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+async function copyText(text: string, index: number) {
+  await navigator.clipboard.writeText(text)
+  copiedIndex.value = index
+  window.setTimeout(() => {
+    if (copiedIndex.value === index) copiedIndex.value = null
+  }, 1500)
+}
+function onComposerKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.isComposing || e.keyCode === 229) return
+    e.preventDefault()
+    if (!props.busy && message.value) composerFormRef.value?.requestSubmit()
+  }
 }
 watch(() => props.job.turns?.length, () => {
   if (props.job.turns?.at(-1)?.question) message.value = ''
@@ -73,8 +95,8 @@ function diff(source: Source) {
 </script>
 
 <template>
-  <article>
-    <header><h2>{{ standalone ? '独立对话' : '任务详情' }}</h2><span role="status" class="badge">{{ labels[job.phase] }}</span></header>
+  <article class="job-detail">
+    <header><h2>{{ standalone ? '独立对话' : '任务详情' }}</h2><span role="status" class="badge" :class="{ 'is-running': running }">{{ labels[job.phase] }}</span></header>
     <pre v-if="!standalone">{{ job.goal }}</pre>
     <div v-if="!finished && !running && job.space.roles.some(r => r.backup)" class="row">
       <template v-for="(role,i) in job.space.roles" :key="i">
@@ -97,8 +119,8 @@ function diff(source: Source) {
     <pre v-if="job.plan">{{ job.plan }}</pre>
     <pre v-if="job.review">{{ job.review }}</pre>
     <p v-if="job.error" role="alert" class="warn">{{ job.error }}</p>
-    <nav class="row" aria-label="任务视图">
-      <button v-for="v in (standalone ? ['对话','终端'] : views)" :key="v" :aria-pressed="v === view" @click="view = v">{{ v }}{{ v === '变更' ? ' · ' + changed.length : '' }}</button>
+    <nav v-if="!standalone" class="job-tabs" aria-label="任务视图">
+      <button v-for="v in views" :key="v" :aria-pressed="v === view" @click="view = v">{{ v }}{{ v === '变更' ? ' · ' + changed.length : '' }}</button>
     </nav>
     <div v-if="view === '看板'" class="columns">
       <section v-for="(name, col) in ['待执行', '进行中', '已交付']" :key="name" class="lane">
@@ -127,35 +149,104 @@ function diff(source: Source) {
       </li>
       <li>主 Agent · 复核与验收</li>
     </ol>
-    <section v-else-if="view === '对话'">
-      <details v-if="job.messages.length" open>
-        <summary>团队交接与用户反馈</summary>
-        <pre v-for="(item,i) in job.messages" :key="i">{{ item }}</pre>
+    <section v-else-if="view === '对话'" class="chat-view">
+      <details v-if="job.messages.length" class="chat-handoff" open>
+        <summary>团队交接与用户反馈 · {{ job.messages.length }}</summary>
+        <div class="chat-handoff-list">
+          <pre v-for="(item,i) in job.messages" :key="i">{{ item }}</pre>
+        </div>
       </details>
-      <label v-if="!standalone">历史消息<select v-model="roleFilter">
-        <option :value="-1">全部角色</option>
-        <option v-for="(r,i) in job.space.roles" :key="i" :value="i">{{ r.name }}</option>
-      </select></label>
-      <p v-if="!turns.length">暂无该角色的调用记录</p>
-      <section v-for="(turn,i) in turns" :key="i" class="lane">
-        <small>{{ new Date(turn.at).toLocaleString() }} · {{ job.space.roles[turn.role].name }} · {{ turn.name }} {{ turn.model }}</small>
-        <pre v-if="turn.question">你 · {{ turn.question }}</pre>
-        <strong v-else>{{ turn.request }}</strong>
-        <details><summary>完整请求{{ turn.thread ? ' · Codex 会话 ' + turn.thread : '' }}</summary><pre>{{ turn.prompt }}</pre></details>
-        <pre v-if="turn.answer">{{ turn.answer }}</pre>
-        <p v-if="turn.error" role="alert" class="warn">{{ turn.error }}</p>
-        <button v-if="turn.error && turn.question && !finished && !running" :disabled="busy" @click="send(turn.question, turn.role)">在原会话重试</button>
-      </section>
-      <pre v-if="job.chat && job.output" class="terminal">{{ job.output }}</pre>
-      <form v-if="!finished && !running" @submit.prevent="send(message, recipient)">
-        <label v-if="!standalone">单独提问<select v-model="recipient">
-          <option v-for="(r,i) in job.space.roles" :key="i" :value="i">{{ r.name }} · {{ r.engine }}</option>
-        </select></label>
-        <label>发给 {{ job.space.roles[recipient].name }} · {{ engines.find(e => e.id === job.space.roles[recipient].engine)?.name }}
-          <textarea v-model.trim="message" required rows="3" placeholder="仅与该角色对话，不推进任务" />
-        </label>
-        <button class="primary" :disabled="busy || !message">发送消息</button>
+      <div v-if="!standalone" class="chat-toolbar">
+        <span class="chat-toolbar-label">历史消息</span>
+        <select v-model="roleFilter" aria-label="按角色筛选历史消息">
+          <option :value="-1">全部角色</option>
+          <option v-for="(r,i) in job.space.roles" :key="i" :value="i">{{ r.name }}</option>
+        </select>
+      </div>
+      <div v-if="!turns.length" class="chat-empty">暂无该角色的调用记录</div>
+      <div v-else class="chat-stream">
+        <div v-for="(turn, i) in turns" :key="i" class="chat-turn">
+          <div v-if="turn.question" class="chat-row chat-row--user">
+            <div class="chat-bubble chat-bubble--user">{{ turn.question }}</div>
+          </div>
+          <div v-else class="chat-row chat-row--request">
+            <span class="chat-request-tag">任务指令</span>
+            <span class="chat-request-text">{{ turn.request }}</span>
+          </div>
+          <div class="chat-row chat-row--assistant">
+            <div class="chat-card">
+              <div class="chat-card-head">
+                <div class="chat-author">
+                  <span class="chat-avatar" aria-hidden="true">{{ (job.space.roles[turn.role]?.name || 'A').slice(0, 1) }}</span>
+                  <strong class="chat-role">{{ job.space.roles[turn.role]?.name }}</strong>
+                  <span class="chat-model-pill">{{ turn.name }}<template v-if="turn.model"> · {{ turn.model }}</template></span>
+                </div>
+                <div class="chat-meta-actions">
+                  <time class="chat-time" :title="new Date(turn.at).toLocaleString()">{{ formatTime(turn.at) }}</time>
+                  <button v-if="turn.answer" type="button" class="chat-icon-btn" @click="copyText(turn.answer, i)">
+                    {{ copiedIndex === i ? '已复制' : '复制' }}
+                  </button>
+                </div>
+              </div>
+              <div v-if="turn.answer" class="chat-answer">{{ turn.answer }}</div>
+              <div v-if="turn.error" role="alert" class="chat-error">
+                <span>{{ turn.error }}</span>
+                <button v-if="turn.question && !finished && !running" type="button" :disabled="busy" @click="send(turn.question, turn.role)">在原会话重试</button>
+              </div>
+              <details class="chat-prompt">
+                <summary>查看完整请求{{ turn.thread ? ' · Codex 会话 ' + turn.thread : '' }}</summary>
+                <pre class="chat-prompt-code">{{ turn.prompt }}</pre>
+              </details>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div v-if="job.chat && job.output" class="chat-row chat-row--assistant">
+        <div class="chat-card chat-card--streaming">
+          <div class="chat-card-head">
+            <div class="chat-author">
+              <span class="chat-dot" aria-hidden="true" />
+              <strong class="chat-role">{{ job.space.roles[job.chat.role]?.name }}</strong>
+              <span class="chat-model-pill">正在回复…</span>
+            </div>
+          </div>
+          <pre class="chat-stream-out">{{ job.output }}</pre>
+        </div>
+      </div>
+      <form v-if="!finished && !running" ref="composerFormRef" class="chat-composer" @submit.prevent="send(message, recipient)">
+        <div v-if="!standalone" class="chat-composer-top">
+          <span class="chat-composer-label">单独提问</span>
+          <select v-model="recipient" aria-label="选择提问角色">
+            <option v-for="(r,i) in job.space.roles" :key="i" :value="i">{{ r.name }} · {{ r.engine }}</option>
+          </select>
+        </div>
+        <label :for="composerId" class="sr-only">发给 {{ recipientRole?.name }} · {{ recipientEngineName }}</label>
+        <textarea
+          :id="composerId"
+          v-model.trim="message"
+          class="chat-composer-input"
+          required
+          rows="3"
+          placeholder="输入消息，仅与该角色对话，不推进任务…"
+          @keydown="onComposerKeydown"
+        />
+        <div class="chat-composer-foot">
+          <div class="chat-target">
+            <span class="chat-target-dot" aria-hidden="true" />
+            <span>发给 <strong>{{ recipientRole?.name }}</strong></span>
+            <span class="chat-target-sep">·</span>
+            <span class="chat-target-engine">{{ recipientEngineName }}</span>
+          </div>
+          <div class="chat-composer-actions">
+            <span class="chat-shortcut">Enter 发送 · Shift + Enter 换行</span>
+            <button type="submit" class="primary" :disabled="busy || !message">发送消息</button>
+          </div>
+        </div>
       </form>
+      <details v-if="standalone && (job.logs.length || job.output)" class="chat-logs">
+        <summary>运行日志 · {{ job.logs.length }} 条</summary>
+        <pre class="terminal">{{ job.logs.join('\n') }}{{ job.output ? '\n\n最近一次调用输出\n' + job.output : '' }}</pre>
+      </details>
     </section>
     <pre v-else-if="view === '终端'" class="terminal">{{ job.logs.join('\n') }}{{ job.output ? '\n\n最近一次调用输出\n' + job.output : '' }}</pre>
     <p v-else-if="direct">直连工具直接修改项目，请在项目目录检查实际改动。执行报告见对话。</p>
@@ -191,7 +282,7 @@ function diff(source: Source) {
       <label v-if="!running && !standalone">{{ job.phase === 'question' ? '回答主 Agent 的问题' : '补充说明或返工要求' }}
         <textarea v-model.trim="note" rows="2"></textarea>
       </label>
-      <div class="row">
+      <div class="row job-actions">
         <button v-if="running" :disabled="busy" @click="decide('pause')">{{ job.chat ? '停止回复' : '暂停' }}</button>
         <template v-else-if="!standalone">
           <button v-if="job.phase === 'acceptance'" class="primary" :disabled="busy" @click="decide('accept')">
@@ -205,7 +296,7 @@ function diff(source: Source) {
         <button :disabled="busy" @click="decide('cancel')">{{ standalone ? '结束对话' : '取消任务' }}</button>
       </div>
     </template>
-    <div v-else class="row">
+    <div v-else class="row job-actions">
       <button v-if="!removing" @click="removing = true">删除历史记录</button>
       <template v-else>
         <p>删除本地任务、对话和文件快照，保留项目文件和 CLI 自身的会话记录。</p>

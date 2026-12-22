@@ -70,6 +70,6 @@ export async function runAgent(config: AgentEngine, prompt: string, signal: Abor
   }
   if (!result.trim()) throw Error('未收到有效输出，请检查输入方式、输出协议和结果字段')
   const answer = config.output === 'json' ? extract(result, config.field) : result
-  if (config.input === 'agy' || ['claude', 'gemini', 'codex'].includes(config.id)) emit(answer)
+  if (config.input === 'agy' || ['claude', 'gemini', 'codex', 'workbuddy'].includes(config.id)) emit(answer)
   return answer
 }

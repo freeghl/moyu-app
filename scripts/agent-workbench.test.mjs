@@ -11,7 +11,7 @@ import { snapshot, applySources } from '../src/main/services/agentFiles.ts'
 import { composeTeams, parallelCount, agentPrompt, currentRole, prepareTurn, receive, updateAssignments } from '../src/main/services/agentWorkflow.ts'
 import { agentEnvironment, expandArgs, extract, httpBody, validateEngine } from '../src/main/services/agentProtocol.ts'
 import { blankEngine, templates, projectArgs } from '../src/shared/agentEngines.ts'
-import { cliModels, codexModels, withModel } from '../src/shared/agentModels.ts'
+import { cliModels, codexModels, withModel, workbuddyModels } from '../src/shared/agentModels.ts'
 
 test('Codex uses visible model IDs and keeps stdin last in preview and direct mode', () => {
   const models = codexModels([{ id: 'hidden', hidden: true }, { id: 'duplicate' }, { model: 'duplicate' },
@@ -35,6 +35,33 @@ test('group Antigravity variants while preserving distinct orchestrators and Ope
   assert.equal(models[1].name, 'Orchestrator (Carbon)')
   assert.deepEqual(withModel('agy', [], { model: 'a', effort: 'high' }), ['--model', 'a-high'])
   assert.deepEqual(withModel('opencode', ['run'], { model: 'vendor/model' }), ['run', '--model', 'vendor/model'])
+})
+
+test('WorkBuddy template, help model parsing and flag injection', () => {
+  const tpl = templates.find(t => t.id === 'workbuddy')
+  assert.ok(tpl)
+  assert.equal(tpl.command, 'workbuddy')
+  assert.equal(tpl.output, 'json')
+  assert.equal(tpl.field, 'result')
+  const direct = projectArgs('workbuddy')
+  assert.ok(direct.includes('--permission-mode'))
+  assert.ok(direct.includes('acceptEdits'))
+  assert.ok(direct.includes('--output-format'))
+  assert.ok(direct.includes('json'))
+  const help = [
+    '  --model <model>  Model for the current session. Currently supported: (auto, glm-5.1, deepseek-v3-2-volc)',
+    '  --effort <level>  Reasoning effort level (minimal, low, medium, high, xhigh, max)'
+  ].join('\n')
+  const models = workbuddyModels(help)
+  assert.deepEqual(models, [
+    { id: 'auto', name: 'auto', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], default: true },
+    { id: 'glm-5.1', name: 'glm-5.1', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
+    { id: 'deepseek-v3-2-volc', name: 'deepseek-v3-2-volc', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] }
+  ])
+  assert.deepEqual(withModel('workbuddy', tpl.args, { model: 'glm-5.1', effort: 'high' }).slice(0, 4),
+    ['--model', 'glm-5.1', '--effort', 'high'])
+  assert.throws(() => withModel('workbuddy', tpl.args, { model: '--bad' }))
+  assert.throws(() => withModel('workbuddy', tpl.args, { model: 'glm-5.1', effort: 'BAD!' }))
 })
 
 test('commander and team members retain independent model choices', () => {

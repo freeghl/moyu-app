@@ -38,17 +38,34 @@ export function cliModels(engine: string, text: string): AgentModel[] {
   return [...models.values()]
 }
 
+export function workbuddyModels(text: string): AgentModel[] {
+  const effortMatch = text.match(/Reasoning effort level\s*\(([^)]+)\)/)
+  const efforts = effortMatch
+    ? [...new Set(effortMatch[1].split(',').map(s => s.trim().toLowerCase()).filter(s => /^[a-z]{1,24}$/.test(s)))]
+    : []
+  const modelMatch = text.match(/Currently supported:\s*\(([^)]+)\)/)
+  if (!modelMatch) return []
+  const models = new Map<string, AgentModel>()
+  for (const raw of modelMatch[1].split(',')) {
+    const id = raw.trim()
+    if (!validId(id) || models.has(id)) continue
+    models.set(id, { id, name: id, efforts, ...(id === 'auto' ? { default: true } : {}) })
+  }
+  return [...models.values()]
+}
+
 export function withModel(engine: string, args: string[], choice?: ModelChoice) {
   if (!choice) return args
   const { model, effort } = choice
   if (!validId(model) || (effort !== undefined && !/^[a-z]{1,24}$/.test(effort)) ||
-      !['codex', 'agy', 'opencode'].includes(engine) || (engine === 'opencode' && effort)) {
+      !['codex', 'agy', 'opencode', 'workbuddy'].includes(engine) || (engine === 'opencode' && effort)) {
     throw Error('模型或推理强度无效，请重新选择')
   }
   const selected = engine === 'agy' && effort ? model + '-' + effort : model
   const flags = ['--model', selected]
   if (engine === 'codex' && effort) flags.push('-c', 'model_reasoning_effort="' + effort + '"')
+  if (engine === 'workbuddy' && effort) flags.push('--effort', effort)
   // Keep the subcommand first and Codex's stdin marker last.
-  const offset = engine === 'agy' ? 0 : 1
+  const offset = engine === 'agy' || engine === 'workbuddy' ? 0 : 1
   return [...args.slice(0, offset), ...flags, ...args.slice(offset)]
 }

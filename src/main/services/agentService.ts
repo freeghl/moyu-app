@@ -10,11 +10,11 @@ import { availableAgents, engineById, runAgent } from './agentRunner'
 import { recordUsage } from './agentUsage'
 import { operateGit, workspaceGit } from './agentGit'
 import { validateEngine } from './agentProtocol'
-import { discoverDesktopCodex } from './agentProgram'
+import { discoverDesktopCodex, discoverDesktopWorkBuddy } from './agentProgram'
 
 export async function openWorkbench(notify: (state: AgentState) => void,
   output: (chunk: { id: string; output: string }) => void = () => {}) {
-  await discoverDesktopCodex()
+  await Promise.all([discoverDesktopCodex(), discoverDesktopWorkBuddy()])
   const path = join(app.getPath('userData'), 'agent-workbench.sqlite')
   const SQL = await initSqlJs({ locateFile: file => join(dirname(require.resolve('sql.js')), file) })
   const db = new SQL.Database(existsSync(path) ? readFileSync(path) : undefined)

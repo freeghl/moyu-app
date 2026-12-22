@@ -21,7 +21,8 @@ export const templates: AgentEngine[] = [
     '--sandbox', 'read-only', '--disable', 'shell_tool', '--disable', 'unified_exec', '--json', '--output-last-message', '{output}', '-']),
   template('gemini', 'Gemini CLI', ['-p', '请按标准输入中的要求作答', '--approval-mode', 'plan', '-o', 'json'], 'response'),
   { ...template('agy', 'Antigravity', agyArgs('plan'), 'result.response'), input: 'agy', output: 'stream' },
-  template('opencode', 'OpenCode', ['run', '--pure', '--agent', 'plan', '--format', 'json'], 'part.text')
+  template('opencode', 'OpenCode', ['run', '--pure', '--agent', 'plan', '--format', 'json'], 'part.text'),
+  template('workbuddy', 'WorkBuddy', ['-p', '--permission-mode', 'plan', '--tools', '', '--no-session-persistence', '--output-format', 'json'], 'result')
 ]
 
 export function projectArgs(id: string) {
@@ -32,6 +33,7 @@ export function projectArgs(id: string) {
       '--json', '--output-last-message', '{output}', '-']
     case 'gemini': return ['-p', '请按标准输入中的要求执行', '--approval-mode', 'auto_edit', '-o', 'json']
     case 'opencode': return ['run', '--pure', '--format', 'json']
+    case 'workbuddy': return ['-p', '--permission-mode', 'acceptEdits', '--no-session-persistence', '--output-format', 'json']
     default: throw Error('未知内置工具')
   }
 }

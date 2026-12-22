@@ -49,7 +49,7 @@ export function useWorkbench(onInitialLoad?: () => void) {
   }
 
   function ensureCatalog(id: string, force = false): Promise<AgentModel[]> {
-    if (!api || !['codex', 'agy', 'opencode'].includes(id)) return Promise.resolve([])
+    if (!api || !['codex', 'agy', 'opencode', 'workbuddy'].includes(id)) return Promise.resolve([])
     if (!force && catalogMap.value[id]?.length) return Promise.resolve(catalogMap.value[id])
     const existing = inFlight.get(id)
     if (existing) return existing
@@ -84,7 +84,7 @@ export function useWorkbench(onInitialLoad?: () => void) {
     cliChecks.value = nextChecks
     for (const item of templates) {
       if (!state.value.available.includes(item.id)) continue
-      if (item.id === 'agy' || item.id === 'opencode') {
+      if (item.id === 'agy' || item.id === 'opencode' || item.id === 'workbuddy') {
         void ensureCatalog(item.id, true)
         continue
       }

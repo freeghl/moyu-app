@@ -7,7 +7,7 @@ import { validateEngine } from '../services/agentProtocol'
 import { runAgent } from '../services/agentRunner'
 import { readSnapshot, readSubscription } from '../services/agentSubscription'
 import type { AgentModel } from '../../shared/agent'
-import { discoverDesktopCodex } from '../services/agentProgram'
+import { discoverDesktopCodex, discoverDesktopWorkBuddy } from '../services/agentProgram'
 import { cliStatus } from '../services/agentCli'
 import { workspaceGit } from '../services/agentGit'
 import { openWorkbench } from '../services/agentService'
@@ -43,7 +43,7 @@ export function registerAgentIpc() {
   ipcMain.handle('agents:catalog', async (event, id: string) => {
     await service(event)
     if (id === 'codex') return readSnapshot(id)
-    if (id !== 'agy' && id !== 'opencode') throw Error('不支持查询该模型列表')
+    if (id !== 'agy' && id !== 'opencode' && id !== 'workbuddy') throw Error('不支持查询该模型列表')
     const models: AgentModel[] = []
     const status = await cliStatus(id, models)
     return { models, status }
@@ -59,7 +59,7 @@ export function registerAgentIpc() {
   })
   ipcMain.handle('agents:configure', async (event, action: string, input: AgentEngine) => {
     const workbench = await service(event)
-    if (action === 'scan') await discoverDesktopCodex()
+    if (action === 'scan') await Promise.all([discoverDesktopCodex(), discoverDesktopWorkBuddy()])
     const parent = windowService.getMainWindow()!
     const filters = [{ name: 'Agent JSON', extensions: ['json'] }]
     if (action === 'import') {

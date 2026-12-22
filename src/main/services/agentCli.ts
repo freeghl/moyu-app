@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentCliStatus, AgentEngine, AgentModel } from '../../shared/agent'
-import { cliModels } from '../../shared/agentModels'
+import { cliModels, workbuddyModels } from '../../shared/agentModels'
 import { templates } from '../../shared/agentEngines'
 import { agentEnvironment, expandArgs, extract } from './agentProtocol'
 
@@ -46,6 +46,15 @@ export async function cliStatus(id: string, catalog?: AgentModel[]): Promise<Age
     if (help.text.includes('--status')) {
       const auth = await read('login', '--status')
       if (auth.code === 0 || auth.code === 1) status.loggedIn = auth.code === 0
+    }
+  } else if (id === 'workbuddy') {
+    const help = await read('--help')
+    if (help.code === 0) {
+      const models = workbuddyModels(help.text)
+      if (models.length) {
+        catalog?.push(...models)
+        status.models = models.map(m => m.id)
+      }
     }
   }
   if ((id === 'agy' && status.loggedIn) || id === 'opencode') {
@@ -100,7 +109,7 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
         if (out.length > 1000000) {
           failure = Error('CLI 输出超过 100 万字符')
           stop()
-        } else if (config.input !== 'agy' && !['claude', 'gemini', 'codex'].includes(config.id)) emit(chunk)
+        } else if (config.input !== 'agy' && !['claude', 'gemini', 'codex', 'workbuddy'].includes(config.id)) emit(chunk)
       })
       child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
         err = (err + chunk).slice(-1200)
@@ -113,7 +122,11 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
           for (const line of out.slice(observed).split(/\r?\n/)) observe?.(line)
         } else if (config.output === 'json') observe?.(out)
         if (signal.aborted || failure) reject(failure ?? signal.reason)
-        else if (code === 0) resolve(out)
+        else if (code === 0) {
+          if (!out.trim() && !config.args.some(arg => arg.includes('{output}')) && err.trim()) {
+            reject(Error(config.name + ' 未返回结果：' + err.trim()))
+          } else resolve(out)
+        }
         else reject(Error(config.name + ' 退出 ' + code + ' ' + (err || out.slice(-500))))
       })
       child.stdin.on('error', () => { /* Some commands close stdin after reading one line. */ })
