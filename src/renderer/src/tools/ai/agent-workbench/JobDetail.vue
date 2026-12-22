@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import type { Action, Decision, EngineOption, Job, Source, Step } from '@shared/agent'
 import { labels } from './labels'
 
@@ -19,12 +19,34 @@ const roleFilter = ref(-1)
 const copiedIndex = ref<number | null>(null)
 const composerId = useId()
 const composerFormRef = ref<HTMLFormElement | null>(null)
+const chatScrollRef = ref<HTMLElement | null>(null)
+const isNearBottom = ref(true)
+let forceScrollBottom = false
+const SCROLL_BOTTOM_THRESHOLD = 64
 const recipientRole = computed(() => props.job.space.roles[recipient.value])
 const recipientEngineName = computed(() => props.engines.find(e => e.id === recipientRole.value?.engine)?.name ?? recipientRole.value?.engine ?? '')
 const turns = computed(() => (props.job.turns ?? []).filter(t => roleFilter.value < 0 || t.role === roleFilter.value))
+function onChatScroll() {
+  const el = chatScrollRef.value
+  if (!el) return
+  isNearBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_BOTTOM_THRESHOLD
+}
+function scrollChatToBottom(force = false) {
+  if (!force && !isNearBottom.value && !forceScrollBottom) return
+  void nextTick(() => {
+    const el = chatScrollRef.value
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+    isNearBottom.value = true
+    forceScrollBottom = false
+  })
+}
 function send(text: string, role: number) {
   roleFilter.value = role
+  forceScrollBottom = true
+  isNearBottom.value = true
   emit('decide', { action: 'chat', id: props.job.id, version: props.job.version, note: text, role })
+  scrollChatToBottom(true)
 }
 function formatTime(ts: number) {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -45,6 +67,25 @@ function onComposerKeydown(e: KeyboardEvent) {
 }
 watch(() => props.job.turns?.length, () => {
   if (props.job.turns?.at(-1)?.question) message.value = ''
+})
+watch(() => turns.value.length, () => {
+  if (view.value === '对话') scrollChatToBottom()
+})
+watch(() => props.job.output, () => {
+  if (view.value === '对话' && props.job.chat && props.job.output) scrollChatToBottom()
+})
+watch(view, (v) => {
+  if (v === '对话') scrollChatToBottom(true)
+})
+watch(() => props.job.id, () => {
+  isNearBottom.value = true
+  if (view.value === '对话') scrollChatToBottom(true)
+})
+watch(roleFilter, () => {
+  if (view.value === '对话') scrollChatToBottom(true)
+})
+onMounted(() => {
+  if (view.value === '对话') scrollChatToBottom(true)
 })
 const pending = ref<Step[]>([])
 const running = computed(() => ['planning', 'executing', 'reviewing', 'chatting'].includes(props.job.phase))
@@ -176,54 +217,56 @@ function diff(source: Source) {
           <option v-for="(r,i) in job.space.roles" :key="i" :value="i">{{ r.name }}</option>
         </select>
       </div>
-      <div v-if="!turns.length" class="chat-empty">暂无该角色的调用记录</div>
-      <div v-else class="chat-stream">
-        <div v-for="(turn, i) in turns" :key="i" class="chat-turn">
-          <div v-if="turn.question" class="chat-row chat-row--user">
-            <div class="chat-bubble chat-bubble--user">{{ turn.question }}</div>
-          </div>
-          <div v-else class="chat-row chat-row--request">
-            <span class="chat-request-tag">任务指令</span>
-            <span class="chat-request-text">{{ turn.request }}</span>
-          </div>
-          <div class="chat-row chat-row--assistant">
-            <div class="chat-card">
-              <div class="chat-card-head">
-                <div class="chat-author">
-                  <span class="chat-avatar" aria-hidden="true">{{ (job.space.roles[turn.role]?.name || 'A').slice(0, 1) }}</span>
-                  <strong class="chat-role">{{ job.space.roles[turn.role]?.name }}</strong>
-                  <span class="chat-model-pill">{{ turn.name }}<template v-if="turn.model"> · {{ turn.model }}</template></span>
+      <div v-if="!turns.length && !(job.chat && job.output)" class="chat-empty">暂无该角色的调用记录</div>
+      <div v-else ref="chatScrollRef" class="chat-scroll" @scroll="onChatScroll">
+        <div v-if="turns.length" class="chat-stream">
+          <div v-for="(turn, i) in turns" :key="i" class="chat-turn">
+            <div v-if="turn.question" class="chat-row chat-row--user">
+              <div class="chat-bubble chat-bubble--user">{{ turn.question }}</div>
+            </div>
+            <div v-else class="chat-row chat-row--request">
+              <span class="chat-request-tag">任务指令</span>
+              <span class="chat-request-text">{{ turn.request }}</span>
+            </div>
+            <div class="chat-row chat-row--assistant">
+              <div class="chat-card">
+                <div class="chat-card-head">
+                  <div class="chat-author">
+                    <span class="chat-avatar" aria-hidden="true">{{ (job.space.roles[turn.role]?.name || 'A').slice(0, 1) }}</span>
+                    <strong class="chat-role">{{ job.space.roles[turn.role]?.name }}</strong>
+                    <span class="chat-model-pill">{{ turn.name }}<template v-if="turn.model"> · {{ turn.model }}</template></span>
+                  </div>
+                  <div class="chat-meta-actions">
+                    <time class="chat-time" :title="new Date(turn.at).toLocaleString()">{{ formatTime(turn.at) }}</time>
+                    <button v-if="turn.answer" type="button" class="chat-icon-btn" @click="copyText(turn.answer, i)">
+                      {{ copiedIndex === i ? '已复制' : '复制' }}
+                    </button>
+                  </div>
                 </div>
-                <div class="chat-meta-actions">
-                  <time class="chat-time" :title="new Date(turn.at).toLocaleString()">{{ formatTime(turn.at) }}</time>
-                  <button v-if="turn.answer" type="button" class="chat-icon-btn" @click="copyText(turn.answer, i)">
-                    {{ copiedIndex === i ? '已复制' : '复制' }}
-                  </button>
+                <div v-if="turn.answer" class="chat-answer">{{ turn.answer }}</div>
+                <div v-if="turn.error" role="alert" class="chat-error">
+                  <span>{{ turn.error }}</span>
+                  <button v-if="turn.question && !finished && !running && !queued" type="button" :disabled="busy" @click="send(turn.question, turn.role)">在原会话重试</button>
                 </div>
+                <details class="chat-prompt">
+                  <summary>查看完整请求{{ turn.thread ? ' · Codex 会话 ' + turn.thread : '' }}</summary>
+                  <pre class="chat-prompt-code">{{ turn.prompt }}</pre>
+                </details>
               </div>
-              <div v-if="turn.answer" class="chat-answer">{{ turn.answer }}</div>
-              <div v-if="turn.error" role="alert" class="chat-error">
-                <span>{{ turn.error }}</span>
-                <button v-if="turn.question && !finished && !running && !queued" type="button" :disabled="busy" @click="send(turn.question, turn.role)">在原会话重试</button>
-              </div>
-              <details class="chat-prompt">
-                <summary>查看完整请求{{ turn.thread ? ' · Codex 会话 ' + turn.thread : '' }}</summary>
-                <pre class="chat-prompt-code">{{ turn.prompt }}</pre>
-              </details>
             </div>
           </div>
         </div>
-      </div>
-      <div v-if="job.chat && job.output" class="chat-row chat-row--assistant">
-        <div class="chat-card chat-card--streaming">
-          <div class="chat-card-head">
-            <div class="chat-author">
-              <span class="chat-dot" aria-hidden="true" />
-              <strong class="chat-role">{{ job.space.roles[job.chat.role]?.name }}</strong>
-              <span class="chat-model-pill">正在回复…</span>
+        <div v-if="job.chat && job.output" class="chat-row chat-row--assistant">
+          <div class="chat-card chat-card--streaming">
+            <div class="chat-card-head">
+              <div class="chat-author">
+                <span class="chat-dot" aria-hidden="true" />
+                <strong class="chat-role">{{ job.space.roles[job.chat.role]?.name }}</strong>
+                <span class="chat-model-pill">正在回复…</span>
+              </div>
             </div>
+            <pre class="chat-stream-out">{{ job.output }}</pre>
           </div>
-          <pre class="chat-stream-out">{{ job.output }}</pre>
         </div>
       </div>
       <form v-if="!finished && !running && !queued" ref="composerFormRef" class="chat-composer" @submit.prevent="send(message, recipient)">

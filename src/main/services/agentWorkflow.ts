@@ -257,6 +257,57 @@ export function agentPrompt(job: Job, role: number, index = job.steps.findIndex(
     JSON.stringify(context) + '\n' + task
 }
 
+function chatContext(job: Job, role: number, question: string) {
+  const member = job.space.roles[role]
+  const gitInfo = job.gitTask || job.git?.length ? {
+    任务分支: job.gitTask?.branch,
+    原分支: job.gitTask?.baseBranch,
+    自动提交信息: job.gitTask?.message,
+    项目快照: job.git?.map(g => ({ path: g.path, branch: g.branch, commit: g.commit }))
+  } : undefined
+  const base: Record<string, unknown> = {
+    角色: member.name,
+    职责: member.prompt,
+    规则: job.space.rules,
+    记忆: job.space.memory,
+    任务: job.goal,
+    任务状态: { phase: job.phase, stage: job.stage },
+    本人交付: job.steps.filter(s => s.role === role && s.result).map(s => s.result)
+  }
+  if (gitInfo) base.Git信息 = gitInfo
+  if (role === 0) {
+    base.方案 = job.plan
+    base.验收意见 = job.review
+    base.各步骤交付 = job.steps.map((s, i) => ({
+      步骤: i + 1,
+      角色: job.space.roles[s.role]?.name,
+      任务: s.task,
+      结果: s.result ? s.result.slice(0, 2000) : '未完成'
+    }))
+    base.已改动文件 = (job.sources ?? [])
+      .filter(s => s.content !== (s.original ?? ''))
+      .map(s => (job.space.projects.length > 1 ? `项目 ${s.project + 1} / ` : '') + s.path)
+    if (job.directProject != null) base.项目直连 = job.space.projects[job.directProject]
+    if (job.logs?.length) base.执行日志 = job.logs.slice(-20)
+  } else {
+    const group = job.groups?.find(g => g.lead === role)
+    if (group) {
+      base.方案 = job.plan
+      base.本队交付 = job.steps
+        .map((s, i) => ({ i, s }))
+        .filter(({ s }) => group.workers.includes(s.role) || s.role === role)
+        .map(({ i, s }) => ({
+          步骤: i + 1,
+          角色: job.space.roles[s.role]?.name,
+          任务: s.task,
+          结果: s.result ? s.result.slice(0, 2000) : '未完成'
+        }))
+    }
+  }
+  base.问题 = question
+  return base
+}
+
 export function prepareTurn(job: Job, role: number, engine: string, name: string, direct: boolean, index = job.steps.findIndex(s => !s.result)): AgentTurn {
   const member = job.space.roles[role]
   const step = nextOrder(job) ?? job.steps[index]
@@ -271,9 +322,7 @@ export function prepareTurn(job: Job, role: number, engine: string, name: string
   const model = member.choice?.model ?? (engine === 'codex' || engine === 'agy' ? job.models?.[engine] : undefined)
   const prompt = question ?
     '这是用户单独向你提问。直接用中文回答，无需任务 JSON，禁止执行工具或修改文件。\n' +
-    JSON.stringify({ 角色: member.name, 职责: member.prompt, 规则: job.space.rules,
-      记忆: job.space.memory, 任务: job.goal, 本人交付: job.steps.filter(s => s.role === role && s.result).map(s => s.result),
-      问题: question }) : agentPrompt(job, role, index)
+    JSON.stringify(chatContext(job, role, question)) : agentPrompt(job, role, index)
   const request = question ?? (job.stage === 'executing' ? step?.contextRequest || step?.task : job.goal) ?? job.goal
   const turn: AgentTurn = { at: Date.now(), role, engine, name, model, scope, thread, prompt, question, request }
   const retry = last?.error ? '上次调用未完成，请基于已有进度继续，避免重复操作。' + last.error.slice(0, 500) + '\n' : ''

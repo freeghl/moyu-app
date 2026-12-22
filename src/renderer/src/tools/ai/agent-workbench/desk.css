@@ -288,6 +288,17 @@
     border: 1px dashed var(--edge);
     border-radius: .75rem;
   }
+  & .chat-scroll {
+    display: grid;
+    gap: 1.25rem;
+    align-content: start;
+    min-width: 0;
+    max-height: clamp(16rem, 56vh, 38rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    padding-right: .25rem;
+  }
   & .chat-stream {
     display: grid;
     gap: 1.25rem;
