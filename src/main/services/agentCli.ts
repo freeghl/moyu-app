@@ -87,7 +87,7 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
   const args = prefix.concat(expandArgs(config.args, prompt, cwd, output))
   try {
     signal.throwIfAborted()
-    const raw = await new Promise<string>((resolve, reject) => {
+    const { raw, err } = await new Promise<{ raw: string; err: string }>((resolve, reject) => {
       const child = spawn(exe, args, { env, cwd, windowsHide: true, shell: false })
       let out = ''
       let observed = 0
@@ -122,11 +122,7 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
           for (const line of out.slice(observed).split(/\r?\n/)) observe?.(line)
         } else if (config.output === 'json') observe?.(out)
         if (signal.aborted || failure) reject(failure ?? signal.reason)
-        else if (code === 0) {
-          if (!out.trim() && !config.args.some(arg => arg.includes('{output}')) && err.trim()) {
-            reject(Error(config.name + ' 未返回结果：' + err.trim()))
-          } else resolve(out)
-        }
+        else if (code === 0) resolve({ raw: out, err })
         else reject(Error(config.name + ' 退出 ' + code + ' ' + (err || out.slice(-500))))
       })
       child.stdin.on('error', () => { /* Some commands close stdin after reading one line. */ })
@@ -134,19 +130,43 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
         ? JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n'
         : config.input === 'stdin' ? prompt : '')
     })
-    if (config.args.some(arg => arg.includes('{output}'))) return await readFile(output, 'utf8')
+    const detail = err.trim()
+    if (config.args.some(arg => arg.includes('{output}'))) {
+      let text = ''
+      try { text = await readFile(output, 'utf8') } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+      }
+      if (!text.trim() && detail) throw Error(config.name + ' 未返回结果：' + detail)
+      return text
+    }
     if (config.output === 'stream') {
       if (config.input === 'agy') {
         for (const line of raw.split(/\r?\n/)) {
           if (!line.trim()) continue
           const event = JSON.parse(line)
           if (event.event !== 'result') continue
-          if (event.result?.status !== 'SUCCESS') throw Error(event.result?.error || 'Antigravity 执行失败')
-          return extract(line, config.field)
+          if (event.result?.status !== 'SUCCESS') {
+            const reason = typeof event.result?.error === 'string' ? event.result.error : event.result?.error?.message
+            throw Error(reason || detail || 'Antigravity 执行失败')
+          }
+          const text = extract(line, config.field, true)
+          if (!text.trim() && detail) throw Error(config.name + ' 未返回结果：' + detail)
+          return text
         }
-        throw Error('Antigravity 未返回最终结果')
+        throw Error(detail ? config.name + ' 未返回最终结果：' + detail : 'Antigravity 未返回最终结果')
       }
-      return raw.split(/\r?\n/).filter(s => s.trim()).map(s => extract(s, config.field, true)).join('')
+      const text = raw.split(/\r?\n/).filter(s => s.trim()).map(s => extract(s, config.field, true)).join('')
+      if (!text.trim() && detail) throw Error(config.name + ' 未返回结果：' + detail)
+      return text
+    }
+    if (!raw.trim() && detail) throw Error(config.name + ' 未返回结果：' + detail)
+    if (config.output === 'json' && detail) {
+      try {
+        if (!extract(raw, config.field, true).trim()) throw Error(config.name + ' 未返回结果：' + detail)
+      } catch (e) {
+        if (e instanceof SyntaxError) throw Error(config.name + ' 未返回结果：' + detail)
+        throw e
+      }
     }
     return raw
   } finally {

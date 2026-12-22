@@ -11,8 +11,8 @@ function template(id: string, name: string, args: string[], field = ''): AgentEn
   return { ...blankEngine(), id, name, command: id, args, output: field ? (id === 'opencode' ? 'stream' : 'json') : 'text', field }
 }
 
-function agyArgs(mode: 'plan' | 'accept-edits') {
-  return ['--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands', '--mode', mode]
+function agyArgs(mode: 'plan' | 'auto' | 'accept-edits', extra: string[] = []) {
+  return ['--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands', '--mode', mode, ...extra]
 }
 
 export const templates: AgentEngine[] = [
@@ -27,7 +27,7 @@ export const templates: AgentEngine[] = [
 
 export function projectArgs(id: string) {
   switch (id) {
-    case 'agy': return agyArgs('accept-edits')
+    case 'agy': return agyArgs('auto', ['--dangerously-skip-permissions'])
     case 'claude': return ['-p', '--permission-mode', 'acceptEdits', '--no-session-persistence', '--output-format', 'json']
     case 'codex': return ['exec', '--skip-git-repo-check', '--sandbox', 'workspace-write',
       '--json', '--output-last-message', '{output}', '-']

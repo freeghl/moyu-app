@@ -5,7 +5,9 @@ import { byAgent, since, sum } from '../src/renderer/src/tools/ai/agent-workbenc
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, linkSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { registerHooks } from 'node:module'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
 import { snapshot, applySources } from '../src/main/services/agentFiles.ts'
 import { composeTeams, parallelCount, agentPrompt, currentRole, prepareTurn, receive, updateAssignments } from '../src/main/services/agentWorkflow.ts'
@@ -35,6 +37,44 @@ test('group Antigravity variants while preserving distinct orchestrators and Ope
   assert.equal(models[1].name, 'Orchestrator (Carbon)')
   assert.deepEqual(withModel('agy', [], { model: 'a', effort: 'high' }), ['--model', 'a-high'])
   assert.deepEqual(withModel('opencode', ['run'], { model: 'vendor/model' }), ['run', '--model', 'vendor/model'])
+})
+
+test('Antigravity keeps plan mode safe and enables auto-approval in direct project mode', () => {
+  const tpl = templates.find(t => t.id === 'agy')
+  assert.ok(tpl)
+  assert.equal(tpl.args[tpl.args.indexOf('--mode') + 1], 'plan')
+  assert.ok(!tpl.args.includes('--dangerously-skip-permissions'))
+  const direct = projectArgs('agy')
+  assert.equal(direct[direct.indexOf('--mode') + 1], 'auto')
+  assert.ok(direct.includes('--dangerously-skip-permissions'))
+})
+
+test('callCli surfaces stderr diagnostics when agy exits 0 with empty response', async () => {
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith('.') && !/\.[cm]?[jt]s$/.test(specifier) && context.parentURL?.startsWith('file:')) {
+        const candidate = resolve(dirname(fileURLToPath(context.parentURL)), specifier + '.ts')
+        if (existsSync(candidate)) return nextResolve(pathToFileURL(candidate).href, context)
+      }
+      return nextResolve(specifier, context)
+    }
+  })
+  const { callCli } = await import('../src/main/services/agentCli.ts')
+  const engine = {
+    ...blankEngine(),
+    id: 'custom:test-agy',
+    name: 'Antigravity',
+    kind: 'cli',
+    command: process.execPath,
+    args: ['-e', 'console.log(JSON.stringify({event:"result",result:{status:"SUCCESS",response:""}})); console.error("command permission auto-denied");'],
+    input: 'agy',
+    output: 'stream',
+    field: 'result.response'
+  }
+  await assert.rejects(
+    () => callCli(engine, 'hello', new AbortController().signal, () => {}),
+    /command permission auto-denied/
+  )
 })
 
 test('WorkBuddy template, help model parsing and flag injection', () => {
