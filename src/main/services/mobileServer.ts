@@ -257,7 +257,8 @@ export class MobileServer {
             app: 'moyu-agent',
             version: 2,
             hostName: hostname(),
-            url: this.url
+            url: this.url,
+            capabilities: ['agent-workbench', 'task-decide']
           }))
           return
         }
@@ -465,6 +466,7 @@ export class MobileServer {
     send(device.socket, {
       type: 'state',
       hostName: hostname(),
+      capabilities: ['agent-workbench', 'task-decide'],
       state,
       detail,
       token: authenticate ? device.token : undefined
