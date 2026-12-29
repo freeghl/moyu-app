@@ -41,7 +41,7 @@ function enableWindowsUtf8Console(): void {
 
 enableWindowsUtf8Console()
 if (is.dev) {
-  app.setPath('userData', `${app.getPath('userData')}-dev`)
+  app.setPath('sessionData', `${app.getPath('userData')}-dev`)
 }
 registerWallpaperProtocolScheme()
 
@@ -237,62 +237,55 @@ function createWindow(state: WindowState): BrowserWindow {
   return mainWindow
 }
 
-const locked = app.requestSingleInstanceLock()
-if (!locked) {
-  app.quit()
-} else {
-  app.on('second-instance', () => showWindow())
+app.whenReady().then(async () => {
+  electronApp.setAppUserModelId('com.moyu.app')
+  guardExternalProtocols()
 
-  app.whenReady().then(async () => {
-    electronApp.setAppUserModelId(is.dev ? 'com.moyu.app.dev' : 'com.moyu.app')
-    guardExternalProtocols()
-
-    app.on('browser-window-created', (_, window) => {
-      optimizer.watchWindowShortcuts(window)
-    })
-
-    preferences = await preferenceStore.get()
-
-    registerAllIpc()
-    registerWallpaperProtocolHandler((id) => wallpaperStore.resolveItemDir(id))
-    await Promise.all([wallpaperManager.init(), activityTrackerService.init()])
-    shortcutService.setHandlers({
-      toggleHide,
-      summon,
-      toggleVideo: () => hoverVideoService.toggleAtCursor(),
-      previousVideo: () => { void hoverVideoService.switchVideo(-1) },
-      nextVideo: () => { void hoverVideoService.switchVideo(1) },
-      toggleIdea: () => ideaWindowService.toggleExpand()
-    })
-    const shortcutResult = shortcutService.apply(preferences.settings)
-    if (!shortcutResult.ok) console.warn('[moyu] 全局快捷键注册失败：', shortcutResult.error)
-    preferenceStore.subscribe((next) => {
-      preferences = next
-      hoverVideoService.applyPreferences(next.hoverVideo)
-      syncTray()
-    })
-
-    createTray(trayHandlers, {
-      windowVisible: false,
-      hideKey: preferences.settings.hideKey,
-      summonKey: preferences.settings.summonKey,
-      ideaKey: preferences.settings.ideaKey,
-      ideaDockVisible: true
-    })
-
-    hoverVideoService.applyPreferences(preferences.hoverVideo)
-    const mainWindow = createWindow(preferences.window)
-    mainWindow.once('ready-to-show', () => {
-      if (!lifecycle.isQuitting()) ideaWindowService.init()
-    })
-    updateService.init()
-
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow(preferences.window)
-      else showWindow()
-    })
+  app.on('browser-window-created', (_, window) => {
+    optimizer.watchWindowShortcuts(window)
   })
-}
+
+  preferences = await preferenceStore.get()
+
+  registerAllIpc()
+  registerWallpaperProtocolHandler((id) => wallpaperStore.resolveItemDir(id))
+  await Promise.all([wallpaperManager.init(), activityTrackerService.init()])
+  shortcutService.setHandlers({
+    toggleHide,
+    summon,
+    toggleVideo: () => hoverVideoService.toggleAtCursor(),
+    previousVideo: () => { void hoverVideoService.switchVideo(-1) },
+    nextVideo: () => { void hoverVideoService.switchVideo(1) },
+    toggleIdea: () => ideaWindowService.toggleExpand()
+  })
+  const shortcutResult = shortcutService.apply(preferences.settings)
+  if (!shortcutResult.ok) console.warn('[moyu] 全局快捷键注册失败：', shortcutResult.error)
+  preferenceStore.subscribe((next) => {
+    preferences = next
+    hoverVideoService.applyPreferences(next.hoverVideo)
+    syncTray()
+  })
+
+  createTray(trayHandlers, {
+    windowVisible: false,
+    hideKey: preferences.settings.hideKey,
+    summonKey: preferences.settings.summonKey,
+    ideaKey: preferences.settings.ideaKey,
+    ideaDockVisible: true
+  })
+
+  hoverVideoService.applyPreferences(preferences.hoverVideo)
+  const mainWindow = createWindow(preferences.window)
+  mainWindow.once('ready-to-show', () => {
+    if (!lifecycle.isQuitting()) ideaWindowService.init()
+  })
+  updateService.init()
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow(preferences.window)
+    else showWindow()
+  })
+})
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
