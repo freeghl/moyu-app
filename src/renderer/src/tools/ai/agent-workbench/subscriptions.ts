@@ -11,38 +11,51 @@ export function useSubscriptions() {
       .map(w => ({ ...w, name: item.name, id: item.id }))))
   const now = ref(Date.now())
   let last = 0
-  function refresh() {
+  let refreshing = false
+  let initialTimer: number | undefined
+
+  async function refresh() {
     const api = window.api?.agents
-    if (!api) return
+    if (!api || refreshing) return
+    refreshing = true
     last = now.value = Date.now()
-    for (const item of subscriptions.value) {
-      if (item.loading) continue
-      item.loading = true
-      const request = item.id === 'codex' ? api.catalog('codex').then(result => {
-        item.catalog = result.models
-        return result.subscription!
-      }) : api.subscription(item.id)
-      request.then(data => {
-        item.data = data
-        item.updated = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-      }).catch(() => {
-        item.catalog = []
-        item.data = { windows: [], error: '查询失败，请重试' }
-      }).finally(() => { item.loading = false })
+    try {
+      for (const item of subscriptions.value) {
+        if (item.loading) continue
+        item.loading = true
+        try {
+          const data = item.id === 'codex'
+            ? await api.catalog('codex').then(result => {
+              item.catalog = result.models
+              return result.subscription!
+            })
+            : await api.subscription(item.id)
+          item.data = data
+          item.updated = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+        } catch {
+          item.catalog = []
+          item.data = { windows: [], error: '查询失败，请重试' }
+        } finally {
+          item.loading = false
+        }
+      }
+    } finally {
+      refreshing = false
     }
   }
   function tick() {
     if (document.hidden) return
     now.value = Date.now()
     if (now.value - last >= 300000 || subscriptions.value.some(s =>
-      s.data?.windows.some(w => w.resetsAt && w.resetsAt > last && w.resetsAt <= now.value))) refresh()
+      s.data?.windows.some(w => w.resetsAt && w.resetsAt > last && w.resetsAt <= now.value))) void refresh()
   }
   const timer = window.setInterval(tick, 15000)
   onMounted(() => {
-    refresh()
+    initialTimer = window.setTimeout(() => { void refresh() }, 800)
     document.addEventListener('visibilitychange', tick)
   })
   onUnmounted(() => {
+    if (initialTimer !== undefined) window.clearTimeout(initialTimer)
     window.clearInterval(timer)
     document.removeEventListener('visibilitychange', tick)
   })

@@ -4,6 +4,7 @@ import { registerBackgroundIpc } from './backgroundIpc'
 import { registerSystemIpc } from './systemIpc'
 import { registerAiIpc } from './aiIpc'
 import { registerAgentIpc } from './agentIpc'
+import { registerAgentTownIpc } from './agentTownIpc'
 import { registerTimeCoachIpc } from './timeCoachIpc'
 import { registerHoverVideoIpc } from './hoverVideoIpc'
 import { registerWallpaperIpc } from './wallpaperIpc'
@@ -26,9 +27,11 @@ export function registerAllIpc(): void {
   registerCleanerIpc()
   registerAiIpc()
   registerAgentIpc()
+  registerAgentTownIpc()
   registerTimeCoachIpc()
   registerIdeaIpc()
 }
 
 export { setupWindowEvents } from './windowIpc'
 export { setupTimeCoachEvents } from './timeCoachIpc'
+export { setupAgentTownEvents } from './agentTownIpc'

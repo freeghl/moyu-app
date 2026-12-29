@@ -3,8 +3,9 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import initSqlJs from 'sql.js'
-import type { GitRequest, AgentTeam, AgentCall, AgentEngine, AgentState, Decision, Job, Mission, Workspace } from '../../shared/agent'
-import { parallelCount, composeTeams, prepareTurn, currentRole, receive, updateAssignments, exclusiveProjectPath, hasExclusiveConflict, nextQueuedJob } from './agentWorkflow'
+import type { GitRequest, AgentDefaults, AgentTeam, AgentCall, AgentEngine, AgentState, Decision, DispatchMode, Job, Mission, TeamGroup, Workspace } from '../../shared/agent'
+import { hasJobLead, isWorkerRole, normalizeAgentDefaults, normalizeBranchPrefix } from '../../shared/agent'
+import { parallelCount, composeTeams, initDirectExecution, hasPendingOrder, prepareTurn, currentRole, receive, updateAssignments, exclusiveProjectPath, hasExclusiveConflict, nextQueuedJob } from './agentWorkflow'
 import { applySources, hasWritableSource, snapshot } from './agentFiles'
 import { availableAgents, engineById, runAgent } from './agentRunner'
 import { recordUsage } from './agentUsage'
@@ -14,7 +15,6 @@ import { discoverDesktopCodex, discoverDesktopWorkBuddy } from './agentProgram'
 
 export async function openWorkbench(notify: (state: AgentState) => void,
   output: (chunk: { id: string; output: string }) => void = () => {}) {
-  await Promise.all([discoverDesktopCodex(), discoverDesktopWorkBuddy()])
   const path = join(app.getPath('userData'), 'agent-workbench.sqlite')
   const SQL = await initSqlJs({ locateFile: file => join(dirname(require.resolve('sql.js')), file) })
   const db = new SQL.Database(existsSync(path) ? readFileSync(path) : undefined)
@@ -25,6 +25,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     id: s.id, name: s.name + '团队', roles: structuredClone(s.roles)
   }))
   const calls = state.calls ??= []
+  state.defaults = normalizeAgentDefaults(state.defaults)
   state.engines ??= []
   state.available = availableAgents(state.engines)
   const active = new Map<string, AbortController>()
@@ -37,6 +38,10 @@ export async function openWorkbench(notify: (state: AgentState) => void,
   }
 
   function interrupt(job: Job) {
+    if (job.pendingChats?.length) {
+      log(job, '已停止，取消排队消息 ' + job.pendingChats.length + ' 条')
+      delete job.pendingChats
+    }
     for (const turn of job.turns ?? []) {
       if (turn.answer == null && !turn.error) turn.error = '调用中断'
     }
@@ -118,6 +123,11 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     persist(true)
   }
 
+  function saveDefaults(input: AgentDefaults) {
+    state.defaults = normalizeAgentDefaults(input)
+    persist(true)
+  }
+
   function log(job: Job, text: string) {
     job.version++
     job.logs.push(new Date().toLocaleTimeString() + '  ' + text)
@@ -189,8 +199,9 @@ export async function openWorkbench(notify: (state: AgentState) => void,
         const candidates = job.directProject != null
           ? (task.paths?.length ? info.files.filter(f => task.paths!.includes(f.path)) : info.files.filter(f => f.status !== '冲突'))
           : info.files.filter(f => written.has(f.path))
-        const skippedTests = candidates.filter(f => isTestFile(f.path))
-        const files = candidates.filter(f => !isTestFile(f.path)).map(f => f.path)
+        const excludeTests = task.excludeTests !== false
+        const skippedTests = excludeTests ? candidates.filter(f => isTestFile(f.path)) : []
+        const files = (excludeTests ? candidates.filter(f => !isTestFile(f.path)) : candidates).map(f => f.path)
         if (files.length) {
           await operateGit(path, { ...request, action: 'commit', files, message: task.message, expected: info })
           log(job, '已自动提交 ' + files.length + ' 个文件' + (skippedTests.length ? '（已排除 ' + skippedTests.length + ' 个测试文件）' : '') + '，未推送')
@@ -221,14 +232,15 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     try {
       while (running(job)) {
         const first = job.steps.findIndex(s => !s.result)
-        const count = job.chat ? 1 : parallelCount(job)
+        const chatting = Boolean(job.chat)
+        const count = chatting ? 1 : parallelCount(job)
         job.output = ''
         const invoke = async (index: number) => {
           const next = job.steps[index]
           const role = job.chat?.role ?? (count === 1 ? currentRole(job) : next.role)
           const member = job.space.roles[role]
           const config = engineById(member.engine, job.engines ?? [])
-          const direct = !job.chat && job.directProject != null && role !== 0 && !member.readOnly
+          const direct = !job.chat && job.directProject != null && isWorkerRole(job, role) && !member.readOnly
           if (direct && config.kind !== 'cli') throw Error('项目直连的执行角色需要使用 CLI')
           if (direct && job.gitTask) {
             await checkTaskBranch(job)
@@ -242,7 +254,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
             engine: config.id, engineName: [config.name, turn.model, member.choice?.effort].filter(Boolean).join(' · ') }
           calls.push(call)
           log(job, member.name + ' [' + call.engineName + '] ' +
-            (job.chat ? '单独对话' : job.stage === 'planning' ? (role ? '分配队内任务' : '设计方案') : job.stage === 'reviewing' ? '复核' :
+            (job.chat ? '单独对话' : job.stage === 'planning' ? (hasPendingOrder(job) ? '分配队内任务' : '设计方案') : job.stage === 'reviewing' ? '复核' :
               next!.contextRequest ? '分配补充上下文' : next!.task))
           persist()
           const timer = setTimeout(() => control.abort(), 300000)
@@ -311,7 +323,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
           }
         }
         if (failure) throw failure
-        if (job.phase === 'done') await finish(job)
+        if (!chatting && job.phase === 'done') await finish(job)
       }
     } catch (error) {
       if (active.get(job.id) !== control) return
@@ -326,16 +338,21 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     } finally {
       if (active.get(job.id) === control) {
         active.delete(job.id)
+        const next = job.pendingChats?.shift()
+        if (next) {
+          beginChat(job, next.role, next.text)
+          return
+        }
         persist()
       }
     }
   }
 
-  function resolveTeam(space: Workspace, direct?: number) {
+  function resolveTeam(space: Workspace, direct?: number, groups?: TeamGroup[], dispatchMode?: DispatchMode) {
     if (direct != null && (!Number.isInteger(direct) || !space.projects[direct])) throw Error('请选择直连项目')
     const selected = space.roles.map(r => engineById(r.engine, state.engines))
     if (direct != null) {
-      const workers = selected.filter((_, i) => i > 0 && !space.roles[i].readOnly)
+      const workers = selected.filter((_, i) => !space.roles[i].readOnly && isWorkerRole({ dispatchMode, groups, space }, i))
       if (!workers.length || workers.some(e => e.kind !== 'cli')) throw Error('直连模式需要可写的 CLI 执行角色')
     }
     return structuredClone(state.engines.filter(e => selected.includes(e) || space.roles.some(r => r.backup === e.id)))
@@ -362,7 +379,8 @@ export async function openWorkbench(notify: (state: AgentState) => void,
         if (info.files.some(f => f.status === '冲突')) throw Error('当前分支存在未解决的冲突，请先处理')
         const dirty = info.files.length > 0
         const detached = info.branch === '(detached)'
-        const targetBranch = task.branch?.trim() || (dirty || detached ? 'agent/' + randomUUID().slice(0, 8) : '')
+        const prefix = normalizeBranchPrefix(state.defaults?.git.branchPrefix)
+        const targetBranch = task.branch?.trim() || (dirty || detached ? prefix + randomUUID().slice(0, 8) : '')
         if (targetBranch) {
           const baseBranch = detached ? undefined : info.branch
           const autoSwitched = !task.branch?.trim()
@@ -413,6 +431,8 @@ export async function openWorkbench(notify: (state: AgentState) => void,
           if (next.chatRole != null) {
             next.chat = { role: next.chatRole, text: next.goal, previous: 'chatReady', error: '' }
             next.phase = 'chatting'
+          } else if (next.dispatchMode === 'direct' && !hasJobLead(next)) {
+            initDirectExecution(next)
           } else {
             next.phase = 'planning'
           }
@@ -443,13 +463,15 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       ? composeTeams(teams, mission)
       : { roles: chatRoles, groups: undefined }
     const team = structuredClone({ ...space, roles })
+    const mergedRules = [state.defaults?.globalRules?.trim(), space.rules?.trim()].filter(Boolean).join('\n\n')
+    team.rules = mergedRules
     if (mission.chatRole != null && mission.chatEngine) {
       const member = team.roles[mission.chatRole]
       if (member.backup === mission.chatEngine) member.backup = member.engine
       if (member.engine !== mission.chatEngine) delete member.choice
       member.engine = mission.chatEngine
     }
-    const engines = resolveTeam(team, mission.directProject)
+    const engines = resolveTeam(team, mission.directProject, groups, mission.dispatchMode)
     const task = mission.gitTask
     if (task) {
       const path = space.projects[task.project]
@@ -488,11 +510,20 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     if (mission.chatRole != null) {
       job.chat = { role: mission.chatRole, text: mission.goal, previous: 'chatReady', error: '' }
       job.phase = 'chatting'
+    } else if (job.dispatchMode === 'direct' && !hasJobLead(job)) {
+      initDirectExecution(job)
     }
     state.jobs.unshift(job)
     persist(true)
     void drive(job)
     return job.id
+  }
+
+  function beginChat(job: Job, role: number, text: string) {
+    job.chat = { role, text, previous: job.phase, error: job.error }
+    job.phase = 'chatting'
+    job.error = ''
+    void drive(job)
   }
 
   async function decide({ id, version, action, note, assignments, engines, role }: Decision) {
@@ -526,13 +557,13 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       if (action === 'cancel') void drainQueue()
       return
     }
-    if (running(job)) throw Error('请先暂停任务')
+    if (running(job) && action !== 'chat') throw Error('请先暂停任务')
     ensureExclusiveFree(job)
     if (action === 'backup') {
       const member = role != null && Number.isInteger(role) ? job.space.roles[role] : undefined
       if (!member?.backup || member.backup === member.engine) throw Error('请先指定备用 Agent')
       const engine = engineById(member.backup, job.engines ?? [])
-      if (job.directProject != null && role && !member.readOnly && engine.kind !== 'cli') throw Error('项目直连需要 CLI')
+      if (job.directProject != null && role != null && isWorkerRole(job, role) && !member.readOnly && engine.kind !== 'cli') throw Error('项目直连需要 CLI')
       member.backup = member.engine
       delete member.choice
       member.engine = engine.id
@@ -542,10 +573,12 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     if (action === 'chat') {
       if (!note?.trim() || role == null || !Number.isInteger(role) || !job.space.roles[role] ||
         (job.chatRole != null && role !== job.chatRole)) throw Error('请选择角色并输入消息')
-      job.chat = { role, text: note.trim(), previous: job.phase, error: job.error }
-      job.phase = 'chatting'
-      job.error = ''
-      void drive(job)
+      if (running(job)) {
+        const queue = job.pendingChats ??= []
+        if (queue.length >= 20) throw Error('排队消息已满，请等待回复')
+        queue.push({ role, text: note.trim() })
+        persist()
+      } else beginChat(job, role, note.trim())
       return
     }
     if (job.chatRole != null) throw Error('独立对话仅支持发送消息或结束')
@@ -565,7 +598,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
         if (r.engine !== engines[i]) delete r.choice
         r.engine = engines[i]
       })
-      const chosen = resolveTeam(team, job.directProject)
+      const chosen = resolveTeam(team, job.directProject, job.groups, job.dispatchMode)
       job.engines = chosen
       job.space = team
       log(job, '已更新团队运行方式')
@@ -578,13 +611,22 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       job.review = ''
       job.revisions = 0
       job.sources.forEach(s => { s.content = s.original ?? '' })
+      job.messages.push('用户 · ' + note.trim())
+      if (job.dispatchMode === 'direct' && !hasJobLead(job)) {
+        initDirectExecution(job)
+        if ((job.stage as Job['stage']) === 'executing' && job.mode !== 'manual') job.phase = 'executing'
+        job.error = ''
+        if (running(job)) void drive(job)
+        else persist()
+        return
+      }
     } else if (action !== 'continue' || job.phase === 'acceptance' ||
       (job.phase === 'question' && !note?.trim())) throw Error('请检查任务状态或填写反馈')
     if (pending) {
       let cursor = 0
       job.steps = job.steps.map(step => step.result ? step : pending[cursor++])
     }
-    if (note?.trim()) job.messages.push('用户 · ' + note.trim())
+    if (action !== 'revise' && note?.trim()) job.messages.push('用户 · ' + note.trim())
     job.error = ''
     job.phase = job.stage
     void drive(job)
@@ -596,5 +638,12 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     flushPersist()
   })
   void drainQueue()
-  return { state, team, save, start, decide, configure, gitAction }
+  void Promise.all([discoverDesktopCodex(), discoverDesktopWorkBuddy()]).then(() => {
+    const next = availableAgents(state.engines)
+    if (next.length !== state.available.length || next.some((id, i) => id !== state.available[i])) {
+      state.available = next
+      notify(state)
+    }
+  }).catch(() => {})
+  return { state, team, save, saveDefaults, start, decide, configure, gitAction }
 }

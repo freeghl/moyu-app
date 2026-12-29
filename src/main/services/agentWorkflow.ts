@@ -1,3 +1,4 @@
+import { hasJobLead, hasTopCommander, isWorkerRole } from '../../shared/agent'
 import type { AgentTurn, AgentRole, AgentTeam, Job, Mission, Step, TeamGroup } from '../../shared/agent'
 
 function required(value: unknown, label: string) {
@@ -5,12 +6,29 @@ function required(value: unknown, label: string) {
   return value.trim()
 }
 
+function usesTeamDispatch(job: Job): boolean {
+  return Boolean(job.groups && hasTopCommander(job))
+}
+
+function ownerLead(job: Job, workerRole: number): number | undefined {
+  if (hasTopCommander(job)) return 0
+  const group = job.groups?.find(g => g.workers.includes(workerRole))
+  if (group?.lead != null) return group.lead
+  if (hasJobLead(job)) return 0
+  return undefined
+}
+
+export function hasPendingOrder(job: Job): boolean {
+  return Boolean(nextOrder(job))
+}
+
 export function composeTeams(teams: AgentTeam[], mission: Mission) {
   const { orders, commander, mode } = mission
   if (!Array.isArray(orders) || !orders.length || new Set(orders.map(o => o.id)).size !== orders.length) {
     throw Error('请至少选择一个团队，不能重复选择')
   }
-  const roles: AgentRole[] = [{
+  const directDispatch = mission.dispatchMode === 'direct'
+  const roles: AgentRole[] = directDispatch ? [] : [{
     name: '总指挥', engine: required(commander, '总指挥模型'), choice: mission.commanderChoice,
     prompt: '协调团队并验收', readOnly: true
   }]
@@ -19,20 +37,51 @@ export function composeTeams(teams: AgentTeam[], mission: Mission) {
     const hasLead = team?.hasLead !== false
     if (!team || team.roles.length < (hasLead ? 2 : 1)) throw Error('团队已变化，请重新选择')
     const start = roles.length
+    const task = mode === 'manual'
+      ? required(order.task, team.name + '的任务')
+      : (directDispatch ? order.task?.trim() || undefined : undefined)
     if (hasLead) {
       team.roles.forEach((r, i) => roles.push({
         ...r, name: team.name + ' · ' + (i ? '' : '指挥 · ') + r.name, readOnly: !i || !!r.readOnly
       }))
-      return { id: team.id, name: team.name, lead: start, workers: team.roles.slice(1).map((_, i) => start + i + 1),
-        task: mode === 'manual' ? required(order.task, team.name + '的任务') : undefined }
+      return {
+        id: team.id, name: team.name, lead: start, workers: team.roles.slice(1).map((_, i) => start + i + 1), task
+      }
     }
     team.roles.forEach(r => roles.push({
       ...r, name: team.name + ' · ' + r.name, readOnly: !!r.readOnly
     }))
-    return { id: team.id, name: team.name, lead: undefined, workers: team.roles.map((_, i) => start + i),
-      task: mode === 'manual' ? required(order.task, team.name + '的任务') : undefined }
+    return {
+      id: team.id, name: team.name, lead: undefined, workers: team.roles.map((_, i) => start + i), task
+    }
   })
   return { roles, groups }
+}
+
+export function initDirectExecution(job: Job): void {
+  if (job.dispatchMode !== 'direct' || hasJobLead(job) || !job.groups?.length) return
+  const fileIds = job.sources.flatMap((s, id) => /^AGENTS\.md$/i.test(s.path) ? [] : [id])
+  job.dispatch = job.groups.map((group, i) => {
+    const dependsOn = job.mode === 'manual' && i > 0 ? [i] : []
+    const task = group.task || job.goal
+    if (group.lead != null) {
+      return { role: group.lead, task, fileIds, dependsOn, brief: '' }
+    }
+    return {
+      role: group.workers[0],
+      task,
+      fileIds,
+      dependsOn,
+      brief: '',
+      workers: group.workers.map(role => ({ role, task, fileIds, brief: '' }))
+    }
+  })
+  if (nextOrder(job)) {
+    job.stage = 'planning'
+    job.phase = 'planning'
+  } else {
+    finalizeDispatch(job)
+  }
 }
 
 function allocation(job: Job, input: Step, index: number) {
@@ -52,7 +101,8 @@ function allocation(job: Job, input: Step, index: number) {
 }
 
 function assignment(job: Job, { task, role }: Step) {
-  if (!Number.isInteger(role) || role < 1 || !job.space.roles[role]) throw Error('执行角色无效')
+  const minRole = hasJobLead(job) ? 1 : 0
+  if (!Number.isInteger(role) || role < minRole || !job.space.roles[role]) throw Error('执行角色无效')
   return { role, task: required(task, '步骤说明') }
 }
 
@@ -175,7 +225,7 @@ export function updateAssignments(job: Job, edits: Step[]) {
 export function currentRole(job: Job) {
   if (job.stage !== 'executing') return nextOrder(job)?.role ?? 0
   const step = job.steps.find(s => !s.result)!
-  return step.contextRequest ? 0 : step.role
+  return step.contextRequest ? (ownerLead(job, step.role) ?? step.role) : step.role
 }
 
 const distribution = '每步指定最少必要上下文。fileIds 是文件原始 id 数组，包含需读取或修改的文件（含新文件），无需文件填 []。根目录 AGENTS.md 自动共享。dependsOn 是所需前序步骤的编号数组（从 1 开始，返工沿用全局编号），只传递其结果。brief 写清接口约定、用户要求和验收条件。执行者看不到完整方案与历史。'
@@ -185,13 +235,15 @@ export function agentPrompt(job: Job, role: number, index = job.steps.findIndex(
   const member = job.space.roles[role]
   const order = nextOrder(job)
   const step = order ?? job.steps[index]
+  const isContextHandler = job.stage === 'executing' && Boolean(step?.contextRequest) && role === ownerLead(job, step.role)
+  const isLeadPlanner = !order && hasJobLead(job) && role === 0
   const shared = {
     目标: job.goal, 规则: job.space.rules, 记忆: job.space.memory,
     当前角色: member.name
   }
   const files = job.sources.flatMap(({ project, path, content, original }, id) => {
     // Old persisted steps predate fileIds. An explicit empty array never grants all files.
-    if (role && step.fileIds && !step.fileIds.includes(id) && !/^AGENTS\.md$/i.test(path)) return []
+    if (!isLeadPlanner && !isContextHandler && step.fileIds && !step.fileIds.includes(id) && !/^AGENTS\.md$/i.test(path)) return []
     return [{
       id, project: project + 1, path, content, changed: content !== (original ?? ''),
       original: job.stage === 'reviewing' && content !== (original ?? '') ? original : undefined
@@ -206,8 +258,9 @@ export function agentPrompt(job: Job, role: number, index = job.steps.findIndex(
         允许修改: job.write, 项目直连: job.directProject != null,
         成员: group.workers.map(id => ({ id, ...job.space.roles[id] })) })
   }
-  const context = role === 0 ? {
+  const context = (isLeadPlanner || isContextHandler) ? {
     参与团队: job.groups,
+    ...(job.dispatchMode === 'direct' && job.groups?.length === 1 && job.groups[0].task ? { 本队任务: job.groups[0].task } : {}),
     ...shared,
     团队: job.space.roles.map((r, id) => ({ id, name: r.name, prompt: r.prompt, 可修改: Boolean(id && job.write && !r.readOnly) })),
     对话: job.messages, 方案: job.plan, 文件: files,
@@ -222,16 +275,19 @@ export function agentPrompt(job: Job, role: number, index = job.steps.findIndex(
       (s.handoffs ?? []).filter(m => m.to === role).map(m => ({ 来自步骤: i + 1, 内容: m.text }))),
     文件: files
   }
-  const request = '若缺少必要上下文，在执行前仅返回 {"contextRequest":"缺少的信息及原因"} 向主 Agent 申请，不要同时提交结果或变更。'
+  const hasLeadForStep = ownerLead(job, step?.role ?? role) != null
+  const request = hasLeadForStep
+    ? '若缺少必要上下文，在执行前仅返回 {"contextRequest":"缺少的信息及原因"} 向主 Agent 申请，不要同时提交结果或变更。'
+    : '若缺少必要信息无法继续，在执行前仅返回 {"question":"需要用户澄清的问题"}，不要同时提交结果或变更。'
   let task: string
   if (job.stage === 'planning') {
-    const instructions = job.groups ? '按依赖顺序为每支队伍安排一项任务。' : '按依赖顺序拆成 1 至 12 步。role 为团队中非 0 的整数编号。'
+    const instructions = usesTeamDispatch(job) ? '按依赖顺序为每支队伍安排一项任务。' : '按依赖顺序拆成 1 至 12 步。role 为团队中非 0 的整数编号。'
     task = instructions + '返回 {"plan":"设计与验收标准","steps":[' +
       stepFormat + ']}。仅当缺少必要信息时返回 {"question":"需要用户澄清的问题"}。' + distribution
   } else if (job.stage === 'reviewing') {
     task = '你是主 Agent，根据当前文件和执行结果复核目标。返回 {"review":"验收意见、风险和未验证项","pass":true}。' +
       '不通过时 pass 为 false，并提供 steps 数组用于返工，格式同 [' + stepFormat + ']。' + distribution
-  } else if (role === 0) {
+  } else if (isContextHandler) {
     task = '你是主 Agent，处理对话中第 ' + (index + 1) + ' 步的上下文申请。' +
       '返回 {"fileIds":[],"dependsOn":[],"brief":"补充说明"}，新增信息将合并到当前步骤。无法满足时返回 {"denied":"原因"}。' + distribution
   } else {
@@ -240,15 +296,15 @@ export function agentPrompt(job: Job, role: number, index = job.steps.findIndex(
       (job.write && !member.readOnly ? '每个修改使用 {"id":文件整数编号,"content":"完整新文件内容"}，只返回已分配的改动文件，不得修改 AGENTS.md。'
         : '只读任务，只提供文本结果，edits 必须为空。')
   }
-  if (job.groups && !role && job.stage !== 'executing') {
-    const hasWorkerOnly = job.groups.some(g => g.lead == null)
+  if (usesTeamDispatch(job) && !role && job.stage !== 'executing') {
+    const hasWorkerOnly = job.groups!.some(g => g.lead == null)
     task += (hasWorkerOnly
       ? ' 你是总指挥。有指挥团队（含 lead）的 steps 中 role 必须使用该队 lead 编号，每队一项，由团队指挥细分；无指挥的纯执行团队（无 lead）的 steps 中 role 直接使用该队 workers 中的执行成员编号，可按需分配 1 至多项步骤。无依赖团队可并行，明确接口约定。'
       : ' 你是总指挥。steps 中 role 只能使用参与团队的 lead 编号，每队一项，由团队指挥细分。无依赖团队可并行，明确接口约定。') +
       (job.stage === 'reviewing' ? '仅分配需返工团队。' : '必须覆盖所有团队。' +
         (job.mode === 'manual' ? '严格沿用参与团队顺序和用户指定的 task。' : ''))
   }
-  if (job.directProject != null && role !== 0 && !member.readOnly) {
+  if (job.directProject != null && isWorkerRole(job, role) && !member.readOnly) {
     return '你在所选项目根目录内工作。请先阅读项目规范，再直接使用本地工具实现当前步骤。仅修改必要文件，禁止提交或推送。返回 {"result":"改动文件、具体实现与验证结果","edits":[]}，不要返回文件正文。' +
       request + '\n' + JSON.stringify(context)
   }
@@ -275,7 +331,7 @@ function chatContext(job: Job, role: number, question: string) {
     本人交付: job.steps.filter(s => s.role === role && s.result).map(s => s.result)
   }
   if (gitInfo) base.Git信息 = gitInfo
-  if (role === 0) {
+  if (hasJobLead(job) && role === 0) {
     base.方案 = job.plan
     base.验收意见 = job.review
     base.各步骤交付 = job.steps.map((s, i) => ({
@@ -314,7 +370,7 @@ export function prepareTurn(job: Job, role: number, engine: string, name: string
   const question = job.chat?.text
   // Never resume a writable project session for a private question, or reuse a
   // worker thread after its file allocation changes.
-  const scope = direct ? 'project' : question ? 'chat' : role === 0 ? 'lead' :
+  const scope = direct ? 'project' : question ? 'chat' : (hasJobLead(job) && role === 0) || Boolean(nextOrder(job)) ? 'lead' :
     JSON.stringify(step?.fileIds?.slice().sort((a,b) => a - b) ?? 'all')
   const history = (job.turns ?? []).filter(t => t.role === role && t.scope === scope)
   const last = history.at(-1)
@@ -354,7 +410,7 @@ export function receive(job: Job, raw: string, index = job.steps.findIndex(s => 
       job.phase = 'question'
       return
     }
-    if (job.groups) {
+    if (usesTeamDispatch(job)) {
       const orders = dispatchTeams(job, data.steps)
       job.plan = required(data.plan, '方案')
       job.dispatch = orders
@@ -385,8 +441,20 @@ export function receive(job: Job, raw: string, index = job.steps.findIndex(s => 
       job.messages.push('主 Agent · 已补充第 ' + (job.steps.indexOf(step) + 1) + ' 步上下文')
       return
     }
+    if (data.question !== undefined && ownerLead(job, step.role) == null) {
+      const sender = job.space.roles[step.role]
+      job.messages.push(sender.name + ' · ' + required(data.question, '问题'))
+      job.phase = 'question'
+      return
+    }
     if (data.contextRequest !== undefined) {
       if (data.result != null || data.edits?.length || data.messages?.length) throw Error('申请上下文时不能提交结果')
+      if (ownerLead(job, step.role) == null) {
+        const sender = job.space.roles[step.role]
+        job.messages.push(sender.name + ' · ' + required(data.contextRequest, '上下文申请'))
+        job.phase = 'question'
+        return
+      }
       if ((step.requests ?? 0) >= 2) throw Error('本步骤已申请两次上下文，请补充说明或重新规划')
       step.contextRequest = required(data.contextRequest, '上下文申请')
       step.requests = (step.requests ?? 0) + 1
@@ -419,19 +487,30 @@ export function receive(job: Job, raw: string, index = job.steps.findIndex(s => 
     step.handoffs = handoff
     job.messages.push(sender.name + ' · ' + result, ...handoff.map(({ to, text }) =>
       sender.name + ' 发给 ' + job.space.roles[to].name + ' · ' + text))
-    job.stage = job.steps.every(s => s.result) ? 'reviewing' : 'executing'
-    job.phase = job.mode === 'manual' ? 'checkpoint' : job.stage
+    if (job.steps.every(s => s.result)) {
+      if (hasJobLead(job)) {
+        job.stage = 'reviewing'
+        job.phase = job.mode === 'manual' ? 'checkpoint' : 'reviewing'
+      } else {
+        const changed = job.sources.some(s => s.content !== (s.original ?? ''))
+        job.stage = 'reviewing'
+        job.phase = job.mode === 'auto' && (!changed || job.autoApply) ? 'done' : 'acceptance'
+      }
+    } else {
+      job.stage = 'executing'
+      job.phase = job.mode === 'manual' ? 'checkpoint' : 'executing'
+    }
     return
   }
   const review = required(data.review, '复核意见')
   if (typeof data.pass !== 'boolean') throw Error('缺少复核结论')
   const repairs = !data.pass && job.revisions < 2 && data.steps?.length ?
-    (job.groups ? dispatchTeams(job, data.steps, true) : validatePlan(job, data.steps)) : undefined
+    (usesTeamDispatch(job) ? dispatchTeams(job, data.steps, true) : validatePlan(job, data.steps)) : undefined
   job.review = review
   job.messages.push('主 Agent · ' + job.review)
   if (repairs) {
     job.revisions++
-    if (job.groups) {
+    if (usesTeamDispatch(job)) {
       job.dispatch = repairs
       if (nextOrder(job)) {
         job.stage = job.phase = 'planning'

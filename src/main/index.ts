@@ -4,9 +4,10 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import * as koffi from 'koffi'
 import type { AppPreferences, WindowState } from '@shared/preferences'
 import { windowService } from './services/windowService'
-import { registerAllIpc, setupTimeCoachEvents, setupWindowEvents } from './ipc'
+import { registerAllIpc, setupAgentTownEvents, setupTimeCoachEvents, setupWindowEvents } from './ipc'
 import { preferenceStore } from './services/preferenceStore'
 import { createTray, destroyTray, updateTray, type TrayHandlers } from './services/trayService'
+import { mobileServer } from './services/mobileServer'
 import { shortcutService } from './services/shortcutService'
 import { lifecycle } from './services/lifecycle'
 import { resourcePath } from './services/assetPath'
@@ -39,6 +40,9 @@ function enableWindowsUtf8Console(): void {
 }
 
 enableWindowsUtf8Console()
+if (is.dev) {
+  app.setPath('userData', `${app.getPath('userData')}-dev`)
+}
 registerWallpaperProtocolScheme()
 
 let preferences: AppPreferences
@@ -127,6 +131,7 @@ function showWindow(): void {
   const window = windowService.getMainWindow()
   if (!window || window.isDestroyed()) return
   hoverVideoService.hide()
+  if (window.isMinimized()) window.restore()
   if (!window.isVisible()) window.show()
   window.focus()
   syncTray()
@@ -154,6 +159,7 @@ function summon(): void {
   const window = windowService.getMainWindow()
   if (!window || window.isDestroyed()) return
   hoverVideoService.hide()
+  if (window.isMinimized()) window.restore()
   if (!window.isVisible()) window.show()
   window.focus()
   window.webContents.send('global:toggle-search')
@@ -196,6 +202,7 @@ function createWindow(state: WindowState): BrowserWindow {
   wallpaperManager.attachWindow(mainWindow)
   setupWindowEvents(mainWindow)
   setupTimeCoachEvents(mainWindow)
+  setupAgentTownEvents(mainWindow)
 
   mainWindow.once('ready-to-show', () => {
     if (state.maximized) mainWindow.maximize()
@@ -211,7 +218,7 @@ function createWindow(state: WindowState): BrowserWindow {
   mainWindow.on('unmaximize', () => saveWindowState(mainWindow))
   mainWindow.on('close', (event) => {
     saveWindowState(mainWindow, true)
-    if (preferences.settings.closeToTray && !lifecycle.isQuitting()) {
+    if ((preferences.settings.closeToTray || mobileServer.enabled) && !lifecycle.isQuitting()) {
       event.preventDefault()
       mainWindow.hide()
     }
@@ -237,7 +244,7 @@ if (!locked) {
   app.on('second-instance', () => showWindow())
 
   app.whenReady().then(async () => {
-    electronApp.setAppUserModelId('com.moyu.app')
+    electronApp.setAppUserModelId(is.dev ? 'com.moyu.app.dev' : 'com.moyu.app')
     guardExternalProtocols()
 
     app.on('browser-window-created', (_, window) => {
@@ -294,6 +301,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  mobileServer.stop()
   lifecycle.markQuitting()
   updateService.dispose()
   activityTrackerService.disposeSync()

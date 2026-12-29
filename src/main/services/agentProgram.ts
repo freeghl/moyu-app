@@ -5,8 +5,29 @@ import { promisify } from 'node:util'
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
 
 const win = process.platform === 'win32'
+const runFile = promisify(execFile)
 let desktopCodex: string | undefined
 let desktopWorkBuddy: string | undefined
+let desktopCodexChecked = false
+let desktopWorkBuddyChecked = false
+let codexDiscovery: Promise<void> | undefined
+let workBuddyDiscovery: Promise<void> | undefined
+
+async function regQuery(...args: string[]): Promise<string> {
+  if (!win) return ''
+  try {
+    const reg = join(process.env.SystemRoot || 'C:\\Windows', 'System32/reg.exe')
+    const { stdout } = await runFile(reg, ['query', ...args], { windowsHide: true, timeout: 3000 })
+    return stdout
+  } catch {
+    return ''
+  }
+}
+
+function parseRegValue(line: string): string | undefined {
+  const match = line.match(/^\s*\S+\s+REG_\w+\s+(.+?)\s*$/)
+  return match?.[1]?.trim() || undefined
+}
 
 function parseInstallDir(raw: string): string | undefined {
   let value = raw.trim()
@@ -24,57 +45,130 @@ function parseInstallDir(raw: string): string | undefined {
   return /\.exe$/i.test(value) ? dirname(value) : value
 }
 
-export async function discoverDesktopWorkBuddy() {
-  if (desktopWorkBuddy && isFile(desktopWorkBuddy)) return
-  if (process.platform === 'darwin') {
-    const cli = '/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy'
-    if (isFile(cli)) desktopWorkBuddy = cli
-    return
-  }
-  if (!win) return
-  const roots = new Set<string>()
+export async function discoverDesktopWorkBuddy(force = false): Promise<void> {
+  if (!force && (desktopWorkBuddyChecked || (desktopWorkBuddy && isFile(desktopWorkBuddy)))) return
+  if (!force && workBuddyDiscovery) return workBuddyDiscovery
+
+  const task = (async () => {
+    try {
+      if (process.platform === 'darwin') {
+        const cli = '/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy'
+        if (isFile(cli)) desktopWorkBuddy = cli
+        return
+      }
+      if (!win) return
+
+      const commonRoots = [
+        join(process.env.LOCALAPPDATA || join(homedir(), 'AppData/Local'), 'Programs/WorkBuddy'),
+        join(process.env.ProgramFiles || 'C:\\Program Files', 'WorkBuddy'),
+        'D:\\WorkBuddy',
+        'D:\\workbuddy'
+      ]
+      for (const root of commonRoots) {
+        const cli = join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy')
+        if (isFile(cli)) {
+          desktopWorkBuddy = cli
+          return
+        }
+      }
+
+      const roots = new Set<string>()
+      const hives = [
+        'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+        'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+        'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall'
+      ]
+      const keys = new Set<string>()
+      for (const hive of hives) {
+        const stdout = await regQuery(hive, '/s', '/f', 'WorkBuddy', '/d')
+        let currentKey = ''
+        for (const line of stdout.split(/\r?\n/)) {
+          const trimmed = line.trim()
+          if (/^HK(?:CU|LM)\\/i.test(trimmed)) {
+            currentKey = trimmed
+            continue
+          }
+          if (currentKey && /DisplayName/i.test(trimmed)) {
+            keys.add(currentKey)
+          }
+        }
+      }
+      for (const key of keys) {
+        for (const valueName of ['InstallLocation', 'DisplayIcon', 'UninstallString']) {
+          const stdout = await regQuery(key, '/v', valueName)
+          for (const line of stdout.split(/\r?\n/)) {
+            const value = parseRegValue(line)
+            if (!value) continue
+            const dir = parseInstallDir(value)
+            if (dir) roots.add(dir)
+          }
+        }
+      }
+      for (const root of roots) {
+        const cli = join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy')
+        if (isFile(cli)) {
+          desktopWorkBuddy = cli
+          return
+        }
+      }
+    } finally {
+      desktopWorkBuddyChecked = true
+    }
+  })()
+
+  workBuddyDiscovery = task
   try {
-    const run = promisify(execFile)
-    const shell = join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
-    const { stdout } = await run(shell, ['-NoProfile', '-NonInteractive', '-Command',
-      'Get-ItemProperty "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*", "HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*", "HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "*WorkBuddy*" } | ForEach-Object { $_.InstallLocation; $_.DisplayIcon; $_.UninstallString }'],
-    { windowsHide: true, timeout: 5000 })
-    for (const line of stdout.split(/\r?\n/)) {
-      const dir = parseInstallDir(line)
-      if (dir) roots.add(dir)
-    }
-  } catch { /* Unregistered installations fall back to common directories. */ }
-  roots.add(join(process.env.LOCALAPPDATA || join(homedir(), 'AppData/Local'), 'Programs/WorkBuddy'))
-  roots.add(join(process.env.ProgramFiles || 'C:\\Program Files', 'WorkBuddy'))
-  roots.add('D:\\WorkBuddy')
-  roots.add('D:\\workbuddy')
-  for (const root of roots) {
-    const cli = join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy')
-    if (isFile(cli)) {
-      desktopWorkBuddy = cli
-      return
-    }
+    await task
+  } finally {
+    if (workBuddyDiscovery === task) workBuddyDiscovery = undefined
   }
 }
 
 // Electron started from Explorer may not inherit the desktop application's PATH.
-export async function discoverDesktopCodex() {
-  if (!win || (desktopCodex && isFile(desktopCodex))) return
-  const run = promisify(execFile)
-  const options = { windowsHide: true, timeout: 5000 }
-  try {
-    const shell = join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
-    const { stdout } = await run(shell, ['-NoProfile', '-NonInteractive', '-Command',
-      '(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1).InstallLocation'], options)
-    const root = stdout.trim()
-    if (!isAbsolute(root)) return
-    const exe = join(root, 'app/resources/codex.exe')
-    if (!isFile(exe)) return
-    const help = await run(exe, ['exec', '--help'], options)
-    if (['--ignore-user-config', '--output-last-message', '--sandbox', '--model'].every(flag => help.stdout.includes(flag))) {
-      desktopCodex = exe
+export async function discoverDesktopCodex(force = false): Promise<void> {
+  if (!win) return
+  if (!force && (desktopCodexChecked || (desktopCodex && isFile(desktopCodex)))) return
+  if (!force && codexDiscovery) return codexDiscovery
+
+  const task = (async () => {
+    try {
+      const packagesKey = 'HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages'
+      const stdout = await regQuery(packagesKey, '/f', 'OpenAI.Codex_', '/k')
+      const packageKey = stdout
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .find(line => /\\OpenAI\.Codex_/i.test(line))
+      if (!packageKey) return
+
+      const rootOut = await regQuery(packageKey, '/v', 'PackageRootFolder')
+      let root = ''
+      for (const line of rootOut.split(/\r?\n/)) {
+        const value = parseRegValue(line)
+        if (value) {
+          root = value
+          break
+        }
+      }
+      if (!isAbsolute(root)) return
+      const exe = join(root, 'app/resources/codex.exe')
+      if (!isFile(exe)) return
+      const help = await runFile(exe, ['exec', '--help'], { windowsHide: true, timeout: 5000 })
+      if (['--ignore-user-config', '--output-last-message', '--sandbox', '--model'].every(flag => help.stdout.includes(flag))) {
+        desktopCodex = exe
+      }
+    } catch {
+      /* Unpackaged installations keep using PATH. */
+    } finally {
+      desktopCodexChecked = true
     }
-  } catch { /* Unpackaged installations keep using PATH. */ }
+  })()
+
+  codexDiscovery = task
+  try {
+    await task
+  } finally {
+    if (codexDiscovery === task) codexDiscovery = undefined
+  }
 }
 
 function installedDirs(name: string) {

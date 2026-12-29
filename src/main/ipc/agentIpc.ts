@@ -2,7 +2,7 @@ import { dialog, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { relative } from 'node:path'
 import { writeFile } from 'node:fs/promises'
-import type { GitRequest, AgentTeam, AgentEngine, Decision, Mission, Workspace } from '../../shared/agent'
+import type { GitRequest, AgentDefaults, AgentTeam, AgentEngine, Decision, Mission, Workspace } from '../../shared/agent'
 import { validateEngine } from '../services/agentProtocol'
 import { runAgent } from '../services/agentRunner'
 import { readSnapshot, readSubscription } from '../services/agentSubscription'
@@ -13,6 +13,8 @@ import { workspaceGit } from '../services/agentGit'
 import { openWorkbench } from '../services/agentService'
 import { windowService } from '../services/windowService'
 import { isTrustedSender } from './guard'
+import { mobileServer } from '../services/mobileServer'
+import type { MobileCommand } from '../../shared/agentMobile'
 
 export function registerAgentIpc() {
   const roots = new Set<string>()
@@ -22,9 +24,11 @@ export function registerAgentIpc() {
       throw Error('非法来源')
     }
     return ready ??= openWorkbench(state => {
+      mobileServer.changed()
       const window = windowService.getMainWindow()
       if (window && !window.isDestroyed()) window.webContents.send('agents:change', state)
     }, chunk => {
+      mobileServer.output(chunk)
       const window = windowService.getMainWindow()
       if (window && !window.isDestroyed()) window.webContents.send('agents:output', chunk)
     }).then(workbench => {
@@ -33,6 +37,8 @@ export function registerAgentIpc() {
     })
   }
 
+  ipcMain.handle('agents:mobile', async (event, command: MobileCommand) =>
+    mobileServer.control(await service(event), command))
   ipcMain.handle('agents:git-action', async (event, request: GitRequest) =>
     (await service(event)).gitAction(request))
   ipcMain.handle('agents:git', async (event, id: string) => {
@@ -59,7 +65,7 @@ export function registerAgentIpc() {
   })
   ipcMain.handle('agents:configure', async (event, action: string, input: AgentEngine) => {
     const workbench = await service(event)
-    if (action === 'scan') await Promise.all([discoverDesktopCodex(), discoverDesktopWorkBuddy()])
+    if (action === 'scan') await Promise.all([discoverDesktopCodex(true), discoverDesktopWorkBuddy(true)])
     const parent = windowService.getMainWindow()!
     const filters = [{ name: 'Agent JSON', extensions: ['json'] }]
     if (action === 'import') {
@@ -91,6 +97,8 @@ export function registerAgentIpc() {
     if (space.projects.some(p => !roots.has(p))) throw Error('请通过目录选择器添加项目')
     workbench.save(space)
   })
+  ipcMain.handle('agents:save-defaults', async (event, defaults: AgentDefaults) =>
+    (await service(event)).saveDefaults(defaults))
   ipcMain.handle('agents:start', async (event, input: Mission) => (await service(event)).start(input))
   ipcMain.handle('agents:decide', async (event, input: Decision) => (await service(event)).decide(input))
   ipcMain.handle('agents:pick', async (event, kind: string, root?: string) => {

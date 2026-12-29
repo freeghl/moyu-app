@@ -17,6 +17,7 @@ import type { CookieSyncAPI } from './cookieSync'
 import type { UpdateAPI } from './update'
 import type { CleanerAPI } from './cleaner'
 import type { IdeaAPI } from './idea'
+import type { AgentTownAPI } from './agentTown'
 
 export interface WindowAPI {
   minimize: () => Promise<void>
@@ -81,6 +82,7 @@ export interface AppAPI {
     onEvent: (callback: (event: import('./pulseArena').ArenaEvent) => void) => () => void
   }
   agents: import('./agent').AgentAPI
+  agentTown: AgentTownAPI
   duel: {
     discover: (address?: string) => void
     addresses: () => Promise<{ name: string; address: string }[]>

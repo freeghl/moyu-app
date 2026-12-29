@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
-import type { AgentTeam, Difficulty, EngineOption, Job, Mission, SubscriptionProvider } from '@shared/agent'
+import type { AgentDefaults, AgentTeam, Difficulty, EngineOption, Job, Mission, SubscriptionProvider } from '@shared/agent'
 import { labels } from './labels'
 import { estimateDifficulty, selectModel } from './subscriptions'
 import { useWorkbenchContext } from './useWorkbench'
 
 const props = defineProps<{
+  defaults: AgentDefaults
   teams: AgentTeam[]
   engines: EngineOption[]
   history: Job[]
@@ -15,26 +16,33 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   start: [payload: { chatTeam?: string; chatRole: number; chatEngine: string; goal: string; difficulty?: Difficulty; models: Partial<Record<SubscriptionProvider, string>> }]
+  'save-quick-chat': [quickChat: NonNullable<AgentDefaults['quickChat']>]
   'open-job': [id: string]
   'edit-teams': []
 }>()
 
 const workbench = useWorkbenchContext()
 const levels = { simple: '简单', normal: '常规', complex: '复杂' }
-const difficulty = ref<Mission['difficulty'] | 'auto' | 'default'>('auto')
-const chatTeam = ref('')
-const chatRole = ref(0)
+const savedChat = props.defaults.quickChat
+const initialTeam = savedChat?.team && props.teams.some(t => t.id === savedChat.team) ? savedChat.team : ''
+const initialRoster = props.teams.find(t => t.id === initialTeam) ?? props.teams[0]
+const initialRole = savedChat?.role != null && initialRoster?.roles[savedChat.role] ? savedChat.role : 0
+const difficulty = ref<Mission['difficulty'] | 'auto' | 'default'>(savedChat?.difficulty ?? props.defaults.execution.difficulty)
+const chatTeam = ref(initialTeam)
+const chatRole = ref(initialRole)
 const question = ref('')
-const chatEngine = ref('')
+const chatEngine = ref(savedChat?.engine && props.engines.some(e => e.id === savedChat.engine && e.available) ? savedChat.engine : '')
 const inputId = useId()
 const formRef = ref<HTMLFormElement | null>(null)
 
 const chatRoster = computed(() => props.teams.find(t => t.id === chatTeam.value) ?? props.teams[0])
 watch(() => chatRoster.value?.id, () => {
-  chatRole.value = 0
-  chatEngine.value = ''
+  if (!chatRoster.value?.roles[chatRole.value]) chatRole.value = 0
+  if (chatEngine.value && !props.engines.some(e => e.id === chatEngine.value && e.available)) chatEngine.value = ''
 })
-watch(chatRole, () => { chatEngine.value = '' })
+watch(chatRole, () => {
+  if (chatEngine.value && !props.engines.some(e => e.id === chatEngine.value && e.available)) chatEngine.value = ''
+})
 
 const level = computed(() => difficulty.value === 'auto'
   ? estimateDifficulty(question.value, 0)
@@ -72,6 +80,12 @@ function onInputKeydown(e: KeyboardEvent) {
 
 function submit() {
   if (!canSubmit.value) return
+  emit('save-quick-chat', {
+    team: chatRoster.value?.id,
+    role: chatRole.value,
+    engine: chatEngine.value,
+    difficulty: difficulty.value
+  })
   emit('start', {
     chatTeam: chatRoster.value?.id,
     chatRole: chatRole.value,

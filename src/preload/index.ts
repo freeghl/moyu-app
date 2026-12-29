@@ -12,6 +12,7 @@ function subscribe<T>(channel: string, callback: (payload: T) => void): () => vo
 
 const api: AppAPI = {
   agents: {
+    mobile: command => ipcRenderer.invoke('agents:mobile', command),
     cliStatus: id => ipcRenderer.invoke('agents:cli-status', id),
     catalog: id => ipcRenderer.invoke('agents:catalog', id),
     subscription: provider => ipcRenderer.invoke('agents:subscription', provider),
@@ -23,9 +24,24 @@ const api: AppAPI = {
     pick: (kind, root) => ipcRenderer.invoke('agents:pick', kind, root),
     team: (action, team) => ipcRenderer.invoke('agents:team', action, team),
     save: (space) => ipcRenderer.invoke('agents:save', space),
+    saveDefaults: (defaults) => ipcRenderer.invoke('agents:save-defaults', defaults),
     start: (mission) => ipcRenderer.invoke('agents:start', mission),
     decide: (input) => ipcRenderer.invoke('agents:decide', input),
     onChange: (fn) => subscribe('agents:change', fn)
+  },
+  agentTown: {
+    load: () => ipcRenderer.invoke('agent-town:load'),
+    syncAndExchange: (input) => ipcRenderer.invoke('agent-town:sync-exchange', input),
+    triggerTick: (input) => ipcRenderer.invoke('agent-town:trigger-tick', input),
+    updateEconomy: (patch) => ipcRenderer.invoke('agent-town:update-economy', patch),
+    updateSimulation: (patch) => ipcRenderer.invoke('agent-town:update-simulation', patch),
+    build: (input) => ipcRenderer.invoke('agent-town:build', input),
+    upgrade: (input) => ipcRenderer.invoke('agent-town:upgrade', input),
+    sendChat: (input) => ipcRenderer.invoke('agent-town:send-chat', input),
+    replyChat: (input) => ipcRenderer.invoke('agent-town:reply-chat', input),
+    queryLogs: (filter) => ipcRenderer.invoke('agent-town:query-logs', filter),
+    reset: (options) => ipcRenderer.invoke('agent-town:reset', options),
+    onEvent: (fn) => subscribe('agent-town:event', fn)
   },
   arena: {
     discover: () => ipcRenderer.send('arena:discover'),

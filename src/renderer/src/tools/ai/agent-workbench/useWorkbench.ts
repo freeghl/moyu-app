@@ -80,25 +80,37 @@ export function useWorkbench(onInitialLoad?: () => void) {
     return req
   }
 
-  function detectAllCli() {
+  let cliDetected = false
+  let detectToken = 0
+
+  async function detectAllCli(force = false) {
     if (!api) return
-    const nextChecks: Record<string, AgentCliStatus | undefined> = {}
-    cliChecks.value = nextChecks
-    for (const item of templates) {
-      if (!state.value.available.includes(item.id)) continue
-      if (item.id === 'agy' || item.id === 'opencode' || item.id === 'workbuddy') {
-        void ensureCatalog(item.id, true)
-        continue
+    cliDetected = true
+    const token = ++detectToken
+    if (force) cliChecks.value = {}
+    const targets = templates.filter(item => state.value.available.includes(item.id) && (force || !cliChecks.value[item.id]))
+    let cursor = 0
+    const worker = async () => {
+      while (cursor < targets.length && token === detectToken) {
+        const item = targets[cursor++]
+        if (item.id === 'agy' || item.id === 'opencode' || item.id === 'workbuddy') {
+          await ensureCatalog(item.id, force)
+          continue
+        }
+        const result = await api.cliStatus(item.id).catch(() => ({}))
+        if (token === detectToken) cliChecks.value[item.id] = result
       }
-      api.cliStatus(item.id).catch(() => ({})).then(result => {
-        if (cliChecks.value === nextChecks) nextChecks[item.id] = result
-      })
     }
+    await Promise.all(Array.from({ length: Math.min(2, targets.length) }, () => worker()))
+  }
+
+  function ensureCliDetected() {
+    if (!cliDetected) void detectAllCli(false)
   }
 
   function refreshAll() {
     refreshSubscriptions()
-    detectAllCli()
+    void detectAllCli(true)
   }
 
   const clock = window.setInterval(() => { today.value = since(1) }, 30000)
@@ -122,7 +134,6 @@ export function useWorkbench(onInitialLoad?: () => void) {
       if (target) target.output = chunk.output
     })
     state.value = await api.load()
-    detectAllCli()
     onInitialLoad?.()
     await ai.init()
     ready.value = true
@@ -152,6 +163,7 @@ export function useWorkbench(onInitialLoad?: () => void) {
     catalogLoading,
     ensureCatalog,
     detectAllCli,
+    ensureCliDetected,
     refreshAll,
     engines,
     teams,

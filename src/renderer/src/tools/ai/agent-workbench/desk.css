@@ -54,6 +54,9 @@
   & .preset-bar { display:flex; flex-wrap:wrap; gap:.45rem }
   & .preset-bar button { font-size:.8125rem; padding:.38rem .75rem; color:var(--color-text-secondary) }
   & .preset-bar button[aria-pressed=true] { background:var(--color-accent-muted); border-color:var(--accent); color:var(--color-text-primary); font-weight:600 }
+  & .config-summary { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5rem .75rem; padding:.55rem .75rem; border:1px solid var(--edge); border-radius:.5rem; background:var(--panel) }
+  & .config-summary-text { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem .45rem; font-size:.8125rem; color:var(--color-text-secondary) }
+  & .config-summary-source { padding:.1rem .45rem; border-radius:.35rem; background:var(--color-accent-muted); color:var(--color-text-primary); font-weight:500 }
   & aside h2 { border-top:1px solid var(--edge); padding-top:1rem }
   & header { padding-bottom:.75rem; border-bottom:1px solid var(--edge) }
   & .notice { border-left:3px solid var(--accent); background:var(--color-accent-subtle); padding:.75rem 1rem; color:inherit }

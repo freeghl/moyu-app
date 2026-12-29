@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import type { AgentEngine, AgentState, SubscriptionItem } from '@shared/agent'
 import { blankEngine, templates } from '@shared/agentEngines'
 import { useAiStore } from '@/stores/aiStore'
@@ -22,6 +22,9 @@ const kinds = { cli: '本地 CLI', api: '全局 API', http: '自定义 HTTP' }
 const profile = computed(() => ai.enabledProfiles.find(p => p.id === draft.value?.profile))
 
 const workbench = useWorkbenchContext()
+onMounted(() => {
+  workbench?.ensureCliDetected()
+})
 const checks = computed(() => workbench?.cliChecks.value ?? {})
 const loginCommands: Record<string, string> = { codex: 'codex login', agy: 'agy login', claude: 'claude auth login' }
 
@@ -59,7 +62,6 @@ async function manage(action: Parameters<typeof api.configure>[0], config?: Agen
   try {
     const result = await api.configure(action, config ? JSON.parse(JSON.stringify(config)) : draft.value ? current() : undefined)
     if (action === 'scan') {
-      workbench?.detectAllCli()
       emit('refresh')
     }
     if (typeof result === 'string') {

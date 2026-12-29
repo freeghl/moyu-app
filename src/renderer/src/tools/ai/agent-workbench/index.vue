@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useIdeaStore } from '@/stores/ideaStore'
-import type { AgentRole, AgentTeam, Decision, Workspace } from '@shared/agent'
+import { normalizeAgentDefaults, type AgentDefaults, type AgentRole, type AgentTeam, type Decision, type DispatchMode, type Workspace } from '@shared/agent'
 import { clone, provideWorkbench, useWorkbench } from './useWorkbench'
 import { sum } from './usage'
 import { labels } from './labels'
@@ -13,6 +13,8 @@ import WorkspaceSetup from './WorkspaceSetup.vue'
 import TeamHub from './TeamHub.vue'
 import QuickChat from './QuickChat.vue'
 import TaskPublisher from './TaskPublisher.vue'
+import DefaultsSettings from './DefaultsSettings.vue'
+import MobileAccess from './MobileAccess.vue'
 
 const workbench = useWorkbench(() => {
   switchSpace(state.value.spaces[0])
@@ -26,9 +28,11 @@ const {
   engines, teams, available, engineName, perform
 } = workbench
 
-const nav = { publish: '任务中心', chat: '快速对话', team: '团队与引擎', setup: '工作空间' }
+const nav = { publish: '任务中心', chat: '快速对话', team: '团队与引擎', defaults: '通用配置', setup: '工作空间', mobile: '手机访问' }
 const page = ref<keyof typeof nav | 'usage' | 'guide' | 'job'>('setup')
 const teamTab = ref<'teams' | 'engines'>('teams')
+
+const defaults = computed(() => normalizeAgentDefaults(state.value.defaults))
 
 const space = ref(fresh())
 const draftSpace = computed(() => !state.value.spaces.some(s => s.id === space.value.id))
@@ -121,8 +125,9 @@ function switchSpace(item?: Workspace) {
   space.value = item ? clone(item) : fresh()
   const last = history.value.find(j => j.chatRole == null && j.groups?.length)
   const previous = last?.groups?.map(g => g.id).filter(id => teams.value.some(t => t.id === id)) ?? []
+  const configured = defaults.value.defaultTeams.filter(id => teams.value.some(t => t.id === id))
   const fallback = teams.value.find(t => t.id === item?.id) ?? teams.value[0]
-  chosen.value = previous.length ? previous : fallback ? [fallback.id] : []
+  chosen.value = previous.length ? previous : configured.length ? configured : fallback ? [fallback.id] : []
   files.value = space.value.projects.map(() => '')
   if (goal.value !== importedGoal.value) importedGoal.value = ''
   goal.value = importedGoal.value
@@ -161,6 +166,19 @@ function saveSpace() {
     page.value = teams.value.length ? 'publish' : 'team'
     if (!teams.value.length) teamTab.value = 'teams'
   })
+}
+
+function saveDefaults(next: AgentDefaults) {
+  perform(async () => {
+    await api!.saveDefaults(clone(normalizeAgentDefaults(next)))
+  })
+}
+
+function saveQuickChat(quickChat: NonNullable<AgentDefaults['quickChat']>) {
+  void api?.saveDefaults(clone(normalizeAgentDefaults({
+    ...defaults.value,
+    quickChat
+  }))).catch(() => {})
 }
 
 function show(id: string) {
@@ -210,6 +228,7 @@ function startChat(payload: {
 }
 
 function publish(payload: {
+  dispatchMode: DispatchMode
   commander: string
   commanderChoice?: AgentRole['choice']
   orders: { id: string; task?: string }[]
@@ -219,14 +238,13 @@ function publish(payload: {
   direct: number
   write: boolean
   autoApply: boolean
-  gitTask?: { project: number; branch?: string; message?: string; paths?: string[] }
+  gitTask?: { project: number; branch?: string; message?: string; paths?: string[]; excludeTests?: boolean }
 }) {
   void runPublish(async () => {
     if (changed.value) throw Error('请先保存工作空间')
     if (!chosen.value.length) throw Error('请选择参与团队')
-    if (!available(payload.commander)) throw Error('请检查总指挥的运行方式')
+    if (payload.dispatchMode === 'commander' && !available(payload.commander)) throw Error('请检查总指挥的运行方式')
     if (payload.gitTask?.branch === '') throw Error('请输入新分支名')
-    if (payload.gitTask?.message === '') throw Error('请输入自动提交信息')
     if (payload.direct < 0 && payload.write) {
       const hasWritable = files.value.some(text => text.split('\n').some(p => {
         const trimmed = p.trim()
@@ -237,8 +255,9 @@ function publish(payload: {
       }
     }
     show(await api!.start(clone({
-      commander: payload.commander,
-      commanderChoice: payload.commanderChoice,
+      dispatchMode: payload.dispatchMode,
+      commander: payload.dispatchMode === 'commander' ? payload.commander : undefined,
+      commanderChoice: payload.dispatchMode === 'commander' ? payload.commanderChoice : undefined,
       orders: payload.orders,
       difficulty: payload.difficulty,
       models: payload.models,
@@ -305,7 +324,8 @@ function decide(input: Decision) {
           </div>
         </div>
 
-        <WorkbenchGuide v-if="page === 'guide'" />
+        <MobileAccess v-if="page === 'mobile'" :spaces="state.spaces" :engines="engines" />
+        <WorkbenchGuide v-else-if="page === 'guide'" />
         <UsagePanel v-else-if="page === 'usage'" :state="state" :space-id="draftSpace ? '' : space.id" :today="today" :engines="engines" />
         <TeamHub
           v-else-if="page === 'team'"
@@ -325,20 +345,32 @@ function decide(input: Decision) {
           @open-config="openConfig"
           @refresh="refreshAll"
         />
+        <DefaultsSettings
+          v-else-if="page === 'defaults'"
+          :defaults="defaults"
+          :teams="teams"
+          :engines="engines"
+          :busy="busy"
+          @save="saveDefaults"
+          @open-teams="openTeams(teams[0], 'teams')"
+        />
         <QuickChat
           v-else-if="page === 'chat'"
+          :defaults="defaults"
           :teams="teams"
           :engines="engines"
           :history="history"
           :changed="changed"
           :busy="publishing"
           @start="startChat"
+          @save-quick-chat="saveQuickChat"
           @open-job="show"
           @edit-teams="openTeams(teams[0], 'teams')"
         />
         <WorkspaceSetup
           v-else-if="page === 'setup'"
           :space="space"
+          :defaults="defaults"
           :draft-space="draftSpace"
           :changed="changed"
           :busy="busy"
@@ -346,6 +378,7 @@ function decide(input: Decision) {
           @pick-project="pickProject"
           @remove-project="removeProject"
           @save="saveSpace"
+          @open-defaults="page = 'defaults'"
         />
         <TaskPublisher
           v-else-if="page === 'publish'"
@@ -354,6 +387,7 @@ function decide(input: Decision) {
           v-model:chosen="chosen"
           v-model:files="files"
           :space="space"
+          :defaults="defaults"
           :teams="teams"
           :engines="engines"
           :history="history"
@@ -368,6 +402,7 @@ function decide(input: Decision) {
           @dismiss-idea="incomingIdea = ''"
           @pick-files="addFiles"
           @open-setup="page = 'setup'"
+          @open-defaults="page = 'defaults'"
           @edit-team="t => openTeams(t, 'teams')"
           @open-job="show"
         />

@@ -1,11 +1,36 @@
 import { resolve } from 'path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import vue from '@vitejs/plugin-vue'
+import { build } from 'vite'
 import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin()],
+    plugins: [externalizeDepsPlugin(), {
+      name: 'agent-mobile-client',
+      async generateBundle() {
+        // Package only the phone UI beside main, including in electron-vite dev.
+        const result = await build({
+          configFile: false, plugins: [vue()], publicDir: false,
+          define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+          build: {
+            write: false, target: 'es2020',
+            lib: { entry: resolve('src/renderer/src/tools/ai/agent-workbench/mobile/main.ts'), formats: ['es'] }
+          }
+        })
+        for (const bundle of Array.isArray(result) ? result : [result]) {
+          if (!('output' in bundle)) continue
+          for (const asset of bundle.output) {
+            if (asset.type === 'chunk') {
+              for (const file of asset.moduleIds) if (file.startsWith(resolve('src').replaceAll('\\', '/'))) this.addWatchFile(file)
+              this.emitFile({ type: 'asset', fileName: 'mobile.js', source: asset.code })
+            } else if (asset.fileName.endsWith('.css')) {
+              this.emitFile({ type: 'asset', fileName: 'mobile.css', source: asset.source })
+            }
+          }
+        }
+      }
+    }],
     resolve: {
       alias: {
         '@shared': resolve('src/shared')

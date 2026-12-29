@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
-import type { Action, Decision, EngineOption, Job, Source, Step } from '@shared/agent'
+import { hasJobLead, hasTopCommander, isWorkerRole, type Action, type Decision, type EngineOption, type Job, type Source, type Step } from '@shared/agent'
 import MarkdownContent from '@/components/MarkdownContent.vue'
 import { labels } from './labels'
 
@@ -66,8 +66,10 @@ function onComposerKeydown(e: KeyboardEvent) {
     if (!props.busy && message.value) composerFormRef.value?.requestSubmit()
   }
 }
-watch(() => props.job.turns?.length, () => {
-  if (props.job.turns?.at(-1)?.question) message.value = ''
+watch([() => props.job.turns?.length ?? 0, () => props.job.pendingChats?.length ?? 0], ([turns, queued], [oldTurns, oldQueued]) => {
+  const text = message.value.trim()
+  if (text && ((turns > oldTurns && props.job.turns?.at(-1)?.question === text) ||
+    (queued > oldQueued && props.job.pendingChats?.at(-1)?.text === text))) message.value = ''
 })
 watch(() => turns.value.length, () => {
   if (view.value === '对话') scrollChatToBottom()
@@ -151,7 +153,7 @@ function diff(source: Source) {
     <div v-if="!finished && !running && !queued && job.space.roles.some(r => r.backup)" class="row">
       <template v-for="(role,i) in job.space.roles" :key="i">
         <button v-if="role.backup && role.backup !== role.engine && (!standalone || job.chatRole === i)"
-          :disabled="busy || !engines.some(e => e.id === role.backup && e.available && (!direct || !i || role.readOnly || e.cli))"
+          :disabled="busy || !engines.some(e => e.id === role.backup && e.available && (!direct || !isWorkerRole(job, i) || role.readOnly || e.cli))"
           @click="emit('decide', { action: 'backup', role: i, id: job.id, version: job.version })">
           {{ exhausted.includes(role.engine) ? '额度耗尽 · ' : '' }}{{ role.name }} 切换至 {{ engines.find(e => e.id === role.backup)?.name || '不可用' }}
         </button>
@@ -167,10 +169,11 @@ function diff(source: Source) {
       分支提示：原工作区有未提交改动，已自动切换到分支 {{ job.gitTask.branch }}{{ job.gitTask.baseBranch ? '（原分支 ' + job.gitTask.baseBranch + '）' : '' }} 执行，完成后会提醒您确认是否合并。
     </p>
     <div v-if="job.groups" class="row">
-      <span class="badge">{{ engines.find(e => e.id === job.space.roles[0].engine)?.name ?? job.space.roles[0].engine }}</span>
+      <span v-if="hasTopCommander(job)" class="badge">总指挥 · {{ engines.find(e => e.id === job.space.roles[0].engine)?.name ?? job.space.roles[0].engine }}</span>
+      <span v-else class="badge">直接指派</span>
       <span v-for="g in job.groups" :key="g.id" class="badge">{{ g.name }} · {{ g.workers.length + (g.lead != null ? 1 : 0) }} 人{{ g.lead == null ? ' · 纯执行' : '' }}</span>
     </div>
-    <p v-if="!standalone">{{ job.space.roles[0].name }} · {{ { manual: '手动', review: '半自动', auto: '全自动' }[job.mode] }} · 已完成 {{ completed }} / {{ job.steps.length }} 步</p>
+    <p v-if="!standalone">{{ hasTopCommander(job) ? job.space.roles[0].name : hasJobLead(job) ? job.space.roles[0].name + '（直接指派）' : '直接指派团队' }} · {{ { manual: '手动', review: '半自动', auto: '全自动' }[job.mode] }} · 已完成 {{ completed }} / {{ job.steps.length }} 步</p>
     <progress v-if="job.steps.length" :value="completed" :max="job.steps.length" aria-label="任务进度" />
     <MarkdownContent v-if="job.plan" class="md-panel" :content="job.plan" />
     <MarkdownContent v-if="job.review" class="md-panel" :content="job.review" />
@@ -199,11 +202,13 @@ function diff(source: Source) {
       </section>
     </div>
     <ol v-else-if="view === '流程图'" class="flow">
-      <li>主 Agent · 规划</li>
+      <li v-if="hasJobLead(job)">{{ job.space.roles[0].name }} · 规划</li>
+      <li v-else-if="job.groups?.some(g => g.lead != null)">各队指挥 · 拆分任务</li>
       <li v-for="(s,i) in job.steps" :key="i">
         {{ s.result ? '✓' : i + 1 }} · {{ job.space.roles[s.role].name }} · {{ s.task }}
       </li>
-      <li>主 Agent · 复核与验收</li>
+      <li v-if="hasJobLead(job)">{{ job.space.roles[0].name }} · 复核与验收</li>
+      <li v-else>验收交付</li>
     </ol>
     <section v-else-if="view === '对话'" class="chat-view">
       <details v-if="job.messages.length" class="chat-handoff" open>
@@ -270,8 +275,9 @@ function diff(source: Source) {
             <pre class="chat-stream-out">{{ job.output }}</pre>
           </div>
         </div>
+        <p v-for="(pending, i) in job.pendingChats" :key="i">排队 {{ i + 1 }} · {{ job.space.roles[pending.role].name }} · {{ pending.text }}</p>
       </div>
-      <form v-if="!finished && !running && !queued" ref="composerFormRef" class="chat-composer" @submit.prevent="send(message, recipient)">
+      <form v-if="!finished && !queued" ref="composerFormRef" class="chat-composer" @submit.prevent="send(message, recipient)">
         <div v-if="!standalone" class="chat-composer-top">
           <span class="chat-composer-label">单独提问</span>
           <select v-model="recipient" aria-label="选择提问角色">
@@ -297,7 +303,7 @@ function diff(source: Source) {
           </div>
           <div class="chat-composer-actions">
             <span class="chat-shortcut">Enter 发送 · Shift + Enter 换行</span>
-            <button type="submit" class="primary" :disabled="busy || !message">发送消息</button>
+            <button type="submit" class="primary" :disabled="busy || !message.trim()">{{ running ? '加入队列' : '发送消息' }}</button>
           </div>
         </div>
       </form>
@@ -321,7 +327,7 @@ function diff(source: Source) {
         <label v-for="(role, i) in job.space.roles" :key="i">{{ role.name }}
           <select v-model="selection[i]" @change="refresh = true">
             <option v-for="e in engines" :key="e.id" :value="e.id"
-              :disabled="!e.available || (direct && i > 0 && !role.readOnly && !e.cli)">{{ e.name }}</option>
+              :disabled="!e.available || (direct && isWorkerRole(job, i) && !role.readOnly && !e.cli)">{{ e.name }}</option>
           </select>
         </label>
       </div>
@@ -332,7 +338,7 @@ function diff(source: Source) {
       <div v-for="(step, i) in pending" :key="i" class="columns">
         <label>步骤 {{ pendingNumbers[i] }}<textarea v-model="step.task" rows="2"></textarea></label>
         <label>执行角色<select v-model="step.role">
-          <option v-for="(role, j) in job.space.roles.slice(1)" :key="j" :value="j + 1" :disabled="!canAssign(step.role, j + 1)">{{ role.name }} · {{ role.engine }}</option>
+          <option v-for="(role, j) in job.space.roles" :key="j" :value="j" :disabled="!isWorkerRole(job, j) || !canAssign(step.role, j)">{{ role.name }} · {{ role.engine }}</option>
         </select></label>
       </div>
     </fieldset>
