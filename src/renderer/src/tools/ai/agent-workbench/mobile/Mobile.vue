@@ -76,6 +76,7 @@ function connect() {
       const reconnect = !online.value
       online.value = true
       if (msg.token) {
+        pair = ''
         token = msg.token
         localStorage.setItem('device', msg.token)
       }

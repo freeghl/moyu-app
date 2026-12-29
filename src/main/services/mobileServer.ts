@@ -258,7 +258,7 @@ export class MobileServer {
             version: 2,
             hostName: hostname(),
             url: this.url,
-            capabilities: ['agent-workbench', 'task-decide']
+            capabilities: ['agent-workbench', 'task-decide', 'ping']
           }))
           return
         }
@@ -329,18 +329,21 @@ export class MobileServer {
               ((this.pair && key === this.pair) || (this.pairCode && key === this.pairCode))
             if (valid) {
               this.clearPair()
+              clearTimeout(timeout)
               const id = randomBytes(4).toString('hex')
               device = {
                 id,
                 ip,
                 name: sanitizeText(msg.name, 40, '移动设备'),
                 platform: sanitizeText(msg.platform, 20, 'unknown'),
+                token: secret(),
                 socket,
                 job: '',
                 lastSeen: Date.now()
               }
               this.devices.set(id, device)
-              send(socket, { type: 'pending', id, hostName: hostname() })
+              this.saveDevices()
+              this.sync(device, true)
               return
             }
             if (Date.now() < this.expires && (this.pair || this.pairCode)) {
@@ -353,7 +356,8 @@ export class MobileServer {
           }
           const known = Array.from(this.devices.values()).find(d => d.token && d.token === msg.key)
           if (msg.type !== 'auth' || !known) return socket.close(4001)
-          known.socket?.close(4001)
+          clearTimeout(timeout)
+          known.socket?.close(4002)
           device = known
           device.socket = socket
           device.ip = ip
@@ -371,6 +375,10 @@ export class MobileServer {
         if (socket.readyState !== WebSocket.OPEN || !device.token || device.socket !== socket ||
           !this.devices.has(device.id)) return socket.close(4001)
         device.lastSeen = Date.now()
+        if (msg.type === 'ping') {
+          send(socket, { type: 'pong', ts: Date.now() })
+          return
+        }
         if (msg.type === 'watch' && typeof msg.job === 'string') {
           device.job = msg.job
           this.sync(device)
@@ -466,7 +474,7 @@ export class MobileServer {
     send(device.socket, {
       type: 'state',
       hostName: hostname(),
-      capabilities: ['agent-workbench', 'task-decide'],
+      capabilities: ['agent-workbench', 'task-decide', 'ping'],
       state,
       detail,
       token: authenticate ? device.token : undefined

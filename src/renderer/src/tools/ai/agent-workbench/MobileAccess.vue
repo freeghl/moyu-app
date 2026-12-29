@@ -116,7 +116,7 @@ onUnmounted(() => clearInterval(timer))
             <strong style="font-size: 1.75rem; letter-spacing: 0.14em; font-variant-numeric: tabular-nums;">{{ formattedCode }}</strong>
             <button type="button" @click="copyText(status.pairCode, 'code')">{{ copiedCode ? '已复制' : '复制' }}</button>
           </div>
-          <p>二维码与 6 位配对码两分钟内有效（一次使用或输错 5 次后失效）。扫码/提交后请在一分钟内核对两端设备码，再允许访问。</p>
+          <p>二维码与 6 位配对码两分钟内有效（一次使用或输错 5 次后失效）。扫码或输入配对码后将自动完成授权，可在下方随时撤销设备。</p>
           <button @click="control({ action: 'refresh' })">刷新配对码</button>
         </section>
       </div>
