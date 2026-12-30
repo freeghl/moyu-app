@@ -13,6 +13,7 @@ import { registerUpdateIpc } from './updateIpc'
 import { registerCleanerIpc } from './cleanerIpc'
 import { registerIdeaIpc } from './ideaIpc'
 import { registerDuelIpc } from './duelIpc'
+import { registerMeetingIpc } from './meetingIpc'
 
 export function registerAllIpc(): void {
   registerDuelIpc()
@@ -30,6 +31,7 @@ export function registerAllIpc(): void {
   registerAgentTownIpc()
   registerTimeCoachIpc()
   registerIdeaIpc()
+  registerMeetingIpc()
 }
 
 export { setupWindowEvents } from './windowIpc'

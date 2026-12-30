@@ -51,6 +51,10 @@
         "from": "resources/icon.png",
         "to": "icon.png"
       }
+    ],
+    "asarUnpack": [
+      "node_modules/sherpa-onnx-node/**",
+      "node_modules/sherpa-onnx-win-x64/**"
     ]
   },
   "keywords": [
@@ -87,6 +91,7 @@
     "marked": "^18.4.2",
     "pinia": "^2.2.0",
     "qrcode-generator": "^2.0.4",
+    "sherpa-onnx-node": "^2.0.4",
     "sql.js": "^1.17.0",
     "systeminformation": "^5.33.24",
     "three": "0.180.0",

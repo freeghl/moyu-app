@@ -200,6 +200,41 @@ const api: AppAPI = {
     onFocusInput: (callback) => subscribe('idea:focus-input', callback),
     onDockState: (callback) => subscribe('idea:dock-state', callback)
   },
+  meeting: {
+    getModelsState: () => ipcRenderer.invoke('meeting:models-state'),
+    setModelMirror: (mirror) => ipcRenderer.invoke('meeting:models-mirror', mirror),
+    downloadModels: (modelIds) => ipcRenderer.invoke('meeting:models-download', modelIds),
+    cancelModelDownload: () => ipcRenderer.invoke('meeting:models-cancel'),
+    importModelFile: (modelId) => ipcRenderer.invoke('meeting:models-import', modelId),
+    openModelsDir: () => ipcRenderer.invoke('meeting:models-open-dir'),
+    onModelProgress: (callback) => subscribe('meeting:model-progress', callback),
+    startRecording: (input) => ipcRenderer.invoke('meeting:record-start', input),
+    pushRecordingChunk: (meetingId, pcm16) =>
+      ipcRenderer.invoke('meeting:record-chunk', meetingId, pcm16),
+    stopRecording: (meetingId, options) =>
+      ipcRenderer.invoke('meeting:record-stop', meetingId, options),
+    cancelRecording: (meetingId) => ipcRenderer.invoke('meeting:record-cancel', meetingId),
+    onLiveCaption: (callback) => subscribe('meeting:live-caption', callback),
+    beginImportAudio: (input) => ipcRenderer.invoke('meeting:import-begin', input),
+    appendImportChunk: (meetingId, pcm16) =>
+      ipcRenderer.invoke('meeting:import-chunk', meetingId, pcm16),
+    finishImportAudio: (meetingId, options) =>
+      ipcRenderer.invoke('meeting:import-finish', meetingId, options),
+    reprocessMeeting: (meetingId, options) =>
+      ipcRenderer.invoke('meeting:reprocess', meetingId, options),
+    onJobProgress: (callback) => subscribe('meeting:job-progress', callback),
+    list: () => ipcRenderer.invoke('meeting:list'),
+    get: (id) => ipcRenderer.invoke('meeting:get', id),
+    update: (patch) => ipcRenderer.invoke('meeting:update', patch),
+    renameSpeaker: (meetingId, speakerId, name) =>
+      ipcRenderer.invoke('meeting:rename-speaker', meetingId, speakerId, name),
+    updateSegment: (meetingId, segmentId, patch) =>
+      ipcRenderer.invoke('meeting:update-segment', meetingId, segmentId, patch),
+    delete: (id) => ipcRenderer.invoke('meeting:delete', id),
+    exportMarkdown: (markdown, defaultFileName) =>
+      ipcRenderer.invoke('meeting:export-markdown', markdown, defaultFileName),
+    onMeetingsChanged: (callback) => subscribe('meeting:changed', callback)
+  },
   onToggleSearch: (callback) => subscribe('global:toggle-search', callback)
 }
 

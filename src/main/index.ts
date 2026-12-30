@@ -1,4 +1,4 @@
-import { app, BrowserWindow, screen, shell } from 'electron'
+import { app, BrowserWindow, desktopCapturer, screen, session, shell } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import * as koffi from 'koffi'
@@ -21,6 +21,12 @@ import {
   registerWallpaperProtocolHandler,
   registerWallpaperProtocolScheme
 } from './services/wallpaper/wallpaperProtocol'
+import {
+  registerMeetingProtocolHandler,
+  registerMeetingProtocolScheme
+} from './services/meetingAudioProtocol'
+import { meetingStore } from './services/meetingStore'
+import { meetingService } from './services/meetingService'
 
 /**
  * Switch Windows console code pages to UTF-8 (65001) so Electron/Node UTF-8 logs
@@ -44,13 +50,14 @@ if (is.dev) {
   app.setPath('sessionData', `${app.getPath('userData')}-dev`)
 }
 registerWallpaperProtocolScheme()
+registerMeetingProtocolScheme()
 
 let preferences: AppPreferences
 let resizing: ReturnType<typeof setTimeout> | undefined
 
 function allowsAppNavigation(value: string): boolean {
   try {
-    return ['http:', 'https:', 'file:', 'about:', 'data:', 'blob:', 'moyu-wallpaper:'].includes(
+    return ['http:', 'https:', 'file:', 'about:', 'data:', 'blob:', 'moyu-wallpaper:', 'moyu-meeting:'].includes(
       new URL(value).protocol
     )
   } catch {
@@ -249,6 +256,22 @@ app.whenReady().then(async () => {
 
   registerAllIpc()
   registerWallpaperProtocolHandler((id) => wallpaperStore.resolveItemDir(id))
+  registerMeetingProtocolHandler((id) => meetingStore.getAudioPath(id))
+  session.defaultSession.setDisplayMediaRequestHandler(
+    (_request, callback) => {
+      desktopCapturer
+        .getSources({ types: ['screen'] })
+        .then((sources) => {
+          if (sources.length === 0) {
+            callback({})
+            return
+          }
+          callback({ video: sources[0], audio: 'loopback' })
+        })
+        .catch(() => callback({}))
+    },
+    { useSystemPicker: false }
+  )
   await Promise.all([wallpaperManager.init(), activityTrackerService.init()])
   shortcutService.setHandlers({
     toggleHide,
@@ -301,6 +324,7 @@ app.on('before-quit', () => {
   hoverVideoService.dispose()
   ideaWindowService.dispose()
   wallpaperManager.dispose()
+  meetingService.dispose()
   shortcutService.dispose()
   destroyTray()
 })

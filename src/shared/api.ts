@@ -18,6 +18,7 @@ import type { UpdateAPI } from './update'
 import type { CleanerAPI } from './cleaner'
 import type { IdeaAPI } from './idea'
 import type { AgentTownAPI } from './agentTown'
+import type { MeetingAPI } from './meeting'
 
 export interface WindowAPI {
   minimize: () => Promise<void>
@@ -107,5 +108,6 @@ export interface AppAPI {
   update: UpdateAPI
   cleaner: CleanerAPI
   idea: IdeaAPI
+  meeting: MeetingAPI
   onToggleSearch: (callback: () => void) => () => void
 }
