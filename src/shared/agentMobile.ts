@@ -1,6 +1,6 @@
 import type { AgentTurn, Job } from './agent'
 
-export type MobileTunnelProvider = 'none' | 'sakurafrp' | 'custom' | 'frp' | 'devtunnel' | 'cloudflare'
+export type MobileTunnelProvider = 'none' | 'sakurafrp' | 'ngrok' | 'custom' | 'frp' | 'devtunnel' | 'cloudflare'
 export type MobileTunnelPhase = 'idle' | 'installing' | 'starting' | 'running' | 'error'
 
 export interface MobileTunnelLogin {
@@ -16,6 +16,25 @@ export interface MobileFrpConfig {
   publicUrl: string
 }
 
+export interface MobileTunnelCheckItem {
+  key: 'local' | 'process' | 'public'
+  label: string
+  ok: boolean
+  detail: string
+  latencyMs?: number
+}
+
+export interface MobileTunnelCheckResult {
+  ok: boolean
+  checking: boolean
+  checkedAt: number
+  targetUrl: string
+  latencyMs?: number
+  summary: string
+  hint?: string
+  items: MobileTunnelCheckItem[]
+}
+
 export interface MobileTunnelStatus {
   provider: MobileTunnelProvider
   phase: MobileTunnelPhase
@@ -23,18 +42,22 @@ export interface MobileTunnelStatus {
   customUrl: string
   sakuraToken: string
   sakuraTunnelId: string
+  ngrokToken: string
+  ngrokDomain: string
   frp: MobileFrpConfig
   autoStart: boolean
   error: string
   note: string
   binaries: {
     sakurafrp: boolean
+    ngrok: boolean
     frpc: boolean
     cloudflare: boolean
     devtunnel: boolean
   }
   devtunnelAccount: string
   login?: MobileTunnelLogin
+  check?: MobileTunnelCheckResult
 }
 
 type Option = { id: string; name: string }
@@ -50,23 +73,29 @@ export type MobileCommand =
       customUrl?: string
       sakuraToken?: string
       sakuraTunnelId?: string
+      ngrokToken?: string
+      ngrokDomain?: string
       frp?: Partial<MobileFrpConfig>
       autoStart?: boolean
     }
-  | { action: 'tunnel-install'; provider: 'sakurafrp' | 'frpc' | 'cloudflare' | 'devtunnel' }
+  | { action: 'tunnel-install'; provider: 'sakurafrp' | 'ngrok' | 'frpc' | 'cloudflare' | 'devtunnel' }
   | { action: 'tunnel-login-start' }
   | { action: 'tunnel-login-cancel' }
   | { action: 'tunnel-open-login' }
   | { action: 'tunnel-open-sakura' }
+  | { action: 'tunnel-open-ngrok' }
   | {
       action: 'tunnel-start'
       provider?: MobileTunnelProvider
       customUrl?: string
       sakuraToken?: string
       sakuraTunnelId?: string
+      ngrokToken?: string
+      ngrokDomain?: string
       frp?: Partial<MobileFrpConfig>
     }
   | { action: 'tunnel-stop' }
+  | { action: 'tunnel-check' }
 
 export interface MobileDeviceInfo {
   id: string

@@ -1,5 +1,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import {
   chmodSync,
   copyFileSync,
@@ -16,19 +18,23 @@ import { join, delimiter } from 'node:path'
 import { app, net, shell } from 'electron'
 import type {
   MobileFrpConfig,
+  MobileTunnelCheckItem,
+  MobileTunnelCheckResult,
   MobileTunnelLogin,
   MobileTunnelPhase,
   MobileTunnelProvider,
   MobileTunnelStatus
 } from '../../shared/agentMobile'
 
-type BinaryKind = 'sakurafrp' | 'frpc' | 'cloudflare' | 'devtunnel'
+type BinaryKind = 'sakurafrp' | 'ngrok' | 'frpc' | 'cloudflare' | 'devtunnel'
 
 export interface TunnelSavedConfig {
   provider?: MobileTunnelProvider
   customUrl?: string
   sakuraToken?: string
   sakuraTunnelId?: string
+  ngrokToken?: string
+  ngrokDomain?: string
   frp?: Partial<MobileFrpConfig>
   autoStart?: boolean
   devtunnelId?: string
@@ -39,8 +45,56 @@ interface TunnelServiceHooks {
   onDevTunnelId?: (id: string) => void
 }
 
-const VALID_PROVIDERS = new Set<MobileTunnelProvider>(['none', 'sakurafrp', 'custom', 'frp', 'cloudflare', 'devtunnel'])
+const VALID_PROVIDERS = new Set<MobileTunnelProvider>(['none', 'sakurafrp', 'ngrok', 'custom', 'frp', 'cloudflare', 'devtunnel'])
 const MIN_BINARY_BYTES = 100 * 1024
+
+function sanitizeNgrokDomain(raw: string): string {
+  const trimmed = raw.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim()
+  return trimmed
+}
+
+function ngrokArchiveUrl(): { url: string; ext: '.zip' | '.tgz' } {
+  const { platform, arch } = process
+  const base = 'https://bin.equinox.io/c/bNyj1mQVY4c/'
+  if (platform === 'win32') {
+    if (arch === 'arm64') return { url: `${base}ngrok-v3-stable-windows-arm64.zip`, ext: '.zip' }
+    if (arch === 'ia32') return { url: `${base}ngrok-v3-stable-windows-386.zip`, ext: '.zip' }
+    return { url: `${base}ngrok-v3-stable-windows-amd64.zip`, ext: '.zip' }
+  }
+  if (platform === 'darwin') {
+    return arch === 'arm64'
+      ? { url: `${base}ngrok-v3-stable-darwin-arm64.zip`, ext: '.zip' }
+      : { url: `${base}ngrok-v3-stable-darwin-amd64.zip`, ext: '.zip' }
+  }
+  return arch === 'arm64'
+    ? { url: `${base}ngrok-v3-stable-linux-arm64.tgz`, ext: '.tgz' }
+    : { url: `${base}ngrok-v3-stable-linux-amd64.tgz`, ext: '.tgz' }
+}
+
+function parseNgrokUrlFromLogs(text: string): string | undefined {
+  const lines = text.split(/\r?\n/)
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('{')) continue
+    try {
+      const obj = JSON.parse(trimmed) as { msg?: string; url?: string }
+      if (obj.msg === 'started tunnel' && typeof obj.url === 'string' && /^https:\/\//i.test(obj.url)) {
+        return normalizePublicUrl(obj.url)
+      }
+    } catch {
+      // ignore partial JSON line
+    }
+  }
+  const match = text.match(/"url"\s*:\s*"(https:\/\/[^"]+)"/i)
+  if (match?.[1]) {
+    try {
+      return normalizePublicUrl(match[1])
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
 
 const DEFAULT_FRP_CONFIG: MobileFrpConfig = {
   serverAddr: '',
@@ -136,24 +190,87 @@ function sakuraArchKey(): string {
   return 'linux_amd64'
 }
 
+const SAKURA_IGNORED_HOSTS = new Set([
+  'doc.natfrp.com',
+  'www.natfrp.com',
+  'natfrp.com',
+  'api.natfrp.com',
+  'openid.13a.com',
+  'nya.globalslb.net',
+  'github.com'
+])
+
+function toSakuraCandidateUrl(rawCandidate: string): string | undefined {
+  let raw = rawCandidate.trim().replace(/[),.;]+$/, '')
+  if (!raw) return undefined
+  if (/^tcp:\/\//i.test(raw)) {
+    raw = 'http://' + raw.slice(6)
+  } else if (!/^https?:\/\//i.test(raw)) {
+    raw = 'http://' + raw
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return undefined
+  }
+  const host = parsed.hostname.toLowerCase()
+  if (!host || SAKURA_IGNORED_HOSTS.has(host)) return undefined
+  // 排除带非根路径的帮助文档链接
+  if (parsed.pathname && parsed.pathname !== '/') return undefined
+  try {
+    return normalizePublicUrl(parsed.origin)
+  } catch {
+    return undefined
+  }
+}
+
 function parseSakuraFrpUrl(text: string): string | undefined {
-  const regex = />>\s*([^\s<>]+)\s*<</g
+  const clean = text.replace(/\x1b\[[0-9;]*m/g, '')
   let match: RegExpExecArray | null
-  while ((match = regex.exec(text)) !== null) {
-    let raw = match[1].trim()
-    if (!raw) continue
-    if (/^tcp:\/\//i.test(raw)) {
-      raw = 'http://' + raw.slice(6)
-    } else if (!/^https?:\/\//i.test(raw)) {
-      raw = 'http://' + raw
-    }
+
+  // 优先 1：匹配带连接/地址上下文的 >>...<<
+  const contextual = /(?:使用|Use|地址|连接)[:：\s]*>>\s*([^\s<>]+)\s*<</gi
+  while ((match = contextual.exec(clean)) !== null) {
+    const url = toSakuraCandidateUrl(match[1])
+    if (url) return url
+  }
+
+  // 优先 2：匹配任意带显式端口且非黑名单域名的 >>...<<
+  const genericAll = />>\s*([^\s<>]+)\s*<</g
+  while ((match = genericAll.exec(clean)) !== null) {
+    const url = toSakuraCandidateUrl(match[1])
+    if (!url) continue
     try {
-      return normalizePublicUrl(raw)
+      if (new URL(url).port) return url
     } catch {
-      // keep scanning
+      // skip invalid
     }
   }
+
+  // 优先 3：仅在明确出现隧道启动成功后，从其后日志提取非黑名单 >>...<<
+  const startedMatch = clean.match(/start proxy success|隧道[^\r\n]*启动成功/i)
+  if (!startedMatch || startedMatch.index === undefined) return undefined
+  const afterStarted = clean.slice(startedMatch.index)
+  const genericAfter = />>\s*([^\s<>]+)\s*<</g
+  while ((match = genericAfter.exec(afterStarted)) !== null) {
+    const url = toSakuraCandidateUrl(match[1])
+    if (url) return url
+  }
   return undefined
+}
+
+function tailSakuraLog(text: string, token: string): string {
+  let clean = text.replace(/\x1b\[[0-9;]*m/g, '')
+  if (token) {
+    clean = clean.split(token).join('***')
+  }
+  const lines = clean
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const tail = lines.slice(-2).join(' | ')
+  return tail.length > 220 ? tail.slice(-220) : tail
 }
 
 export function normalizePublicUrl(raw: string): string {
@@ -190,11 +307,13 @@ function binaryFileName(kind: BinaryKind): string {
   const base =
     kind === 'sakurafrp'
       ? 'sakura-frpc'
-      : kind === 'frpc'
-        ? 'frpc'
-        : kind === 'cloudflare'
-          ? 'cloudflared'
-          : 'devtunnel'
+      : kind === 'ngrok'
+        ? 'ngrok'
+        : kind === 'frpc'
+          ? 'frpc'
+          : kind === 'cloudflare'
+            ? 'cloudflared'
+            : 'devtunnel'
   return process.platform === 'win32' ? `${base}.exe` : base
 }
 
@@ -312,6 +431,8 @@ export class MobileTunnelService {
   private customUrl = ''
   private sakuraToken = ''
   private sakuraTunnelId = ''
+  private ngrokToken = ''
+  private ngrokDomain = ''
   private frp: MobileFrpConfig = { ...DEFAULT_FRP_CONFIG }
   private autoStart = false
   private devtunnelId = ''
@@ -320,6 +441,8 @@ export class MobileTunnelService {
   private devtunnelAccount = ''
   private devtunnelAuthCheckedAt = 0
   private devtunnelAuthPromise?: Promise<void>
+  private lastCheck?: MobileTunnelCheckResult
+  private checkInFlight?: Promise<MobileTunnelCheckResult>
   private login?: MobileTunnelLogin
   private installingProvider?: BinaryKind
   private child?: ChildProcess
@@ -351,6 +474,12 @@ export class MobileTunnelService {
     if (typeof saved.sakuraTunnelId === 'string') {
       this.sakuraTunnelId = saved.sakuraTunnelId.trim()
     }
+    if (typeof saved.ngrokToken === 'string') {
+      this.ngrokToken = saved.ngrokToken.trim()
+    }
+    if (typeof saved.ngrokDomain === 'string') {
+      this.ngrokDomain = sanitizeNgrokDomain(saved.ngrokDomain)
+    }
     if (saved.frp && typeof saved.frp === 'object') {
       this.frp = sanitizeFrpConfig(this.frp, saved.frp)
     }
@@ -367,6 +496,8 @@ export class MobileTunnelService {
     customUrl?: string
     sakuraToken?: string
     sakuraTunnelId?: string
+    ngrokToken?: string
+    ngrokDomain?: string
     frp: MobileFrpConfig
     autoStart: boolean
     devtunnelId?: string
@@ -376,6 +507,8 @@ export class MobileTunnelService {
       ...(this.customUrl ? { customUrl: this.customUrl } : {}),
       ...(this.sakuraToken ? { sakuraToken: this.sakuraToken } : {}),
       ...(this.sakuraTunnelId ? { sakuraTunnelId: this.sakuraTunnelId } : {}),
+      ...(this.ngrokToken ? { ngrokToken: this.ngrokToken } : {}),
+      ...(this.ngrokDomain ? { ngrokDomain: this.ngrokDomain } : {}),
       frp: { ...this.frp },
       autoStart: this.autoStart,
       ...(this.devtunnelId ? { devtunnelId: this.devtunnelId } : {})
@@ -406,18 +539,22 @@ export class MobileTunnelService {
       customUrl: this.customUrl,
       sakuraToken: this.sakuraToken,
       sakuraTunnelId: this.sakuraTunnelId,
+      ngrokToken: this.ngrokToken,
+      ngrokDomain: this.ngrokDomain,
       frp: { ...this.frp },
       autoStart: this.autoStart,
       error: this.error,
       note: this.note,
       binaries: {
         sakurafrp: Boolean(resolveBinary('sakurafrp')),
+        ngrok: Boolean(resolveBinary('ngrok')),
         frpc: Boolean(resolveBinary('frpc')),
         cloudflare: Boolean(resolveBinary('cloudflare')),
         devtunnel: Boolean(resolveBinary('devtunnel'))
       },
       devtunnelAccount: this.devtunnelAccount,
-      ...(this.login ? { login: { ...this.login } } : {})
+      ...(this.login ? { login: { ...this.login } } : {}),
+      ...(this.lastCheck ? { check: this.lastCheck } : {})
     }
   }
 
@@ -426,11 +563,14 @@ export class MobileTunnelService {
     customUrl?: string
     sakuraToken?: string
     sakuraTunnelId?: string
+    ngrokToken?: string
+    ngrokDomain?: string
     frp?: Partial<MobileFrpConfig>
     autoStart?: boolean
   }) {
-    if (VALID_PROVIDERS.has(input.provider)) {
+    if (VALID_PROVIDERS.has(input.provider) && input.provider !== this.provider) {
       this.provider = input.provider
+      this.lastCheck = undefined
     }
     if (typeof input.customUrl === 'string') {
       this.customUrl = input.customUrl.trim()
@@ -442,6 +582,12 @@ export class MobileTunnelService {
       )
       this.sakuraToken = parsed.token
       this.sakuraTunnelId = parsed.tunnelId
+    }
+    if (typeof input.ngrokToken === 'string') {
+      this.ngrokToken = input.ngrokToken.trim()
+    }
+    if (typeof input.ngrokDomain === 'string') {
+      this.ngrokDomain = sanitizeNgrokDomain(input.ngrokDomain)
     }
     if (input.frp) {
       this.frp = sanitizeFrpConfig(this.frp, input.frp)
@@ -457,6 +603,10 @@ export class MobileTunnelService {
     void shell.openExternal('https://www.natfrp.com/tunnel/')
   }
 
+  openNgrokDashboard() {
+    void shell.openExternal('https://dashboard.ngrok.com/get-started/your-authtoken')
+  }
+
   async install(kind: BinaryKind): Promise<void> {
     if (this.installingProvider) {
       throw Error('正在下载穿透工具，请稍候')
@@ -464,11 +614,13 @@ export class MobileTunnelService {
     const label =
       kind === 'sakurafrp'
         ? 'SakuraFrp (frpc)'
-        : kind === 'frpc'
-          ? 'FRP 客户端 (frpc)'
-          : kind === 'devtunnel'
-            ? 'devtunnel'
-            : 'cloudflared'
+        : kind === 'ngrok'
+          ? 'ngrok'
+          : kind === 'frpc'
+            ? 'FRP 客户端 (frpc)'
+            : kind === 'devtunnel'
+              ? 'devtunnel'
+              : 'cloudflared'
     if (resolveBinary(kind)) {
       this.note = `${label} 已就绪`
       this.error = ''
@@ -491,6 +643,8 @@ export class MobileTunnelService {
       mkdirSync(dir, { recursive: true })
       if (kind === 'frpc') {
         await this.installFrpcArchive(dir, target)
+      } else if (kind === 'ngrok') {
+        await this.installNgrokArchive(dir, target)
       } else {
         let url: string
         let expectedMd5 = ''
@@ -593,6 +747,40 @@ export class MobileTunnelService {
       const found = findFileRecursive(extractDir, frpcName)
       if (!found || statSync(found).size < MIN_BINARY_BYTES) {
         throw Error(`解压后未找到有效的 ${frpcName}`)
+      }
+      copyFileSync(found, target)
+      if (process.platform !== 'win32') {
+        chmodSync(target, 0o755)
+      }
+    } finally {
+      try { rmSync(archivePath, { force: true }) } catch { /* ignore */ }
+      try { rmSync(extractDir, { recursive: true, force: true }) } catch { /* ignore */ }
+    }
+  }
+
+  private async installNgrokArchive(dir: string, target: string): Promise<void> {
+    const { url, ext } = ngrokArchiveUrl()
+    const archivePath = join(dir, `ngrok-download-${Date.now()}${ext}`)
+    const extractDir = join(dir, `ngrok-extract-${Date.now()}`)
+    try {
+      const dlRes = await net.fetch(url, { redirect: 'follow' })
+      if (!dlRes.ok) {
+        throw Error(`下载 ngrok 压缩包失败（HTTP ${dlRes.status}）`)
+      }
+      const buffer = Buffer.from(await dlRes.arrayBuffer())
+      if (buffer.byteLength < MIN_BINARY_BYTES) {
+        throw Error('下载的 ngrok 压缩包不完整，请重试')
+      }
+      writeFileSync(archivePath, buffer)
+      mkdirSync(extractDir, { recursive: true })
+      const tarRes = await runExec('tar', ['-xf', archivePath, '-C', extractDir], 30_000)
+      if (!tarRes.ok) {
+        throw Error(`解压 ngrok 压缩包失败：${tarRes.error || tarRes.output}`)
+      }
+      const ngrokName = binaryFileName('ngrok')
+      const found = findFileRecursive(extractDir, ngrokName)
+      if (!found || statSync(found).size < MIN_BINARY_BYTES) {
+        throw Error(`解压后未找到有效的 ${ngrokName}`)
       }
       copyFileSync(found, target)
       if (process.platform !== 'win32') {
@@ -761,6 +949,8 @@ export class MobileTunnelService {
       customUrl?: string
       sakuraToken?: string
       sakuraTunnelId?: string
+      ngrokToken?: string
+      ngrokDomain?: string
       frp?: Partial<MobileFrpConfig>
     }
   ): Promise<string> {
@@ -778,10 +968,17 @@ export class MobileTunnelService {
       this.sakuraToken = parsed.token
       this.sakuraTunnelId = parsed.tunnelId
     }
+    if (typeof override?.ngrokToken === 'string') {
+      this.ngrokToken = override.ngrokToken.trim()
+    }
+    if (typeof override?.ngrokDomain === 'string') {
+      this.ngrokDomain = sanitizeNgrokDomain(override.ngrokDomain)
+    }
     if (override?.frp) {
       this.frp = sanitizeFrpConfig(this.frp, override.frp)
     }
     this.stopProcess()
+    this.lastCheck = undefined
 
     if (this.provider === 'none') {
       this.phase = 'idle'
@@ -794,6 +991,10 @@ export class MobileTunnelService {
 
     if (this.provider === 'sakurafrp') {
       return this.startSakuraFrp()
+    }
+
+    if (this.provider === 'ngrok') {
+      return this.startNgrok(port)
     }
 
     if (this.provider === 'frp') {
@@ -825,6 +1026,137 @@ export class MobileTunnelService {
     }
 
     return this.startDevTunnel(port, hostId)
+  }
+
+  private async startNgrok(localPort: number): Promise<string> {
+    const bin = resolveBinary('ngrok')
+    if (!bin) {
+      const msg = '未安装 ngrok，请先点击「一键下载 ngrok」'
+      this.phase = 'error'
+      this.error = msg
+      this.note = ''
+      this.emit()
+      throw Error(msg)
+    }
+
+    const token = this.ngrokToken.trim()
+    const domain = sanitizeNgrokDomain(this.ngrokDomain)
+    this.ngrokToken = token
+    this.ngrokDomain = domain
+
+    if (domain && !/^[a-zA-Z0-9.-]+$/.test(domain)) {
+      const msg = 'ngrok 固定域名格式无效（只需填写域名，如 xxx.ngrok-free.app）'
+      this.phase = 'error'
+      this.error = msg
+      this.note = ''
+      this.emit()
+      throw Error(msg)
+    }
+
+    const args = ['http', `http://127.0.0.1:${localPort}`, '--log=stdout', '--log-format=json']
+    if (domain) {
+      args.push(`--domain=${domain}`)
+    }
+
+    this.phase = 'starting'
+    this.publicUrl = ''
+    this.error = ''
+    this.note = '正在连接 ngrok 穿透节点…'
+    this.emit()
+
+    return new Promise<string>((resolve, reject) => {
+      let settled = false
+      let outputBuffer = ''
+
+      const settleOk = (url: string) => {
+        if (settled) return
+        settled = true
+        clearTimeout(this.startTimer)
+        this.publicUrl = url
+        this.phase = 'running'
+        this.error = ''
+        this.note = domain ? 'ngrok 固定域名穿透已就绪' : 'ngrok 临时穿透已就绪（重启后会更换域名）'
+        this.emit()
+        resolve(url)
+      }
+
+      const settleErr = (msg: string) => {
+        if (settled) return
+        settled = true
+        clearTimeout(this.startTimer)
+        this.publicUrl = ''
+        this.phase = 'error'
+        this.note = ''
+        this.error = msg
+        this.emit()
+        reject(Error(msg))
+      }
+
+      const mapNgrokError = (text: string): string => {
+        const tail = tailSakuraLog(text, token)
+        const suffix = tail ? `（${tail}）` : ''
+        if (/ERR_NGROK_4018|authtoken is required|missing authtoken/i.test(text)) {
+          return `请先填写 ngrok Authtoken 后再开启穿透${suffix}`
+        }
+        if (/ERR_NGROK_105|ERR_NGROK_107|authentication failed|invalid authtoken/i.test(text)) {
+          return `ngrok Authtoken 无效，请在 ngrok 控制台重新复制${suffix}`
+        }
+        if (/ERR_NGROK_3200|already bound|endpoint is already online/i.test(text)) {
+          return `该 ngrok 域名已被占用，请关闭其他 ngrok 进程或更换域名${suffix}`
+        }
+        if (/ERR_NGROK_108|simultaneous ngrok agent/i.test(text)) {
+          return `ngrok 免费版同时只允许 1 个客户端在线，请先关闭其他 ngrok 进程${suffix}`
+        }
+        return `ngrok 提前退出，请检查网络、Authtoken 与域名配置${suffix}`
+      }
+
+      const env = token ? { ...process.env, NGROK_AUTHTOKEN: token } : process.env
+      const proc = spawn(bin, args, { windowsHide: true, shell: false, env })
+      this.child = proc
+      this.stoppingProcess = false
+
+      this.startTimer = setTimeout(() => {
+        if (!settled) {
+          this.stoppingProcess = true
+          killChild(proc)
+          if (this.child === proc) this.child = undefined
+          const tail = tailSakuraLog(outputBuffer, token)
+          settleErr(`获取 ngrok 公网地址超时，请检查网络或代理设置${tail ? `（${tail}）` : ''}`)
+        }
+      }, 30_000)
+
+      const onData = (chunk: Buffer) => {
+        outputBuffer += chunk.toString('utf8')
+        const url = parseNgrokUrlFromLogs(outputBuffer)
+        if (url) settleOk(url)
+      }
+
+      proc.stdout?.on('data', onData)
+      proc.stderr?.on('data', onData)
+
+      proc.on('error', (err) => {
+        if (this.child === proc) this.child = undefined
+        settleErr(`启动 ngrok 失败：${err.message}`)
+      })
+
+      proc.on('close', () => {
+        if (this.child === proc) this.child = undefined
+        clearTimeout(this.startTimer)
+        if (this.stoppingProcess) {
+          this.stoppingProcess = false
+          return
+        }
+        if (!settled) {
+          settleErr(mapNgrokError(outputBuffer))
+        } else if (this.phase === 'running') {
+          this.phase = 'error'
+          this.publicUrl = ''
+          this.note = ''
+          this.error = 'ngrok 穿透进程已意外退出，请重新开启'
+          this.emit()
+        }
+      })
+    })
   }
 
   private async startFrp(localPort: number): Promise<string> {
@@ -1058,22 +1390,27 @@ export class MobileTunnelService {
       }
 
       const mapSakuraError = (text: string): string => {
+        const tail = tailSakuraLog(text, token)
+        const suffix = tail ? `（${tail}）` : ''
+        if (/已被占用|已在其他|already exists|proxy.*exists|duplicate/i.test(text)) {
+          return `该隧道已被其他客户端（如 SakuraFrp 官方启动器）占用，请先关闭官方启动器里的该隧道${suffix}`
+        }
         if (/访问密钥|invalid token|unauthorized|401|403/i.test(text)) {
-          return 'SakuraFrp 访问密钥（Token）无效或已重置，请核对后重试'
+          return `SakuraFrp 访问密钥（Token）无效或已重置，请核对后重试${suffix}`
         }
         if (/找不到隧道|隧道不存在|no such tunnel|404/i.test(text)) {
-          return '找不到该隧道 ID，请确认隧道已创建且属于当前账号'
+          return `找不到该隧道 ID，请确认隧道已创建且属于当前账号${suffix}`
         }
         if (/实名|real[- ]?name/i.test(text)) {
-          return '该节点需要完成 SakuraFrp 实名认证后才能启动'
+          return `该节点需要完成 SakuraFrp 实名认证后才能启动${suffix}`
         }
         if (/login to server failed|connect to server failed/i.test(text)) {
-          return '连接 SakuraFrp 节点失败，请检查网络或更换节点'
+          return `连接 SakuraFrp 节点失败，请检查网络或更换节点${suffix}`
         }
         if (/start error|port already used|already in use/i.test(text)) {
-          return '隧道启动失败，请确认该隧道未被其他客户端占用'
+          return `隧道启动失败，请确认该隧道未被其他客户端占用${suffix}`
         }
-        return 'SakuraFrp 提前退出，请核对访问密钥与隧道 ID 后重试'
+        return `SakuraFrp 提前退出，请核对访问密钥与隧道 ID 后重试${suffix}`
       }
 
       const proc = spawn(bin, ['-f', `${token}:${tunnelId}`], {
@@ -1088,7 +1425,8 @@ export class MobileTunnelService {
           this.stoppingProcess = true
           killChild(proc)
           if (this.child === proc) this.child = undefined
-          settleErr('获取 SakuraFrp 公网地址超时，请确认隧道状态与网络正常')
+          const tail = tailSakuraLog(outputBuffer, token)
+          settleErr(`获取 SakuraFrp 公网地址超时，请确认隧道状态与网络正常${tail ? `（${tail}）` : ''}`)
         }
       }, 30_000)
 
@@ -1414,6 +1752,352 @@ export class MobileTunnelService {
     }
   }
 
+  private isProcessAlive(): boolean {
+    if (this.provider === 'custom') {
+      return this.phase === 'running' && Boolean(this.publicUrl)
+    }
+    return (
+      this.phase === 'running' &&
+      Boolean(this.child) &&
+      this.child?.exitCode === null &&
+      !this.child?.killed
+    )
+  }
+
+  private extractErrorSnippet(rawBody: string): string {
+    if (!rawBody) return ''
+    const cleaned = rawBody
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!cleaned) return ''
+    return cleaned.length > 120 ? cleaned.slice(0, 120) + '…' : cleaned
+  }
+
+  private directFetchPing(
+    url: string,
+    timeoutMs: number
+  ): Promise<{ status: number; bodyText: string; latencyMs: number }> {
+    return new Promise((resolve, reject) => {
+      const parsed = new URL(url)
+      const isHttps = parsed.protocol === 'https:'
+      const reqFn = isHttps ? httpsRequest : httpRequest
+      const startedAt = Date.now()
+      let settled = false
+
+      const req = reqFn(
+        {
+          hostname: parsed.hostname,
+          port: parsed.port || (isHttps ? 443 : 80),
+          path: parsed.pathname + parsed.search,
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'Cache-Control': 'no-store',
+            'X-Tunnel-Skip-AntiPhishing-Page': 'true',
+            'ngrok-skip-browser-warning': 'true'
+          },
+          timeout: timeoutMs
+        },
+        (res) => {
+          const chunks: Buffer[] = []
+          let size = 0
+          res.on('data', (chunk: Buffer) => {
+            if (size < 65536) {
+              chunks.push(chunk)
+              size += chunk.byteLength
+            }
+          })
+          res.on('end', () => {
+            if (settled) return
+            settled = true
+            resolve({
+              status: res.statusCode ?? 0,
+              bodyText: Buffer.concat(chunks).toString('utf8'),
+              latencyMs: Date.now() - startedAt
+            })
+          })
+        }
+      )
+
+      req.on('timeout', () => {
+        if (settled) return
+        settled = true
+        req.destroy()
+        reject(new Error('ABORT_TIMEOUT'))
+      })
+
+      req.on('error', (err) => {
+        if (settled) return
+        settled = true
+        reject(err)
+      })
+
+      req.end()
+    })
+  }
+
+  private async probePing(
+    baseUrl: string,
+    expectedHostId: string,
+    timeoutMs: number,
+    direct = false
+  ): Promise<{ ok: boolean; detail: string; status?: number; latencyMs?: number }> {
+    const controller = new AbortController()
+    const timer = direct ? undefined : setTimeout(() => controller.abort(), timeoutMs)
+    const startedAt = Date.now()
+    const pingUrl = `${baseUrl}/api/ping`
+    try {
+      let status: number
+      let bodyText: string
+      let latencyMs: number
+
+      if (direct) {
+        const directRes = await this.directFetchPing(pingUrl, timeoutMs)
+        status = directRes.status
+        bodyText = directRes.bodyText
+        latencyMs = directRes.latencyMs
+      } else {
+        const res = await net.fetch(pingUrl, {
+          method: 'GET',
+          cache: 'no-store',
+          headers: {
+            Accept: 'application/json',
+            'X-Tunnel-Skip-AntiPhishing-Page': 'true',
+            'ngrok-skip-browser-warning': 'true'
+          },
+          signal: controller.signal
+        })
+        latencyMs = Date.now() - startedAt
+        status = res.status
+        bodyText = await res.text()
+      }
+
+      if (status < 200 || status >= 300) {
+        const snippet = this.extractErrorSnippet(bodyText)
+        if (status === 404) {
+          return {
+            ok: false,
+            status,
+            latencyMs,
+            detail: `HTTP 404（地址可达，但未命中本机摸鱼服务${snippet ? `：${snippet}` : ''}）`
+          }
+        }
+        if (status === 501) {
+          return {
+            ok: false,
+            status,
+            latencyMs,
+            detail: `HTTP 501（被穿透节点或中间代理拦截${snippet ? `：${snippet}` : ''}）`
+          }
+        }
+        if (status === 502 || status === 503 || status === 504) {
+          return {
+            ok: false,
+            status,
+            latencyMs,
+            detail: `HTTP ${status}（穿透网关无法连接本机 127.0.0.1:9527）`
+          }
+        }
+        return {
+          ok: false,
+          status,
+          latencyMs,
+          detail: `HTTP ${status}（响应异常${snippet ? `：${snippet}` : ''}）`
+        }
+      }
+      let data: Record<string, unknown> | undefined
+      try {
+        data = JSON.parse(bodyText) as Record<string, unknown>
+      } catch {
+        return { ok: false, status, latencyMs, detail: '返回内容不是 JSON（可能映射到了其他服务或被验证页拦截）' }
+      }
+      if (data?.ok !== true || data?.app !== 'moyu-agent') {
+        return { ok: false, status, latencyMs, detail: '目标地址不是 Moyu Agent 服务' }
+      }
+      if (expectedHostId && typeof data.hostId === 'string' && data.hostId !== expectedHostId) {
+        return { ok: false, status, latencyMs, detail: '连接到了其他电脑的 Moyu 服务，请检查隧道/端口配置' }
+      }
+      return { ok: true, status, latencyMs, detail: `连通正常（${latencyMs}ms）` }
+    } catch (err) {
+      const latencyMs = Date.now() - startedAt
+      const msg = err instanceof Error ? err.message : String(err)
+      if (/abort/i.test(msg)) {
+        return { ok: false, detail: `请求超时（>${Math.round(timeoutMs / 1000)}s）` }
+      }
+      return { ok: false, latencyMs, detail: `无法访问：${msg || '网络异常'}` }
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  private hintForProvider(status?: number): string {
+    if (this.provider === 'sakurafrp') {
+      if (status === 501) {
+        return '检测到 HTTP 501：当前 SakuraFrp 节点可能拦截了未备案的 HTTP 流量。请在编辑隧道右上角点「迁移隧道」，切换至香港 / 日本 / 新加坡等非大陆节点后重试。'
+      }
+      return '请检查 SakuraFrp 隧道本地 IP/端口是否为 127.0.0.1:9527，且隧道节点在线。'
+    }
+    if (this.provider === 'ngrok') {
+      return '请检查本机与 ngrok 节点的网络连通性（国内网络可能需要系统代理），以及 Authtoken / 固定域名是否有效。'
+    }
+    if (this.provider === 'frp') {
+      return '请检查云服务器安全组/防火墙是否放行远程映射端口，以及 frps 是否正常运行。'
+    }
+    if (this.provider === 'custom') {
+      return '请检查公网服务器/路由器端口映射与反向代理是否指向 127.0.0.1:9527（若在同一局域网，部分路由器不支持 NAT 回环，建议用手机 4G/5G 复测）。'
+    }
+    if (this.provider === 'devtunnel') {
+      return '请检查本机与 Microsoft Dev Tunnels 节点的网络连通性，或重新登录 GitHub 后再试。'
+    }
+    if (this.provider === 'cloudflare') {
+      return '请检查本机与 Cloudflare 穿透节点的网络连通性，或重启穿透更换临时域名。'
+    }
+    return ''
+  }
+
+  checkConnectivity(ctx: {
+    serverRunning: boolean
+    localUrl: string
+    loopbackRunning: boolean
+    expectedHostId: string
+  }): Promise<MobileTunnelCheckResult> {
+    if (this.checkInFlight) return this.checkInFlight
+
+    const targetUrl = this.phase === 'running' ? this.publicUrl : ''
+    this.lastCheck = {
+      ok: false,
+      checking: true,
+      checkedAt: Date.now(),
+      targetUrl,
+      summary: '正在检测穿透状态与公网连通性…',
+      items: []
+    }
+    this.emit()
+
+    const run = async (): Promise<MobileTunnelCheckResult> => {
+      const items: MobileTunnelCheckItem[] = []
+
+      // 1. 本地服务检测
+      if (!ctx.serverRunning) {
+        items.push({
+          key: 'local',
+          label: '本地服务（9527）',
+          ok: false,
+          detail: '手机访问服务尚未开启'
+        })
+      } else {
+        const probeTarget = ctx.loopbackRunning ? 'http://127.0.0.1:9527' : ctx.localUrl
+        const localRes = await this.probePing(probeTarget, ctx.expectedHostId, 3000, true)
+        items.push({
+          key: 'local',
+          label: '本地服务（9527）',
+          ok: localRes.ok,
+          detail: localRes.ok
+            ? (ctx.loopbackRunning ? `正常，已启用 127.0.0.1:9527 回环（${localRes.latencyMs}ms）` : localRes.detail)
+            : localRes.detail,
+          latencyMs: localRes.latencyMs
+        })
+      }
+
+      // 2. 穿透进程 / 状态检测
+      const alive = this.isProcessAlive()
+      let processDetail = '尚未开启公网穿透'
+      if (this.phase === 'installing') {
+        processDetail = '正在下载穿透工具'
+      } else if (this.phase === 'starting') {
+        processDetail = '正在连接穿透节点'
+      } else if (this.phase === 'error') {
+        processDetail = this.error || '穿透启动异常'
+      } else if (this.phase === 'running') {
+        if (this.provider === 'custom') {
+          processDetail = '已应用自定义公网地址'
+        } else if (alive && this.child?.pid) {
+          processDetail = `运行中（PID ${this.child.pid}）`
+        } else if (alive) {
+          processDetail = '运行中'
+        } else {
+          processDetail = '穿透进程已退出'
+        }
+      }
+      items.push({
+        key: 'process',
+        label: '穿透状态与进程',
+        ok: alive,
+        detail: processDetail
+      })
+
+      // 3. 公网地址端到端连通性检测
+      let publicLatencyMs: number | undefined
+      let hint: string | undefined
+      if (!ctx.serverRunning) {
+        items.push({
+          key: 'public',
+          label: '公网地址连通性',
+          ok: false,
+          detail: '请先开启「手机访问」服务'
+        })
+      } else if (!this.publicUrl || !alive) {
+        items.push({
+          key: 'public',
+          label: '公网地址连通性',
+          ok: false,
+          detail: '未开启公网穿透，暂无可检测的公网地址'
+        })
+      } else {
+        const useDirect =
+          this.provider === 'sakurafrp' ||
+          this.provider === 'frp' ||
+          this.provider === 'custom'
+        const pubRes = await this.probePing(this.publicUrl, ctx.expectedHostId, 8000, useDirect)
+        publicLatencyMs = pubRes.latencyMs
+        items.push({
+          key: 'public',
+          label: '公网地址连通性',
+          ok: pubRes.ok,
+          detail: pubRes.detail,
+          latencyMs: pubRes.latencyMs
+        })
+        if (!pubRes.ok) {
+          hint = this.hintForProvider(pubRes.status)
+        }
+      }
+
+      const ok = items.every((i) => i.ok)
+      let summary = '内网穿透已开启，公网可正常访问'
+      if (!ok) {
+        if (!ctx.serverRunning) {
+          summary = '手机访问服务未开启，穿透未生效'
+        } else if (!alive) {
+          summary = '公网穿透未开启或已中断'
+        } else {
+          summary = '穿透进程已开启，但公网地址暂不可达'
+        }
+      }
+
+      const result: MobileTunnelCheckResult = {
+        ok,
+        checking: false,
+        checkedAt: Date.now(),
+        targetUrl: this.publicUrl,
+        ...(publicLatencyMs !== undefined ? { latencyMs: publicLatencyMs } : {}),
+        summary,
+        ...(hint ? { hint } : {}),
+        items
+      }
+      this.lastCheck = result
+      this.emit()
+      return result
+    }
+
+    this.checkInFlight = run().finally(() => {
+      this.checkInFlight = undefined
+    })
+    return this.checkInFlight
+  }
+
   stop() {
     this.stopProcess()
     this.cancelDevTunnelLogin()
@@ -1422,6 +2106,7 @@ export class MobileTunnelService {
     this.note = ''
     this.error = ''
     this.login = undefined
+    this.lastCheck = undefined
     this.emit()
   }
 }

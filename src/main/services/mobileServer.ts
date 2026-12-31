@@ -60,6 +60,8 @@ interface PersistedMobileStore {
     customUrl?: string
     sakuraToken?: string
     sakuraTunnelId?: string
+    ngrokToken?: string
+    ngrokDomain?: string
     frp?: MobileFrpConfig
     autoStart?: boolean
     devtunnelId?: string
@@ -131,6 +133,7 @@ export class MobileServer {
   private pairFailures = 0
   private expires = 0
   private heartbeat?: ReturnType<typeof setInterval>
+  private tunnelCheckTimer?: ReturnType<typeof setTimeout>
   private ideaUnsub?: () => void
   private ideaAiRequests = new Map<string, Set<string>>()
   private readonly tunnel = new MobileTunnelService({
@@ -157,7 +160,30 @@ export class MobileServer {
     return out
   }
 
-  private isAllowedHost(reqHost: string | undefined, address: string, isLoopback: boolean): boolean {
+  private checkTunnelConnectivity() {
+    return this.tunnel.checkConnectivity({
+      serverRunning: Boolean(this.server),
+      localUrl: this.url,
+      loopbackRunning: Boolean(this.loopbackServer),
+      expectedHostId: this.hostId
+    })
+  }
+
+  private scheduleAutoTunnelCheck() {
+    clearTimeout(this.tunnelCheckTimer)
+    this.tunnelCheckTimer = setTimeout(() => {
+      this.tunnelCheckTimer = undefined
+      if (!this.server || this.tunnel.currentPhase !== 'running') return
+      void this.checkTunnelConnectivity()
+    }, 800)
+  }
+
+  private isAllowedHost(
+    reqHost: string | undefined,
+    address: string,
+    isLoopback: boolean,
+    reqUrl?: string
+  ): boolean {
     if (!reqHost) return false
     if (reqHost === address) return true
     const publicUrl = this.getPublicUrl()
@@ -168,7 +194,10 @@ export class MobileServer {
         // ignore invalid url
       }
     }
-    if (isLoopback && (publicUrl || this.tunnel.currentPhase === 'starting')) {
+    if (
+      isLoopback &&
+      (publicUrl || this.tunnel.currentPhase === 'starting' || reqUrl === '/api/ping')
+    ) {
       if (reqHost === '127.0.0.1:9527' || reqHost === 'localhost:9527') return true
     }
     return false
@@ -209,7 +238,7 @@ export class MobileServer {
     try {
       await this.start(host)
       if (this.tunnel.shouldAutoStart) {
-        void this.tunnel.start(9527, this.hostId).catch(() => {})
+        void this.tunnel.start(9527, this.hostId).then(() => this.scheduleAutoTunnelCheck()).catch(() => {})
       }
       return true
     } catch {
@@ -361,7 +390,7 @@ export class MobileServer {
       this.saveStore()
       await this.start(command.host)
       if (this.tunnel.shouldAutoStart) {
-        void this.tunnel.start(9527, this.hostId).catch(() => {})
+        void this.tunnel.start(9527, this.hostId).then(() => this.scheduleAutoTunnelCheck()).catch(() => {})
       }
     }
     if (command.action === 'stop') this.stop()
@@ -371,6 +400,8 @@ export class MobileServer {
         customUrl: command.customUrl,
         sakuraToken: command.sakuraToken,
         sakuraTunnelId: command.sakuraTunnelId,
+        ngrokToken: command.ngrokToken,
+        ngrokDomain: command.ngrokDomain,
         frp: command.frp,
         autoStart: command.autoStart
       })
@@ -391,6 +422,9 @@ export class MobileServer {
     if (command.action === 'tunnel-open-sakura') {
       this.tunnel.openSakuraPanel()
     }
+    if (command.action === 'tunnel-open-ngrok') {
+      this.tunnel.openNgrokDashboard()
+    }
     if (command.action === 'tunnel-start') {
       if (!this.server) throw Error('请先开启手机访问服务')
       await this.tunnel.start(9527, this.hostId, {
@@ -398,12 +432,20 @@ export class MobileServer {
         customUrl: command.customUrl,
         sakuraToken: command.sakuraToken,
         sakuraTunnelId: command.sakuraTunnelId,
+        ngrokToken: command.ngrokToken,
+        ngrokDomain: command.ngrokDomain,
         frp: command.frp
       })
       this.saveStore()
+      this.scheduleAutoTunnelCheck()
     }
     if (command.action === 'tunnel-stop') {
+      clearTimeout(this.tunnelCheckTimer)
+      this.tunnelCheckTimer = undefined
       this.tunnel.stop()
+    }
+    if (command.action === 'tunnel-check') {
+      await this.checkTunnelConnectivity()
     }
     if (this.url && (command.action === 'refresh' || command.action === 'start')) {
       this.issuePair()
@@ -479,6 +521,8 @@ export class MobileServer {
 
   stop() {
     clearInterval(this.heartbeat)
+    clearTimeout(this.tunnelCheckTimer)
+    this.tunnelCheckTimer = undefined
     this.tunnel.stop()
     this.ideaUnsub?.()
     this.ideaUnsub = undefined
@@ -511,7 +555,7 @@ export class MobileServer {
     ])
     const address = host + ':9527'
     const handleHttp = (req: IncomingMessage, res: ServerResponse, isLoopback: boolean) => {
-      if (!this.isAllowedHost(req.headers.host, address, isLoopback)) {
+      if (!this.isAllowedHost(req.headers.host, address, isLoopback, req.url)) {
         res.writeHead(404).end()
         return
       }
@@ -519,7 +563,7 @@ export class MobileServer {
         const corsHeaders = {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Accept, X-Tunnel-Skip-AntiPhishing-Page',
+          'Access-Control-Allow-Headers': 'Content-Type, Accept, X-Tunnel-Skip-AntiPhishing-Page, ngrok-skip-browser-warning',
           'Cache-Control': 'no-store'
         }
         if (req.method === 'OPTIONS') {

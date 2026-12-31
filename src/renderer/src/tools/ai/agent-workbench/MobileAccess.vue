@@ -33,6 +33,11 @@ const sakuraToken = ref('')
 const sakuraTunnelId = ref('')
 const sakuraDirty = ref(false)
 
+// ngrok state
+const ngrokToken = ref('')
+const ngrokDomain = ref('')
+const ngrokDirty = ref(false)
+
 // Custom public IP / domain state
 const customProtocol = ref<'http' | 'https'>('http')
 const customHost = ref('')
@@ -48,6 +53,34 @@ const frpPublicUrl = ref('')
 const frpDirty = ref(false)
 
 const configSavedNotice = ref('')
+
+const tunnelCheck = computed(() => status.value?.tunnel.check)
+const tunnelChecking = computed(() => Boolean(tunnelCheck.value?.checking))
+
+const tunnelCheckBadgeLabel = computed(() => {
+  const c = tunnelCheck.value
+  if (!c) return ''
+  if (c.checking) return '检测中…'
+  if (c.ok) return c.latencyMs !== undefined ? `公网可达 · ${c.latencyMs}ms` : '公网可达'
+  return '公网不可达'
+})
+
+const tunnelCheckBadgeClass = computed(() => {
+  const c = tunnelCheck.value
+  if (!c) return ''
+  if (c.checking) return 'pending'
+  return c.ok ? 'online' : 'expired'
+})
+
+function formatCheckTime(ts: number) {
+  if (!ts) return ''
+  if (Date.now() - ts < 5000) return '刚刚'
+  return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+function checkTunnel() {
+  void control({ action: 'tunnel-check' })
+}
 
 const isIpOrLocalhost = (hostname: string) =>
   hostname === 'localhost' || /^(\d{1,3}\.){3}\d{1,3}$/.test(hostname)
@@ -215,6 +248,10 @@ function syncTunnelFormFromStatus(s: MobileStatus, force = false) {
     sakuraToken.value = s.tunnel.sakuraToken
     sakuraTunnelId.value = s.tunnel.sakuraTunnelId
   }
+  if (force || !ngrokDirty.value) {
+    ngrokToken.value = s.tunnel.ngrokToken
+    ngrokDomain.value = s.tunnel.ngrokDomain
+  }
   if (force || !frpDirty.value) {
     frpServerAddr.value = s.tunnel.frp.serverAddr
     frpServerPort.value = String(s.tunnel.frp.serverPort || 7000)
@@ -279,6 +316,8 @@ function buildConfigCommand(provider = activeTunnelProvider.value, autoStart?: b
     customUrl: composedCustomUrl.value,
     sakuraToken: sakuraToken.value,
     sakuraTunnelId: sakuraTunnelId.value,
+    ngrokToken: ngrokToken.value,
+    ngrokDomain: ngrokDomain.value,
     frp: composedFrpPayload.value,
     ...(autoStart !== undefined ? { autoStart } : {})
   }
@@ -319,16 +358,29 @@ async function saveTunnelConfig() {
   await control(buildConfigCommand())
   customUrlDirty.value = false
   sakuraDirty.value = false
+  ngrokDirty.value = false
   frpDirty.value = false
   flashSavedNotice('已保存穿透配置')
 }
 
-function installTunnelBinary(provider: 'sakurafrp' | 'frpc' | 'cloudflare' | 'devtunnel') {
+function installTunnelBinary(provider: 'sakurafrp' | 'ngrok' | 'frpc' | 'cloudflare' | 'devtunnel') {
   void control({ action: 'tunnel-install', provider })
 }
 
 function openSakuraPanel() {
   void control({ action: 'tunnel-open-sakura' })
+}
+
+function openNgrokDashboard() {
+  void control({ action: 'tunnel-open-ngrok' })
+}
+
+function onNgrokDomainInput() {
+  ngrokDirty.value = true
+  const raw = ngrokDomain.value.trim()
+  if (/^https?:\/\//i.test(raw) || raw.includes('/')) {
+    ngrokDomain.value = raw.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim()
+  }
 }
 
 function onSakuraTokenInput() {
@@ -376,6 +428,7 @@ async function startTunnel() {
   }
   if (provider === 'custom') customUrlDirty.value = false
   if (provider === 'sakurafrp') sakuraDirty.value = false
+  if (provider === 'ngrok') ngrokDirty.value = false
   if (provider === 'frp') frpDirty.value = false
   await control({
     action: 'tunnel-start',
@@ -383,6 +436,8 @@ async function startTunnel() {
     customUrl: provider === 'custom' ? composedCustomUrl.value : undefined,
     sakuraToken: provider === 'sakurafrp' ? sakuraToken.value : undefined,
     sakuraTunnelId: provider === 'sakurafrp' ? sakuraTunnelId.value : undefined,
+    ngrokToken: provider === 'ngrok' ? ngrokToken.value : undefined,
+    ngrokDomain: provider === 'ngrok' ? ngrokDomain.value : undefined,
     frp: provider === 'frp' ? composedFrpPayload.value : undefined
   })
   qrSource.value = 'auto'
@@ -488,7 +543,13 @@ onUnmounted(() => clearInterval(timer))
       <div v-if="status.publicUrl" class="tunnel-public-bar">
         <span class="device-status-pill online">公网地址</span>
         <strong>{{ status.publicUrl }}</strong>
+        <span v-if="tunnelCheck" class="device-status-pill" :class="tunnelCheckBadgeClass">
+          {{ tunnelCheckBadgeLabel }}
+        </span>
         <button type="button" @click="copyText(status.publicUrl, 'publicUrl')">{{ copiedPublicUrl ? '已复制' : '复制公网地址' }}</button>
+        <button type="button" :disabled="busy || tunnelChecking" @click="checkTunnel">
+          {{ tunnelChecking ? '检测中…' : '检测连通性' }}
+        </button>
       </div>
       <p>主机名 · {{ status.hostName }} · 已共享 {{ spaces.length ? props.spaces.filter(s => spaces.includes(s.id)).map(s => s.name).join('、') : '全部工作空间（含后续新建）' }}</p>
       <label class="row mobile-auto-row">
@@ -541,10 +602,15 @@ onUnmounted(() => clearInterval(timer))
           <strong>内网穿透与公网访问配置</strong>
           <span class="device-status-pill" :class="tunnelPhaseClass">{{ tunnelPhaseLabel }}</span>
         </div>
-        <label class="row mobile-auto-row">
-          <input type="checkbox" :checked="status.tunnel.autoStart" :disabled="busy" @change="toggleTunnelAutoStart">
-          <span>随服务自动开启</span>
-        </label>
+        <div class="row">
+          <button type="button" :disabled="busy || tunnelChecking" @click="checkTunnel">
+            {{ tunnelChecking ? '检测中…' : '检测穿透状态' }}
+          </button>
+          <label class="row mobile-auto-row">
+            <input type="checkbox" :checked="status.tunnel.autoStart" :disabled="busy" @change="toggleTunnelAutoStart">
+            <span>随服务自动开启</span>
+          </label>
+        </div>
       </div>
 
       <div class="tunnel-tabs">
@@ -555,6 +621,14 @@ onUnmounted(() => clearInterval(timer))
           @click="selectTunnelProvider('sakurafrp')"
         >
           SakuraFrp（国内推荐）
+        </button>
+        <button
+          type="button"
+          :class="{ active: activeTunnelProvider === 'ngrok' }"
+          :disabled="tunnelBusy || status.tunnel.phase === 'running'"
+          @click="selectTunnelProvider('ngrok')"
+        >
+          ngrok（免费固定 HTTPS）
         </button>
         <button
           type="button"
@@ -640,7 +714,56 @@ onUnmounted(() => clearInterval(timer))
         </template>
       </template>
 
-      <!-- 2. 服务器公网 IP / 域名 -->
+      <!-- 2. ngrok -->
+      <template v-else-if="activeTunnelProvider === 'ngrok'">
+        <template v-if="!status.tunnel.binaries.ngrok">
+          <p>使用官方 ngrok v3（不拦截 HTTP/WebSocket，免费账号可领取 1 个固定 HTTPS 域名）。</p>
+          <div class="row">
+            <button type="button" class="primary" :disabled="tunnelBusy" @click="installTunnelBinary('ngrok')">
+              {{ status.tunnel.phase === 'installing' ? '正在下载 ngrok…' : '一键下载 ngrok' }}
+            </button>
+            <button type="button" @click="openNgrokDashboard">打开 ngrok 控制台</button>
+          </div>
+        </template>
+        <template v-else>
+          <p>填入 ngrok 控制台的 <strong>Authtoken</strong>（若本机已全局配置可留空）；可选填你的免费固定域名（如 <code>xxx.ngrok-free.app</code>），留空则每次生成临时域名。</p>
+          <div class="tunnel-grid">
+            <label class="tunnel-field tunnel-field--wide">
+              <span>Authtoken（可选，已全局配置可留空）</span>
+              <input
+                v-model="ngrokToken"
+                type="password"
+                autocomplete="off"
+                placeholder="从 dashboard.ngrok.com 复制 Authtoken"
+                :disabled="status.tunnel.phase === 'running'"
+                @input="ngrokDirty = true"
+              >
+            </label>
+            <label class="tunnel-field">
+              <span>固定域名（可选）</span>
+              <input
+                v-model="ngrokDomain"
+                type="text"
+                placeholder="如 xxx.ngrok-free.app"
+                :disabled="status.tunnel.phase === 'running'"
+                @input="onNgrokDomainInput"
+              >
+            </label>
+          </div>
+          <div class="row">
+            <button v-if="status.url && status.tunnel.phase !== 'running'" type="button" class="primary" :disabled="tunnelBusy" @click="startTunnel">
+              {{ status.tunnel.phase === 'starting' ? '正在连接 ngrok…' : '开启 ngrok 穿透' }}
+            </button>
+            <button v-else-if="status.tunnel.phase === 'running'" type="button" :disabled="busy" @click="stopTunnel">关闭穿透</button>
+            <button v-if="status.tunnel.phase !== 'running'" type="button" :class="{ primary: !status.url }" :disabled="tunnelBusy" @click="saveTunnelConfig">
+              保存配置
+            </button>
+            <button type="button" @click="openNgrokDashboard">打开 ngrok 控制台</button>
+          </div>
+        </template>
+      </template>
+
+      <!-- 3. 服务器公网 IP / 域名 -->
       <template v-else-if="activeTunnelProvider === 'custom'">
         <p>适用于自有公网服务器 IP、路由器端口映射，或已配置好的 Nginx / frp / cpolar / 花生壳地址（指向 <code>127.0.0.1:9527</code>）。</p>
         <div class="tunnel-grid">
@@ -839,6 +962,27 @@ onUnmounted(() => clearInterval(timer))
           </template>
         </div>
       </template>
+
+      <div v-if="tunnelCheck" class="tunnel-check-box" :class="{ ok: tunnelCheck.ok, fail: !tunnelCheck.checking && !tunnelCheck.ok }">
+        <div class="tunnel-check-head">
+          <strong>
+            {{ tunnelCheck.checking ? '⏳' : (tunnelCheck.ok ? '✓' : '✕') }} {{ tunnelCheck.summary }}
+          </strong>
+          <small v-if="!tunnelCheck.checking">{{ formatCheckTime(tunnelCheck.checkedAt) }}</small>
+        </div>
+        <div v-if="tunnelCheck.targetUrl" class="tunnel-preview">
+          <span>检测地址：</span>
+          <code>{{ tunnelCheck.targetUrl }}</code>
+        </div>
+        <ul v-if="tunnelCheck.items.length" class="tunnel-check-list">
+          <li v-for="item in tunnelCheck.items" :key="item.key" class="tunnel-check-item" :class="{ ok: item.ok, fail: !item.ok }">
+            <span class="tunnel-check-icon">{{ item.ok ? '✓' : '✕' }}</span>
+            <span class="tunnel-check-label">{{ item.label }}</span>
+            <span class="tunnel-check-detail">{{ item.detail }}</span>
+          </li>
+        </ul>
+        <small v-if="tunnelCheck.hint" class="tunnel-check-hint">{{ tunnelCheck.hint }}</small>
+      </div>
 
       <small v-if="configSavedNotice" style="color: var(--color-success, #10b981);">{{ configSavedNotice }}</small>
       <small v-else-if="status.tunnel.note" style="color: var(--color-text-secondary);">{{ status.tunnel.note }}</small>

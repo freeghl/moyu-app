@@ -1445,4 +1445,66 @@
     border-radius: .35rem;
     border: 1px solid var(--edge);
   }
+  & .mobile-access .tunnel-check-box {
+    display: grid;
+    gap: .4rem;
+    padding: .7rem .85rem;
+    border-radius: .55rem;
+    background: var(--control-bg);
+    border: 1px solid var(--edge);
+  }
+  & .mobile-access .tunnel-check-box.ok {
+    border-color: color-mix(in srgb, var(--color-success, #10b981) 45%, var(--edge));
+    background: color-mix(in srgb, var(--color-success, #10b981) 8%, var(--control-bg));
+  }
+  & .mobile-access .tunnel-check-box.fail {
+    border-color: color-mix(in srgb, var(--color-danger, #ef4444) 45%, var(--edge));
+    background: color-mix(in srgb, var(--color-danger, #ef4444) 8%, var(--control-bg));
+  }
+  & .mobile-access .tunnel-check-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    font-size: .84rem;
+  }
+  & .mobile-access .tunnel-check-head small {
+    color: var(--color-text-secondary);
+  }
+  & .mobile-access .tunnel-check-list {
+    display: grid;
+    gap: .28rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  & .mobile-access .tunnel-check-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .45rem;
+    font-size: .8rem;
+  }
+  & .mobile-access .tunnel-check-item.ok .tunnel-check-icon {
+    color: var(--color-success, #10b981);
+    font-weight: 700;
+  }
+  & .mobile-access .tunnel-check-item.fail .tunnel-check-icon {
+    color: var(--color-danger, #ef4444);
+    font-weight: 700;
+  }
+  & .mobile-access .tunnel-check-label {
+    font-weight: 600;
+    min-width: 7.5rem;
+    color: var(--color-text-primary);
+  }
+  & .mobile-access .tunnel-check-detail {
+    color: var(--color-text-secondary);
+  }
+  & .mobile-access .tunnel-check-hint {
+    font-size: .78rem;
+    color: var(--color-text-secondary);
+    padding-top: .2rem;
+    border-top: 1px dashed var(--edge);
+  }
 }
