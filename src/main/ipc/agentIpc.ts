@@ -19,10 +19,7 @@ import type { MobileCommand } from '../../shared/agentMobile'
 export function registerAgentIpc() {
   const roots = new Set<string>()
   let ready: ReturnType<typeof openWorkbench> | undefined
-  function service(event: IpcMainInvokeEvent) {
-    if (!isTrustedSender(event) || event.sender !== windowService.getMainWindow()?.webContents) {
-      throw Error('非法来源')
-    }
+  function openService() {
     return ready ??= openWorkbench(state => {
       mobileServer.changed()
       const window = windowService.getMainWindow()
@@ -35,6 +32,12 @@ export function registerAgentIpc() {
       workbench.state.spaces.forEach(s => s.projects.forEach(p => roots.add(p)))
       return workbench
     })
+  }
+  function service(event: IpcMainInvokeEvent) {
+    if (!isTrustedSender(event) || event.sender !== windowService.getMainWindow()?.webContents) {
+      throw Error('非法来源')
+    }
+    return openService()
   }
 
   ipcMain.handle('agents:mobile', async (event, command: MobileCommand) =>
@@ -119,4 +122,10 @@ export function registerAgentIpc() {
       return relative(root!, path).replaceAll('\\', '/')
     })
   })
+
+  if (mobileServer.shouldAutoStart()) {
+    void openService()
+      .then(wb => mobileServer.tryAutoStart(wb))
+      .catch(err => console.warn('[moyu] 自动开启手机访问失败：', err))
+  }
 }

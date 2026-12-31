@@ -28,6 +28,32 @@ const {
   engines, teams, available, engineName, perform
 } = workbench
 
+const QUOTA_DISMISS_KEY = 'moyu_agent_dismissed_quota_v1'
+const dismissedQuotaSig = ref(sessionStorage.getItem(QUOTA_DISMISS_KEY) ?? '')
+const currentQuotaSig = computed(() =>
+  alerts.value.map(w => `${w.id}:${w.label}:${w.remaining > 0 ? 1 : 0}`).join('|')
+)
+const visibleAlerts = computed(() =>
+  alerts.value.length && dismissedQuotaSig.value !== currentQuotaSig.value ? alerts.value : []
+)
+function dismissQuotaAlert() {
+  dismissedQuotaSig.value = currentQuotaSig.value
+  try {
+    sessionStorage.setItem(QUOTA_DISMISS_KEY, dismissedQuotaSig.value)
+  } catch {
+    // Ignore storage errors
+  }
+}
+function refreshQuota() {
+  dismissedQuotaSig.value = ''
+  try {
+    sessionStorage.removeItem(QUOTA_DISMISS_KEY)
+  } catch {
+    // Ignore storage errors
+  }
+  refreshAll()
+}
+
 const nav = { publish: '任务中心', chat: '快速对话', team: '团队与引擎', defaults: '通用配置', setup: '工作空间', mobile: '手机访问' }
 const page = ref<keyof typeof nav | 'usage' | 'guide' | 'job'>('setup')
 const teamTab = ref<'teams' | 'engines'>('teams')
@@ -312,15 +338,20 @@ function decide(input: Decision) {
         </div>
       </aside>
       <section class="desk-body" :key="page + selected">
-        <div v-if="alerts.length" class="quota-alert" role="alert">
-          <p v-for="(w, i) in alerts" :key="i">
-            <strong>{{ w.name }} · {{ w.label }}</strong>
-            {{ w.remaining ? '剩余 ' + Number(w.remaining.toFixed(2)) + '%' : '额度耗尽，建议切换 Agent' }}
-            · {{ w.resetsAt ? '预计 ' + new Date(w.resetsAt).toLocaleString() + ' 恢复' : '恢复时间未知' }}
-          </p>
+        <div v-if="visibleAlerts.length" class="quota-alert" role="alert">
+          <div class="quota-alert-head">
+            <div class="quota-alert-list">
+              <p v-for="(w, i) in visibleAlerts" :key="i">
+                <strong>{{ w.name }} · {{ w.label }}</strong>
+                {{ w.remaining ? '剩余 ' + Number(w.remaining.toFixed(2)) + '%' : '额度耗尽，建议切换 Agent' }}
+                · {{ w.resetsAt ? '预计 ' + new Date(w.resetsAt).toLocaleString() + ' 恢复' : '恢复时间未知' }}
+              </p>
+            </div>
+            <button type="button" class="tip-close" aria-label="关闭额度提醒" @click="dismissQuotaAlert">✕</button>
+          </div>
           <div class="row">
             <button v-if="page !== 'team' || teamTab !== 'teams'" @click="openTeams(teams[0], 'teams')">设置备用 Agent</button>
-            <button :disabled="subscriptions.some(s => s.loading)" @click="refreshAll">刷新用量</button>
+            <button :disabled="subscriptions.some(s => s.loading)" @click="refreshQuota">刷新用量</button>
           </div>
         </div>
 

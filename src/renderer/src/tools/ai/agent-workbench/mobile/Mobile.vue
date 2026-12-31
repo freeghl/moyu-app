@@ -104,7 +104,7 @@ function connect() {
     online.value = false
     if (sending.value) error.value = '连接中断，请查看记录后再决定是否重发。'
     sending.value = false
-    if (event.code === 4001 || (!token && !pair)) {
+    if (event.code === 4003 || (event.code === 4001 && !online.value) || (!token && !pair)) {
       localStorage.removeItem('device')
       token = null
       state.value = detail.value = undefined

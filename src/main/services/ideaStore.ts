@@ -117,18 +117,42 @@ class IdeaStore {
       return Promise.reject(new Error('灵感内容不能为空'))
     }
 
+    const requestedId =
+      typeof input.id === 'string' && input.id.trim().length > 0 && input.id.trim().length <= 80
+        ? input.id.trim()
+        : ''
+
     const run = this.writes.then(async () => {
       const current = await this.read()
+      if (requestedId) {
+        const existing = current.find((item) => item.id === requestedId)
+        if (existing) return existing
+      }
+
       const now = Date.now()
+      const createdAt =
+        typeof input.createdAt === 'number' && Number.isFinite(input.createdAt)
+          ? input.createdAt
+          : now
+      const updatedAt =
+        typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt)
+          ? Math.max(createdAt, input.updatedAt)
+          : createdAt
+      const aiNote =
+        typeof input.aiNote === 'string' && input.aiNote.trim().length > 0
+          ? input.aiNote.trim()
+          : undefined
+
       const item: IdeaItem = {
-        id: randomUUID(),
+        id: requestedId || randomUUID(),
         content,
         tags: extractIdeaTags(content),
-        pinned: false,
+        pinned: Boolean(input.pinned),
         status: normalizeIdeaStatus(input.status),
         color: normalizeIdeaColor(input.color),
-        createdAt: now,
-        updatedAt: now
+        ...(aiNote ? { aiNote } : {}),
+        createdAt,
+        updatedAt
       }
       const next = sortIdeas([item, ...current])
       await this.persist(next)

@@ -6,6 +6,16 @@ import { join } from 'node:path'
 import { app } from 'electron'
 import { WebSocketServer, WebSocket } from 'ws'
 import type { openWorkbench } from './agentService'
+import { ideaStore, normalizeIdeaColor, normalizeIdeaStatus } from './ideaStore'
+import { aiClientService } from './aiClientService'
+import { aiConfigStore } from './aiConfigStore'
+import {
+  buildIdeaAiMessages,
+  extractIdeaTags,
+  type IdeaAiMode,
+  type IdeaItem,
+  type IdeaUpdateInput
+} from '../../shared/idea'
 import type {
   MobileCommand,
   MobileDecideAction,
@@ -22,16 +32,32 @@ type Device = {
   ip: string
   name: string
   platform: string
+  clientId?: string
   socket?: WebSocket
   token?: string
   job: string
   lastSeen: number
+  pairedAt?: number
+  customName?: boolean
 }
-type PersistedDevice = Pick<Device, 'id' | 'ip' | 'name' | 'platform' | 'token' | 'lastSeen'>
+type PersistedDevice = Pick<
+  Device,
+  'id' | 'ip' | 'name' | 'platform' | 'token' | 'lastSeen' | 'clientId' | 'pairedAt' | 'customName'
+>
+interface PersistedMobileStore {
+  version: 2
+  hostId: string
+  lastHost?: string
+  lastSpaces?: string[]
+  lastEngines?: { id: string; name: string }[]
+  autoStart?: boolean
+  devices: PersistedDevice[]
+}
 
 const secret = () => randomBytes(32).toString('hex')
 const option = ({ id, name }: { id: string; name: string }) => ({ id, name })
 const decideActions = new Set<MobileDecideAction>(['continue', 'revise', 'pause', 'cancel', 'accept'])
+const ideaAiModes = new Set<IdeaAiMode>(['expand', 'tasks', 'tags'])
 const sanitizeText = (value: unknown, max: number, fallback: string) => {
   if (typeof value !== 'string') return fallback
   const trimmed = value.trim().slice(0, max)
@@ -76,13 +102,45 @@ export class MobileServer {
   private config!: Settings
   private devices = new Map<string, Device>()
   private devicesLoaded = false
+  private hostId = ''
+  private lastHost = ''
+  private lastSpaces: string[] = []
+  private lastEngines: { id: string; name: string }[] = []
+  private autoStart = false
   private url = ''
   private pair = ''
   private pairCode = ''
   private pairFailures = 0
   private expires = 0
   private heartbeat?: ReturnType<typeof setInterval>
+  private ideaUnsub?: () => void
+  private ideaAiRequests = new Map<string, Set<string>>()
   get enabled() { return !!this.server }
+
+  shouldAutoStart(): boolean {
+    this.loadDevices()
+    return this.autoStart
+  }
+
+  async tryAutoStart(workbench: Workbench): Promise<boolean> {
+    this.loadDevices()
+    if (this.server || !this.autoStart) return false
+    const addresses = this.addresses()
+    const host = this.lastHost && addresses.some(h => h.id === this.lastHost)
+      ? this.lastHost
+      : addresses[0]?.id
+    if (!host) return false
+    const spaces = this.lastSpaces.filter(id => workbench.state.spaces.some(s => s.id === id))
+    const engines = this.lastEngines.length ? [...this.lastEngines] : []
+    this.workbench = workbench
+    this.config = { action: 'start', host, spaces, engines }
+    try {
+      await this.start(host)
+      return true
+    } catch {
+      return false
+    }
+  }
 
   private storePath() {
     try {
@@ -96,46 +154,97 @@ export class MobileServer {
     if (this.devicesLoaded) return
     this.devicesLoaded = true
     const file = this.storePath()
-    if (!file || !existsSync(file)) return
-    try {
-      const parsed = JSON.parse(readFileSync(file, 'utf8'))
-      if (!Array.isArray(parsed)) return
-      for (const item of parsed) {
-        if (!item || typeof item.id !== 'string' || typeof item.token !== 'string' || !item.token) continue
-        if (this.devices.has(item.id)) continue
-        this.devices.set(item.id, {
-          id: item.id,
-          ip: typeof item.ip === 'string' ? item.ip : '',
-          name: sanitizeText(item.name, 40, '移动设备'),
-          platform: sanitizeText(item.platform, 20, 'unknown'),
-          token: item.token,
-          job: '',
-          lastSeen: typeof item.lastSeen === 'number' ? item.lastSeen : 0
-        })
+    if (file && existsSync(file)) {
+      try {
+        const parsed = JSON.parse(readFileSync(file, 'utf8'))
+        let list: unknown[] = []
+        if (Array.isArray(parsed)) {
+          list = parsed
+        } else if (parsed && typeof parsed === 'object') {
+          const store = parsed as Partial<PersistedMobileStore>
+          if (typeof store.hostId === 'string' && store.hostId.trim()) {
+            this.hostId = store.hostId.trim()
+          }
+          if (typeof store.lastHost === 'string') {
+            this.lastHost = store.lastHost
+          }
+          if (Array.isArray(store.lastSpaces)) {
+            this.lastSpaces = store.lastSpaces.filter((id): id is string => typeof id === 'string')
+          }
+          if (Array.isArray(store.lastEngines)) {
+            this.lastEngines = store.lastEngines.filter(
+              (e): e is { id: string; name: string } =>
+                !!e && typeof e.id === 'string' && typeof e.name === 'string'
+            )
+          }
+          if (typeof store.autoStart === 'boolean') {
+            this.autoStart = store.autoStart
+          }
+          if (Array.isArray(store.devices)) {
+            list = store.devices
+          }
+        }
+        for (const item of list) {
+          const rec = item as Partial<PersistedDevice> | null
+          if (!rec || typeof rec.id !== 'string' || typeof rec.token !== 'string' || !rec.token) continue
+          if (this.devices.has(rec.id)) continue
+          this.devices.set(rec.id, {
+            id: rec.id,
+            ip: typeof rec.ip === 'string' ? rec.ip : '',
+            name: sanitizeText(rec.name, 40, '移动设备'),
+            platform: sanitizeText(rec.platform, 20, 'unknown'),
+            clientId: typeof rec.clientId === 'string' && rec.clientId.trim() ? rec.clientId.trim().slice(0, 64) : undefined,
+            token: rec.token,
+            job: '',
+            lastSeen: typeof rec.lastSeen === 'number' ? rec.lastSeen : 0,
+            pairedAt: typeof rec.pairedAt === 'number' ? rec.pairedAt : (typeof rec.lastSeen === 'number' ? rec.lastSeen : undefined),
+            customName: Boolean(rec.customName)
+          })
+        }
+      } catch {
+        // Ignore corrupt persisted device list
       }
-    } catch {
-      // Ignore corrupt persisted device list
+    }
+    if (!this.hostId) {
+      this.hostId = randomBytes(8).toString('hex')
+      this.saveStore()
     }
   }
 
   private saveDevices() {
+    this.saveStore()
+  }
+
+  private saveStore() {
     const file = this.storePath()
     if (!file) return
-    const list: PersistedDevice[] = []
+    const devices: PersistedDevice[] = []
     for (const d of this.devices.values()) {
       if (!d.token) continue
-      list.push({
+      devices.push({
         id: d.id,
         ip: d.ip,
         name: d.name,
         platform: d.platform,
         token: d.token,
-        lastSeen: d.lastSeen
+        lastSeen: d.lastSeen,
+        ...(d.clientId ? { clientId: d.clientId } : {}),
+        ...(d.pairedAt ? { pairedAt: d.pairedAt } : {}),
+        ...(d.customName ? { customName: true } : {})
       })
+    }
+    const store: PersistedMobileStore = {
+      version: 2,
+      hostId: this.hostId || (this.hostId = randomBytes(8).toString('hex')),
+      ...(this.lastHost ? { lastHost: this.lastHost } : {}),
+      lastSpaces: this.lastSpaces,
+      lastEngines: this.lastEngines,
+      autoStart: this.autoStart,
+      devices
     }
     try {
       const tmp = file + '.tmp'
-      writeFileSync(tmp, JSON.stringify(list, null, 2), { encoding: 'utf8', mode: 0o600 })
+      writeFileSync(tmp, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 })
       renameSync(tmp, file)
     } catch {
       // Ignore write failures when userData is unavailable
@@ -167,49 +276,83 @@ export class MobileServer {
       }
       this.workbench = workbench
       this.config = command
+      this.lastHost = command.host
+      this.lastSpaces = [...command.spaces]
+      this.lastEngines = [...command.engines]
+      this.saveStore()
       await this.start(command.host)
     }
     if (command.action === 'stop') this.stop()
     if (this.url && (command.action === 'refresh' || command.action === 'start')) {
       this.issuePair()
     }
+    if (command.action === 'rename') {
+      const device = this.devices.get(command.id)
+      const trimmed = typeof command.name === 'string' ? command.name.trim().slice(0, 40) : ''
+      if (device && trimmed) {
+        device.name = trimmed
+        device.customName = true
+        this.saveStore()
+      }
+    }
+    if (command.action === 'set-auto-start') {
+      this.autoStart = Boolean(command.enabled)
+      this.saveStore()
+    }
     if (command.action === 'approve' || command.action === 'revoke') {
       const device = this.devices.get(command.id)
       if (device && command.action === 'revoke') {
         const hadToken = !!device.token
         this.devices.delete(command.id)
-        device.socket?.close(4001)
-        if (hadToken) this.saveDevices()
+        device.socket?.close(4003)
+        if (hadToken) this.saveStore()
       } else if (device?.socket && !device.token) {
+        const now = Date.now()
         device.token = secret()
-        device.lastSeen = Date.now()
-        this.saveDevices()
+        device.lastSeen = now
+        device.pairedAt = device.pairedAt || now
+        this.saveStore()
         this.sync(device, true)
       }
     }
     const pairValid = Date.now() < this.expires
-    return {
-      hosts: addresses,
-      hostName: hostname(),
-      url: this.url,
-      spaces: this.url ? this.config.spaces : [],
-      pair: pairValid ? this.pair : '',
-      pairCode: pairValid ? this.pairCode : '',
-      expires: this.expires,
-      devices: Array.from(this.devices.values(), d => ({
+    const sortedDevices = Array.from(this.devices.values())
+      .sort((a, b) => Number(!!b.socket) - Number(!!a.socket) || b.lastSeen - a.lastSeen)
+      .map(d => ({
         id: d.id,
         ip: d.ip,
         name: d.name,
         platform: d.platform,
         pending: !d.token,
         online: !!d.socket,
-        lastSeen: d.lastSeen
+        lastSeen: d.lastSeen,
+        ...(d.pairedAt ? { pairedAt: d.pairedAt } : {}),
+        ...(d.customName ? { customName: true } : {})
       }))
+    return {
+      hosts: addresses,
+      hostId: this.hostId,
+      hostName: hostname(),
+      url: this.url,
+      spaces: this.url ? this.config.spaces : [],
+      lastHost: this.lastHost,
+      lastSpaces: this.lastSpaces,
+      autoStart: this.autoStart,
+      pair: pairValid ? this.pair : '',
+      pairCode: pairValid ? this.pairCode : '',
+      expires: this.expires,
+      devices: sortedDevices
     }
   }
 
   stop() {
     clearInterval(this.heartbeat)
+    this.ideaUnsub?.()
+    this.ideaUnsub = undefined
+    for (const reqIds of this.ideaAiRequests.values()) {
+      for (const reqId of reqIds) aiClientService.abort(reqId)
+    }
+    this.ideaAiRequests.clear()
     for (const [id, device] of this.devices) {
       device.socket?.close(1001)
       device.socket = undefined
@@ -256,9 +399,11 @@ export class MobileServer {
             ok: true,
             app: 'moyu-agent',
             version: 2,
+            hostId: this.hostId,
             hostName: hostname(),
             url: this.url,
-            capabilities: ['agent-workbench', 'task-decide', 'ping']
+            urls: this.url ? [this.url] : [],
+            capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault']
           }))
           return
         }
@@ -275,7 +420,7 @@ export class MobileServer {
       }).end(asset[1])
     })
     server.maxConnections = 48
-    const ws = this.ws = new WebSocketServer({ noServer: true, maxPayload: 64000 })
+    const ws = this.ws = new WebSocketServer({ noServer: true, maxPayload: 512000 })
     server.on('upgrade', (req, socket, head) => {
       if (
         req.headers.host !== address ||
@@ -295,6 +440,10 @@ export class MobileServer {
       })
     } catch (e) { this.stop(); throw e }
     this.url = 'http://' + address
+    this.ideaUnsub?.()
+    this.ideaUnsub = ideaStore.subscribe((items) => {
+      void this.broadcastIdeas(items)
+    })
     const waiting = new WeakSet<WebSocket>()
     this.heartbeat = setInterval(() => ws.clients.forEach(socket => {
       if (waiting.has(socket)) return socket.terminate()
@@ -313,6 +462,13 @@ export class MobileServer {
     socket.on('error', () => socket.terminate())
     socket.on('close', () => {
       clearTimeout(timeout)
+      if (device) {
+        const reqIds = this.ideaAiRequests.get(device.id)
+        if (reqIds) {
+          for (const reqId of reqIds) aiClientService.abort(reqId)
+          this.ideaAiRequests.delete(device.id)
+        }
+      }
       if (device?.socket !== socket) return
       device.socket = undefined
       if (!device.token) this.devices.delete(device.id)
@@ -330,19 +486,40 @@ export class MobileServer {
             if (valid) {
               this.clearPair()
               clearTimeout(timeout)
-              const id = randomBytes(4).toString('hex')
-              device = {
-                id,
-                ip,
-                name: sanitizeText(msg.name, 40, '移动设备'),
-                platform: sanitizeText(msg.platform, 20, 'unknown'),
-                token: secret(),
-                socket,
-                job: '',
-                lastSeen: Date.now()
+              const now = Date.now()
+              const clientId = sanitizeText(msg.clientId, 64, '')
+              const existing = clientId
+                ? Array.from(this.devices.values()).find(d => d.clientId && d.clientId === clientId)
+                : undefined
+              if (existing) {
+                existing.socket?.close(4002)
+                device = existing
+                device.socket = socket
+                device.ip = ip
+                device.token = secret()
+                device.platform = sanitizeText(msg.platform, 20, existing.platform)
+                device.lastSeen = now
+                device.pairedAt = existing.pairedAt || now
+                if (!existing.customName && typeof msg.name === 'string' && msg.name.trim()) {
+                  device.name = sanitizeText(msg.name, 40, existing.name)
+                }
+              } else {
+                const id = randomBytes(4).toString('hex')
+                device = {
+                  id,
+                  ip,
+                  name: sanitizeText(msg.name, 40, '移动设备'),
+                  platform: sanitizeText(msg.platform, 20, 'unknown'),
+                  clientId: clientId || undefined,
+                  token: secret(),
+                  socket,
+                  job: '',
+                  lastSeen: now,
+                  pairedAt: now
+                }
+                this.devices.set(id, device)
               }
-              this.devices.set(id, device)
-              this.saveDevices()
+              this.saveStore()
               this.sync(device, true)
               return
             }
@@ -355,20 +532,28 @@ export class MobileServer {
             return
           }
           const known = Array.from(this.devices.values()).find(d => d.token && d.token === msg.key)
-          if (msg.type !== 'auth' || !known) return socket.close(4001)
+          if (msg.type !== 'auth' || !known) {
+            send(socket, { type: 'error', code: 'AUTH_INVALID', text: '授权已失效或已被电脑端撤销，请重新配对' })
+            socket.close(4003)
+            return
+          }
           clearTimeout(timeout)
           known.socket?.close(4002)
           device = known
           device.socket = socket
           device.ip = ip
           device.lastSeen = Date.now()
-          if (typeof msg.name === 'string' && msg.name.trim()) {
+          if (!known.customName && typeof msg.name === 'string' && msg.name.trim()) {
             device.name = sanitizeText(msg.name, 40, device.name)
           }
           if (typeof msg.platform === 'string' && msg.platform.trim()) {
             device.platform = sanitizeText(msg.platform, 20, device.platform)
           }
-          this.saveDevices()
+          const clientId = sanitizeText(msg.clientId, 64, '')
+          if (clientId && !device.clientId) {
+            device.clientId = clientId
+          }
+          this.saveStore()
           this.sync(device, true)
           return
         }
@@ -405,6 +590,14 @@ export class MobileServer {
             })
             send(socket, { type: 'decided', id: job.id, action: msg.action })
           } finally { busy = false }
+        } else if (msg.type === 'idea:list') {
+          await this.sendIdeasToDevice(device)
+        } else if (msg.type === 'idea:sync-ops') {
+          await this.handleIdeaSyncOps(device, msg)
+        } else if (msg.type === 'idea:ai') {
+          void this.startIdeaAi(device, msg)
+        } else if (msg.type === 'idea:ai:abort') {
+          this.abortIdeaAi(device, msg)
         }
       } catch (e) {
         send(socket, { type: 'error', text: e instanceof Error ? e.message : '操作失败' })
@@ -473,12 +666,248 @@ export class MobileServer {
     }
     send(device.socket, {
       type: 'state',
+      hostId: this.hostId,
       hostName: hostname(),
-      capabilities: ['agent-workbench', 'task-decide', 'ping'],
+      urls: this.url ? [this.url] : [],
+      deviceId: device.id,
+      capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault'],
       state,
       detail,
       token: authenticate ? device.token : undefined
     })
+  }
+
+  private async getIdeaAiMeta(): Promise<{ aiConfigured: boolean; aiModelName?: string }> {
+    try {
+      const config = await aiConfigStore.getPublicConfig()
+      const valid = config.profiles.filter(
+        (p) => p.enabled && Boolean(p.baseUrl) && Boolean(p.model) && (p.provider === 'ollama' || p.hasApiKey)
+      )
+      const active = (config.defaultProfileId && valid.find((p) => p.id === config.defaultProfileId)) || valid[0]
+      if (!active) return { aiConfigured: false }
+      return { aiConfigured: true, aiModelName: active.name || active.model }
+    } catch {
+      return { aiConfigured: false }
+    }
+  }
+
+  private async sendIdeasToDevice(device: Device) {
+    if (!device.token || !device.socket) return
+    const [items, aiMeta] = await Promise.all([ideaStore.list(), this.getIdeaAiMeta()])
+    send(device.socket, { type: 'idea:sync', items, ...aiMeta })
+  }
+
+  private async broadcastIdeas(items: IdeaItem[]) {
+    const aiMeta = await this.getIdeaAiMeta()
+    this.devices.forEach((d) => {
+      if (d.token && d.socket) {
+        send(d.socket, { type: 'idea:sync', items, ...aiMeta })
+      }
+    })
+  }
+
+  private async handleIdeaSyncOps(device: Device, msg: Record<string, unknown>) {
+    const requestId = sanitizeText(msg.requestId, 64, '')
+    const ops = Array.isArray(msg.ops) ? msg.ops.slice(0, 200) : []
+    const appliedOpIds: string[] = []
+
+    for (const rawOp of ops) {
+      if (!rawOp || typeof rawOp !== 'object') continue
+      const op = rawOp as Record<string, unknown>
+      const opId = typeof op.opId === 'string' && op.opId.trim() ? op.opId.trim() : ''
+      if (!opId) continue
+
+      try {
+        if (op.kind === 'add' && op.item && typeof op.item === 'object') {
+          const item = op.item as Record<string, unknown>
+          const content = typeof item.content === 'string' ? item.content.trim().slice(0, 20000) : ''
+          if (content) {
+            const id = typeof item.id === 'string' ? item.id.trim().slice(0, 80) : undefined
+            const aiNote =
+              typeof item.aiNote === 'string' && item.aiNote.trim()
+                ? item.aiNote.trim().slice(0, 20000)
+                : undefined
+            await ideaStore.add({
+              ...(id ? { id } : {}),
+              content,
+              pinned: Boolean(item.pinned),
+              ...(item.status !== undefined ? { status: normalizeIdeaStatus(item.status) } : {}),
+              ...(item.color !== undefined ? { color: normalizeIdeaColor(item.color) } : {}),
+              ...(aiNote ? { aiNote } : {}),
+              ...(typeof item.createdAt === 'number' && Number.isFinite(item.createdAt)
+                ? { createdAt: item.createdAt }
+                : {}),
+              ...(typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt)
+                ? { updatedAt: item.updatedAt }
+                : {})
+            })
+          }
+        } else if (op.kind === 'update' && op.patch && typeof op.patch === 'object') {
+          const rawPatch = op.patch as Record<string, unknown>
+          const id = typeof rawPatch.id === 'string' ? rawPatch.id.trim().slice(0, 80) : ''
+          if (id) {
+            const patch: IdeaUpdateInput = { id }
+            if (typeof rawPatch.content === 'string') {
+              const trimmed = rawPatch.content.trim().slice(0, 20000)
+              if (trimmed) patch.content = trimmed
+            }
+            if (typeof rawPatch.pinned === 'boolean') patch.pinned = rawPatch.pinned
+            if (rawPatch.status !== undefined) patch.status = normalizeIdeaStatus(rawPatch.status)
+            if (rawPatch.color !== undefined) patch.color = normalizeIdeaColor(rawPatch.color)
+            if (typeof rawPatch.aiNote === 'string') patch.aiNote = rawPatch.aiNote.slice(0, 20000)
+            await ideaStore.update(patch)
+          }
+        } else if (op.kind === 'delete') {
+          const id = typeof op.id === 'string' ? op.id.trim().slice(0, 80) : ''
+          if (id) {
+            await ideaStore.delete(id)
+          }
+        }
+      } catch {
+        // 忽略单条异常操作，避免阻塞整批队列同步
+      }
+      appliedOpIds.push(opId)
+    }
+
+    const [items, aiMeta] = await Promise.all([ideaStore.list(), this.getIdeaAiMeta()])
+    send(device.socket, {
+      type: 'idea:ops-ack',
+      requestId,
+      appliedOpIds,
+      items,
+      ...aiMeta
+    })
+  }
+
+  private async startIdeaAi(device: Device, msg: Record<string, unknown>) {
+    const requestId = sanitizeText(msg.requestId, 64, '')
+    const id = sanitizeText(msg.id, 80, '')
+    const mode = msg.mode as IdeaAiMode
+    if (!requestId || !id || !ideaAiModes.has(mode)) {
+      send(device.socket, {
+        type: 'idea:ai:done',
+        requestId,
+        id,
+        mode: msg.mode,
+        error: '无效的 AI 请求参数'
+      })
+      return
+    }
+
+    const aiMeta = await this.getIdeaAiMeta()
+    if (!aiMeta.aiConfigured) {
+      send(device.socket, {
+        type: 'idea:ai:done',
+        requestId,
+        id,
+        mode,
+        error: '桌面端尚未配置 AI 模型，请在电脑端「AI 模型配置」中添加'
+      })
+      return
+    }
+
+    const item = (await ideaStore.list()).find((entry) => entry.id === id)
+    if (!item) {
+      send(device.socket, {
+        type: 'idea:ai:done',
+        requestId,
+        id,
+        mode,
+        error: '未找到该灵感记录'
+      })
+      return
+    }
+
+    const serverReqId = `mobile-idea:${device.id}:${requestId}`
+    let reqSet = this.ideaAiRequests.get(device.id)
+    if (!reqSet) {
+      reqSet = new Set()
+      this.ideaAiRequests.set(device.id, reqSet)
+    }
+    reqSet.add(serverReqId)
+
+    let output = ''
+    await aiClientService.chatStream(
+      {
+        requestId: serverReqId,
+        messages: buildIdeaAiMessages(mode, item.content)
+      },
+      (chunk) => {
+        if (chunk.delta) {
+          output += chunk.delta
+          send(device.socket, {
+            type: 'idea:ai:chunk',
+            requestId,
+            id,
+            mode,
+            delta: chunk.delta
+          })
+        }
+        if (chunk.done) {
+          const activeSet = this.ideaAiRequests.get(device.id)
+          activeSet?.delete(serverReqId)
+          if (activeSet && activeSet.size === 0) {
+            this.ideaAiRequests.delete(device.id)
+          }
+
+          if (chunk.error) {
+            send(device.socket, {
+              type: 'idea:ai:done',
+              requestId,
+              id,
+              mode,
+              error: chunk.error
+            })
+            return
+          }
+
+          const trimmed = output.trim()
+          void (async () => {
+            try {
+              if (trimmed) {
+                const latest = (await ideaStore.list()).find((entry) => entry.id === id)
+                if (latest) {
+                  if (mode === 'tags') {
+                    const extracted = extractIdeaTags(` ${trimmed}`)
+                    const missing = extracted.filter((tag) => !latest.tags.includes(tag))
+                    if (missing.length > 0) {
+                      const nextContent = `${latest.content}\n${missing.map((t) => `#${t}`).join(' ')}`
+                      await ideaStore.update({ id, content: nextContent })
+                    }
+                  } else {
+                    await ideaStore.update({ id, aiNote: trimmed })
+                  }
+                }
+              }
+            } catch {
+              // 持久化失败不影响返回流式结果
+            }
+            send(device.socket, {
+              type: 'idea:ai:done',
+              requestId,
+              id,
+              mode,
+              content: trimmed
+            })
+          })()
+        }
+      }
+    )
+  }
+
+  private abortIdeaAi(device: Device, msg: Record<string, unknown>) {
+    const reqSet = this.ideaAiRequests.get(device.id)
+    if (!reqSet) return
+    const requestId = typeof msg.requestId === 'string' ? msg.requestId.trim() : ''
+    if (requestId) {
+      const serverReqId = `mobile-idea:${device.id}:${requestId}`
+      aiClientService.abort(serverReqId)
+      reqSet.delete(serverReqId)
+      if (reqSet.size === 0) this.ideaAiRequests.delete(device.id)
+    } else {
+      for (const reqId of reqSet) aiClientService.abort(reqId)
+      this.ideaAiRequests.delete(device.id)
+    }
   }
 
   changed() { this.devices.forEach(device => this.sync(device)) }

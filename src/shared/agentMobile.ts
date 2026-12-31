@@ -5,6 +5,8 @@ export type MobileCommand =
   | { action: 'status' | 'stop' | 'refresh' }
   | { action: 'start'; host: string; spaces: string[]; engines: Option[] }
   | { action: 'approve' | 'revoke'; id: string }
+  | { action: 'rename'; id: string; name: string }
+  | { action: 'set-auto-start'; enabled: boolean }
 
 export interface MobileDeviceInfo {
   id: string
@@ -14,16 +16,22 @@ export interface MobileDeviceInfo {
   pending: boolean
   online: boolean
   lastSeen: number
+  pairedAt?: number
+  customName?: boolean
 }
 
 export interface MobileStatus {
   hosts: Option[]
+  hostId: string
   hostName: string
   url: string
   pair: string
   pairCode: string
   expires: number
   spaces: string[]
+  lastHost: string
+  lastSpaces: string[]
+  autoStart: boolean
   devices: MobileDeviceInfo[]
 }
 

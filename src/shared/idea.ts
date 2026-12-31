@@ -70,9 +70,14 @@ export interface IdeaItem {
 }
 
 export interface IdeaCreateInput {
+  id?: string
   content: string
+  pinned?: boolean
   status?: IdeaStatus
   color?: IdeaColor
+  aiNote?: string
+  createdAt?: number
+  updatedAt?: number
 }
 
 export interface IdeaUpdateInput {
