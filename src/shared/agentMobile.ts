@@ -1,5 +1,42 @@
 import type { AgentTurn, Job } from './agent'
 
+export type MobileTunnelProvider = 'none' | 'sakurafrp' | 'custom' | 'frp' | 'devtunnel' | 'cloudflare'
+export type MobileTunnelPhase = 'idle' | 'installing' | 'starting' | 'running' | 'error'
+
+export interface MobileTunnelLogin {
+  url: string
+  code: string
+}
+
+export interface MobileFrpConfig {
+  serverAddr: string
+  serverPort: number
+  token: string
+  remotePort: number
+  publicUrl: string
+}
+
+export interface MobileTunnelStatus {
+  provider: MobileTunnelProvider
+  phase: MobileTunnelPhase
+  publicUrl: string
+  customUrl: string
+  sakuraToken: string
+  sakuraTunnelId: string
+  frp: MobileFrpConfig
+  autoStart: boolean
+  error: string
+  note: string
+  binaries: {
+    sakurafrp: boolean
+    frpc: boolean
+    cloudflare: boolean
+    devtunnel: boolean
+  }
+  devtunnelAccount: string
+  login?: MobileTunnelLogin
+}
+
 type Option = { id: string; name: string }
 export type MobileCommand =
   | { action: 'status' | 'stop' | 'refresh' }
@@ -7,6 +44,29 @@ export type MobileCommand =
   | { action: 'approve' | 'revoke'; id: string }
   | { action: 'rename'; id: string; name: string }
   | { action: 'set-auto-start'; enabled: boolean }
+  | {
+      action: 'tunnel-set-config'
+      provider: MobileTunnelProvider
+      customUrl?: string
+      sakuraToken?: string
+      sakuraTunnelId?: string
+      frp?: Partial<MobileFrpConfig>
+      autoStart?: boolean
+    }
+  | { action: 'tunnel-install'; provider: 'sakurafrp' | 'frpc' | 'cloudflare' | 'devtunnel' }
+  | { action: 'tunnel-login-start' }
+  | { action: 'tunnel-login-cancel' }
+  | { action: 'tunnel-open-login' }
+  | { action: 'tunnel-open-sakura' }
+  | {
+      action: 'tunnel-start'
+      provider?: MobileTunnelProvider
+      customUrl?: string
+      sakuraToken?: string
+      sakuraTunnelId?: string
+      frp?: Partial<MobileFrpConfig>
+    }
+  | { action: 'tunnel-stop' }
 
 export interface MobileDeviceInfo {
   id: string
@@ -25,6 +85,7 @@ export interface MobileStatus {
   hostId: string
   hostName: string
   url: string
+  publicUrl: string
   pair: string
   pairCode: string
   expires: number
@@ -32,6 +93,7 @@ export interface MobileStatus {
   lastHost: string
   lastSpaces: string[]
   autoStart: boolean
+  tunnel: MobileTunnelStatus
   devices: MobileDeviceInfo[]
 }
 

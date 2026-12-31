@@ -2,7 +2,12 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import qr from 'qrcode-generator'
 import type { EngineOption, Workspace } from '@shared/agent'
-import type { MobileCommand, MobileDeviceInfo, MobileStatus } from '@shared/agentMobile'
+import type {
+  MobileCommand,
+  MobileDeviceInfo,
+  MobileStatus,
+  MobileTunnelProvider
+} from '@shared/agentMobile'
 import { dismissTip, dismissedTipCount, isTipDismissed, restoreTips } from './dismissedTips'
 
 const props = defineProps<{ spaces: Workspace[]; engines: EngineOption[] }>()
@@ -16,18 +21,134 @@ const initialized = ref(false)
 const showPairPanel = ref(true)
 const pairPanelTouched = ref(false)
 const copiedUrl = ref(false)
+const copiedPublicUrl = ref(false)
 const copiedCode = ref(false)
+const copiedLoginCode = ref(false)
 const editingId = ref('')
 const editingName = ref('')
+const qrSource = ref<'auto' | 'public' | 'lan'>('auto')
+
+// SakuraFrp state
+const sakuraToken = ref('')
+const sakuraTunnelId = ref('')
+const sakuraDirty = ref(false)
+
+// Custom public IP / domain state
+const customProtocol = ref<'http' | 'https'>('http')
+const customHost = ref('')
+const customPort = ref('')
+const customUrlDirty = ref(false)
+
+// Self-hosted FRP server state
+const frpServerAddr = ref('')
+const frpServerPort = ref('7000')
+const frpToken = ref('')
+const frpRemotePort = ref('9527')
+const frpPublicUrl = ref('')
+const frpDirty = ref(false)
+
+const configSavedNotice = ref('')
+
+const isIpOrLocalhost = (hostname: string) =>
+  hostname === 'localhost' || /^(\d{1,3}\.){3}\d{1,3}$/.test(hostname)
+
+function hydrateCustomFields(raw: string) {
+  const value = raw.trim()
+  if (!value) {
+    customProtocol.value = 'http'
+    customHost.value = ''
+    customPort.value = ''
+    return
+  }
+  try {
+    const withProto = /^https?:\/\//i.test(value)
+      ? value
+      : (isIpOrLocalhost(value.split('/')[0].split(':')[0]) ? 'http://' : 'https://') + value
+    const parsed = new URL(withProto)
+    customProtocol.value = parsed.protocol === 'https:' ? 'https' : 'http'
+    customHost.value = parsed.hostname
+    customPort.value = parsed.port || ''
+  } catch {
+    customProtocol.value = 'http'
+    customHost.value = value
+    customPort.value = ''
+  }
+}
+
+const composedCustomUrl = computed(() => {
+  const h = customHost.value.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '')
+  if (!h) return ''
+  const hostFmt = h.includes(':') && !h.startsWith('[') ? `[${h}]` : h
+  const p = customPort.value.trim().replace(/\D/g, '')
+  if (p) {
+    return `${customProtocol.value}://${hostFmt}:${p}`
+  }
+  if (customProtocol.value === 'http' && isIpOrLocalhost(h)) {
+    return `${customProtocol.value}://${hostFmt}:9527`
+  }
+  return `${customProtocol.value}://${hostFmt}`
+})
+
+const composedFrpPayload = computed(() => ({
+  serverAddr: frpServerAddr.value.trim(),
+  serverPort: Number(frpServerPort.value) || 7000,
+  token: frpToken.value.trim(),
+  remotePort: Number(frpRemotePort.value) || 9527,
+  publicUrl: frpPublicUrl.value.trim()
+}))
+
+const composedFrpPreviewUrl = computed(() => {
+  if (frpPublicUrl.value.trim()) return frpPublicUrl.value.trim()
+  const addr = frpServerAddr.value.trim()
+  if (!addr) return ''
+  const hostFmt = addr.includes(':') && !addr.startsWith('[') ? `[${addr}]` : addr
+  const port = Number(frpRemotePort.value) || 9527
+  return `http://${hostFmt}:${port}`
+})
+
+const effectiveQrBaseUrl = computed(() => {
+  const s = status.value
+  if (!s) return ''
+  if (qrSource.value === 'lan') return s.url
+  if (qrSource.value === 'public') return s.publicUrl || s.url
+  return s.publicUrl || s.url
+})
 
 const image = computed(() => {
   const s = status.value
-  if (!s?.pair) return ''
+  const baseUrl = effectiveQrBaseUrl.value
+  if (!s?.pair || !baseUrl) return ''
   const code = qr(0, 'M')
-  code.addData(s.url + '/#' + s.pair)
+  code.addData(baseUrl + '/#' + s.pair)
   code.make()
   return code.createDataURL(5)
 })
+
+const tunnelPhaseLabel = computed(() => {
+  const phase = status.value?.tunnel.phase ?? 'idle'
+  if (phase === 'installing') return '下载中'
+  if (phase === 'starting') return '启动中'
+  if (phase === 'running') return '已穿透'
+  if (phase === 'error') return '异常'
+  return '未开启'
+})
+
+const tunnelPhaseClass = computed(() => {
+  const phase = status.value?.tunnel.phase ?? 'idle'
+  if (phase === 'running') return 'online'
+  if (phase === 'installing' || phase === 'starting') return 'pending'
+  if (phase === 'error') return 'expired'
+  return ''
+})
+
+const tunnelBusy = computed(() => {
+  const phase = status.value?.tunnel.phase
+  return busy.value || phase === 'installing' || phase === 'starting'
+})
+
+const activeTunnelProvider = computed<MobileTunnelProvider>(() =>
+  status.value?.tunnel.provider === 'none' ? 'sakurafrp' : (status.value?.tunnel.provider ?? 'sakurafrp')
+)
 
 const formattedCode = computed(() => {
   const code = status.value?.pairCode ?? ''
@@ -64,19 +185,42 @@ function deviceStatusClass(d: MobileDeviceInfo) {
   return 'saved'
 }
 
-async function copyText(text: string, target: 'url' | 'code') {
+async function copyText(text: string, target: 'url' | 'publicUrl' | 'code' | 'loginCode') {
   if (!text) return
   try {
     await navigator.clipboard.writeText(text)
     if (target === 'url') {
       copiedUrl.value = true
       window.setTimeout(() => { copiedUrl.value = false }, 1500)
+    } else if (target === 'publicUrl') {
+      copiedPublicUrl.value = true
+      window.setTimeout(() => { copiedPublicUrl.value = false }, 1500)
+    } else if (target === 'loginCode') {
+      copiedLoginCode.value = true
+      window.setTimeout(() => { copiedLoginCode.value = false }, 1500)
     } else {
       copiedCode.value = true
       window.setTimeout(() => { copiedCode.value = false }, 1500)
     }
   } catch {
     error.value = '复制失败，请手动选中复制'
+  }
+}
+
+function syncTunnelFormFromStatus(s: MobileStatus, force = false) {
+  if (force || !customUrlDirty.value) {
+    hydrateCustomFields(s.tunnel.customUrl)
+  }
+  if (force || !sakuraDirty.value) {
+    sakuraToken.value = s.tunnel.sakuraToken
+    sakuraTunnelId.value = s.tunnel.sakuraTunnelId
+  }
+  if (force || !frpDirty.value) {
+    frpServerAddr.value = s.tunnel.frp.serverAddr
+    frpServerPort.value = String(s.tunnel.frp.serverPort || 7000)
+    frpToken.value = s.tunnel.frp.token
+    frpRemotePort.value = String(s.tunnel.frp.remotePort || 9527)
+    frpPublicUrl.value = s.tunnel.frp.publicUrl
   }
 }
 
@@ -101,12 +245,14 @@ async function control(command: MobileCommand) {
       spaces.value = s.url
         ? s.spaces
         : s.lastSpaces.filter(id => props.spaces.some(sp => sp.id === id))
+      syncTunnelFormFromStatus(s, true)
       if (!pairPanelTouched.value) {
         showPairPanel.value = s.devices.length === 0
       }
     } else {
       if (!s.hosts.some(h => h.id === host.value)) host.value = s.hosts[0]?.id ?? ''
       if (s.url) spaces.value = s.spaces
+      syncTunnelFormFromStatus(s, false)
     }
     if (!isPoll) error.value = ''
   } catch (e) {
@@ -116,6 +262,25 @@ async function control(command: MobileCommand) {
   } finally {
     if (isPoll) polling.value = false
     else busy.value = false
+  }
+}
+
+function flashSavedNotice(text: string) {
+  configSavedNotice.value = text
+  window.setTimeout(() => {
+    if (configSavedNotice.value === text) configSavedNotice.value = ''
+  }, 2400)
+}
+
+function buildConfigCommand(provider = activeTunnelProvider.value, autoStart?: boolean): MobileCommand {
+  return {
+    action: 'tunnel-set-config',
+    provider,
+    customUrl: composedCustomUrl.value,
+    sakuraToken: sakuraToken.value,
+    sakuraTunnelId: sakuraTunnelId.value,
+    frp: composedFrpPayload.value,
+    ...(autoStart !== undefined ? { autoStart } : {})
   }
 }
 
@@ -139,6 +304,92 @@ function togglePairPanel() {
 function toggleAutoStart(event: Event) {
   const checked = (event.target as HTMLInputElement).checked
   void control({ action: 'set-auto-start', enabled: checked })
+}
+
+function selectTunnelProvider(provider: MobileTunnelProvider) {
+  void control(buildConfigCommand(provider))
+}
+
+function toggleTunnelAutoStart(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  void control(buildConfigCommand(activeTunnelProvider.value, checked))
+}
+
+async function saveTunnelConfig() {
+  await control(buildConfigCommand())
+  customUrlDirty.value = false
+  sakuraDirty.value = false
+  frpDirty.value = false
+  flashSavedNotice('已保存穿透配置')
+}
+
+function installTunnelBinary(provider: 'sakurafrp' | 'frpc' | 'cloudflare' | 'devtunnel') {
+  void control({ action: 'tunnel-install', provider })
+}
+
+function openSakuraPanel() {
+  void control({ action: 'tunnel-open-sakura' })
+}
+
+function onSakuraTokenInput() {
+  sakuraDirty.value = true
+  const raw = sakuraToken.value.trim().replace(/^-f\s+/i, '').trim()
+  const colonIdx = raw.indexOf(':')
+  if (colonIdx > 0) {
+    const partToken = raw.slice(0, colonIdx).trim()
+    const partId = raw.slice(colonIdx + 1).trim()
+    if (partToken && /^\d+(,\d+)*$/.test(partId)) {
+      sakuraToken.value = partToken
+      sakuraTunnelId.value = partId
+    }
+  }
+}
+
+function onCustomHostInput() {
+  customUrlDirty.value = true
+  const raw = customHost.value.trim()
+  if (/^https?:\/\//i.test(raw)) {
+    hydrateCustomFields(raw)
+  }
+}
+
+function startDevTunnelLogin() {
+  void control({ action: 'tunnel-login-start' })
+}
+
+function cancelDevTunnelLogin() {
+  void control({ action: 'tunnel-login-cancel' })
+}
+
+async function copyAndOpenLogin() {
+  const code = status.value?.tunnel.login?.code
+  if (code) await copyText(code, 'loginCode')
+  void control({ action: 'tunnel-open-login' })
+}
+
+async function startTunnel() {
+  const provider = activeTunnelProvider.value
+  if (!status.value?.url) {
+    await saveTunnelConfig()
+    flashSavedNotice('配置已保存，开启上方「手机访问」服务后可立即启用')
+    return
+  }
+  if (provider === 'custom') customUrlDirty.value = false
+  if (provider === 'sakurafrp') sakuraDirty.value = false
+  if (provider === 'frp') frpDirty.value = false
+  await control({
+    action: 'tunnel-start',
+    provider,
+    customUrl: provider === 'custom' ? composedCustomUrl.value : undefined,
+    sakuraToken: provider === 'sakurafrp' ? sakuraToken.value : undefined,
+    sakuraTunnelId: provider === 'sakurafrp' ? sakuraTunnelId.value : undefined,
+    frp: provider === 'frp' ? composedFrpPayload.value : undefined
+  })
+  qrSource.value = 'auto'
+}
+
+function stopTunnel() {
+  void control({ action: 'tunnel-stop' })
 }
 
 function startRename(device: MobileDeviceInfo) {
@@ -199,7 +450,7 @@ onUnmounted(() => clearInterval(timer))
       </label>
       <p v-if="!status.hosts.length">没有可用的内网 IPv4 地址，请连接 Wi-Fi 或 Tailscale。</p>
       <div v-if="!isTipDismissed('mobile.network-hint')" class="tip-banner">
-        <p>外出访问请在两端连接同一 Tailscale 网络，并选择 Tailscale 网卡。普通局域网使用明文 HTTP，仅限可信网络，请勿映射公网端口。</p>
+        <p>跨网访问可在下方<strong>「内网穿透与公网访问配置」</strong>中选择 SakuraFrp、服务器公网 IP / 域名、自建 FRP、GitHub Dev Tunnels 或 Cloudflare 穿透；也可两端连接同一 Tailscale 网络并选择 Tailscale 网卡。</p>
         <button type="button" class="tip-close" aria-label="关闭提示" @click="dismissTip('mobile.network-hint')">✕</button>
       </div>
       <label class="row mobile-auto-row">
@@ -234,15 +485,42 @@ onUnmounted(() => clearInterval(timer))
           <button type="button" :disabled="busy" @click="control({ action: 'stop' })">关闭服务</button>
         </div>
       </header>
+      <div v-if="status.publicUrl" class="tunnel-public-bar">
+        <span class="device-status-pill online">公网地址</span>
+        <strong>{{ status.publicUrl }}</strong>
+        <button type="button" @click="copyText(status.publicUrl, 'publicUrl')">{{ copiedPublicUrl ? '已复制' : '复制公网地址' }}</button>
+      </div>
       <p>主机名 · {{ status.hostName }} · 已共享 {{ spaces.length ? props.spaces.filter(s => spaces.includes(s.id)).map(s => s.name).join('、') : '全部工作空间（含后续新建）' }}</p>
       <label class="row mobile-auto-row">
         <input type="checkbox" :checked="status.autoStart" :disabled="busy" @change="toggleAutoStart">
         <span>启动应用时自动开启手机访问（已配对设备可直接连接）</span>
       </label>
+
       <div v-if="showPairPanel || !status.devices.length" class="columns">
-        <img v-if="image" :src="image" alt="一次性配对二维码" width="220">
+        <div style="display: grid; gap: .5rem; justify-items: center;">
+          <img v-if="image" :src="image" alt="一次性配对二维码" width="220">
+          <div v-if="status.publicUrl" class="tunnel-tabs">
+            <button
+              type="button"
+              :class="{ active: qrSource !== 'lan' }"
+              @click="qrSource = 'public'"
+            >
+              公网二维码
+            </button>
+            <button
+              type="button"
+              :class="{ active: qrSource === 'lan' }"
+              @click="qrSource = 'lan'"
+            >
+              局域网二维码
+            </button>
+          </div>
+        </div>
         <section>
           <h2>{{ image ? '扫码或输入配对码连接' : '配对码已使用或过期' }}</h2>
+          <p v-if="effectiveQrBaseUrl" style="font-size: .82rem; color: var(--color-text-secondary); margin: .25rem 0 0;">
+            当前二维码地址：<code>{{ effectiveQrBaseUrl }}</code>
+          </p>
           <div v-if="status.pairCode" class="row" style="margin: 0.75rem 0;">
             <strong style="font-size: 1.75rem; letter-spacing: 0.14em; font-variant-numeric: tabular-nums;">{{ formattedCode }}</strong>
             <button type="button" @click="copyText(status.pairCode, 'code')">{{ copiedCode ? '已复制' : '复制' }}</button>
@@ -255,6 +533,319 @@ onUnmounted(() => clearInterval(timer))
         </section>
       </div>
     </template>
+
+    <!-- 常驻内网穿透与公网访问配置（服务关闭/开启时均可编辑保存） -->
+    <section v-if="status" class="mobile-tunnel-card">
+      <div class="row" style="justify-content: space-between; align-items: center;">
+        <div class="row">
+          <strong>内网穿透与公网访问配置</strong>
+          <span class="device-status-pill" :class="tunnelPhaseClass">{{ tunnelPhaseLabel }}</span>
+        </div>
+        <label class="row mobile-auto-row">
+          <input type="checkbox" :checked="status.tunnel.autoStart" :disabled="busy" @change="toggleTunnelAutoStart">
+          <span>随服务自动开启</span>
+        </label>
+      </div>
+
+      <div class="tunnel-tabs">
+        <button
+          type="button"
+          :class="{ active: activeTunnelProvider === 'sakurafrp' }"
+          :disabled="tunnelBusy || status.tunnel.phase === 'running'"
+          @click="selectTunnelProvider('sakurafrp')"
+        >
+          SakuraFrp（国内推荐）
+        </button>
+        <button
+          type="button"
+          :class="{ active: activeTunnelProvider === 'custom' }"
+          :disabled="tunnelBusy || status.tunnel.phase === 'running'"
+          @click="selectTunnelProvider('custom')"
+        >
+          服务器公网 IP / 域名
+        </button>
+        <button
+          type="button"
+          :class="{ active: activeTunnelProvider === 'frp' }"
+          :disabled="tunnelBusy || status.tunnel.phase === 'running'"
+          @click="selectTunnelProvider('frp')"
+        >
+          自建 FRP 服务器
+        </button>
+        <button
+          type="button"
+          :class="{ active: activeTunnelProvider === 'devtunnel' }"
+          :disabled="tunnelBusy || status.tunnel.phase === 'running'"
+          @click="selectTunnelProvider('devtunnel')"
+        >
+          GitHub Dev Tunnels
+        </button>
+        <button
+          type="button"
+          :class="{ active: activeTunnelProvider === 'cloudflare' }"
+          :disabled="tunnelBusy || status.tunnel.phase === 'running'"
+          @click="selectTunnelProvider('cloudflare')"
+        >
+          Cloudflare 穿透
+        </button>
+      </div>
+
+      <!-- 1. SakuraFrp -->
+      <template v-if="activeTunnelProvider === 'sakurafrp'">
+        <template v-if="!status.tunnel.binaries.sakurafrp">
+          <p>使用 SakuraFrp（樱花 FRP）国内节点，延迟低、地址固定，适合国内 4G/5G/Wi-Fi 直连。</p>
+          <div class="row">
+            <button type="button" class="primary" :disabled="tunnelBusy" @click="installTunnelBinary('sakurafrp')">
+              {{ status.tunnel.phase === 'installing' ? '正在下载 SakuraFrp…' : '一键下载 SakuraFrp (frpc)' }}
+            </button>
+            <button type="button" @click="openSakuraPanel">打开 SakuraFrp 面板</button>
+          </div>
+        </template>
+        <template v-else>
+          <p>在 SakuraFrp 面板新建 <strong>TCP</strong> 隧道（本地 IP <code>127.0.0.1</code>，本地端口 <code>9527</code>），填入访问密钥与隧道 ID（可直接粘贴 <code>密钥:隧道ID</code> 自动拆分）。</p>
+          <div class="tunnel-grid">
+            <label class="tunnel-field tunnel-field--wide">
+              <span>访问密钥（Token）</span>
+              <input
+                v-model="sakuraToken"
+                type="password"
+                autocomplete="off"
+                placeholder="Token 或 密钥:隧道ID"
+                :disabled="status.tunnel.phase === 'running'"
+                @input="onSakuraTokenInput"
+              >
+            </label>
+            <label class="tunnel-field">
+              <span>隧道 ID</span>
+              <input
+                v-model="sakuraTunnelId"
+                type="text"
+                inputmode="numeric"
+                placeholder="如 123456"
+                :disabled="status.tunnel.phase === 'running'"
+                @input="sakuraDirty = true"
+              >
+            </label>
+          </div>
+          <div class="row">
+            <button v-if="status.url && status.tunnel.phase !== 'running'" type="button" class="primary" :disabled="tunnelBusy" @click="startTunnel">
+              {{ status.tunnel.phase === 'starting' ? '正在开启穿透…' : '开启公网穿透' }}
+            </button>
+            <button v-else-if="status.tunnel.phase === 'running'" type="button" :disabled="busy" @click="stopTunnel">关闭穿透</button>
+            <button v-if="status.tunnel.phase !== 'running'" type="button" :class="{ primary: !status.url }" :disabled="tunnelBusy" @click="saveTunnelConfig">
+              保存配置
+            </button>
+            <button type="button" @click="openSakuraPanel">打开 SakuraFrp 面板</button>
+          </div>
+        </template>
+      </template>
+
+      <!-- 2. 服务器公网 IP / 域名 -->
+      <template v-else-if="activeTunnelProvider === 'custom'">
+        <p>适用于自有公网服务器 IP、路由器端口映射，或已配置好的 Nginx / frp / cpolar / 花生壳地址（指向 <code>127.0.0.1:9527</code>）。</p>
+        <div class="tunnel-grid">
+          <label class="tunnel-field tunnel-field--narrow">
+            <span>协议</span>
+            <select v-model="customProtocol" :disabled="status.tunnel.phase === 'running'" @change="customUrlDirty = true">
+              <option value="http">http://</option>
+              <option value="https">https://</option>
+            </select>
+          </label>
+          <label class="tunnel-field tunnel-field--wide">
+            <span>服务器公网 IP 或域名</span>
+            <input
+              v-model="customHost"
+              type="text"
+              placeholder="如 120.24.10.5 或 moyu.example.com"
+              :disabled="status.tunnel.phase === 'running'"
+              @input="onCustomHostInput"
+            >
+          </label>
+          <label class="tunnel-field tunnel-field--narrow">
+            <span>公网端口</span>
+            <input
+              v-model="customPort"
+              type="text"
+              inputmode="numeric"
+              placeholder="默认 9527 / 443"
+              :disabled="status.tunnel.phase === 'running'"
+              @input="customUrlDirty = true"
+            >
+          </label>
+        </div>
+        <div v-if="composedCustomUrl" class="tunnel-preview">
+          <span>预览访问地址：</span>
+          <code>{{ composedCustomUrl }}</code>
+        </div>
+        <div class="row">
+          <button v-if="status.url && status.tunnel.phase !== 'running'" type="button" class="primary" :disabled="tunnelBusy || !composedCustomUrl" @click="startTunnel">
+            应用公网地址
+          </button>
+          <button v-else-if="status.tunnel.phase === 'running'" type="button" :disabled="busy" @click="stopTunnel">停用</button>
+          <button v-if="status.tunnel.phase !== 'running'" type="button" :class="{ primary: !status.url }" :disabled="tunnelBusy" @click="saveTunnelConfig">
+            保存配置
+          </button>
+        </div>
+      </template>
+
+      <!-- 3. 自建 FRP 服务器 -->
+      <template v-else-if="activeTunnelProvider === 'frp'">
+        <p>连接你自己的公网服务器 <code>frps</code>，将本机 <code>127.0.0.1:9527</code> 映射到服务器指定端口。</p>
+        <div v-if="!status.tunnel.binaries.frpc" class="row">
+          <button type="button" class="primary" :disabled="tunnelBusy" @click="installTunnelBinary('frpc')">
+            {{ status.tunnel.phase === 'installing' ? '正在下载 frpc…' : '一键下载标准 frpc' }}
+          </button>
+        </div>
+        <template v-else>
+          <div class="tunnel-grid">
+            <label class="tunnel-field tunnel-field--wide">
+              <span>服务器公网 IP / 域名</span>
+              <input
+                v-model="frpServerAddr"
+                type="text"
+                placeholder="如 120.24.10.5"
+                :disabled="status.tunnel.phase === 'running'"
+                @input="frpDirty = true"
+              >
+            </label>
+            <label class="tunnel-field tunnel-field--narrow">
+              <span>frps 端口</span>
+              <input
+                v-model="frpServerPort"
+                type="text"
+                inputmode="numeric"
+                placeholder="7000"
+                :disabled="status.tunnel.phase === 'running'"
+                @input="frpDirty = true"
+              >
+            </label>
+            <label class="tunnel-field tunnel-field--narrow">
+              <span>远程映射端口</span>
+              <input
+                v-model="frpRemotePort"
+                type="text"
+                inputmode="numeric"
+                placeholder="9527"
+                :disabled="status.tunnel.phase === 'running'"
+                @input="frpDirty = true"
+              >
+            </label>
+          </div>
+          <div class="tunnel-grid">
+            <label class="tunnel-field">
+              <span>认证 Token（可选）</span>
+              <input
+                v-model="frpToken"
+                type="password"
+                autocomplete="off"
+                placeholder="与 frps auth.token 一致"
+                :disabled="status.tunnel.phase === 'running'"
+                @input="frpDirty = true"
+              >
+            </label>
+            <label class="tunnel-field tunnel-field--wide">
+              <span>自定义访问域名（可选，如已配 HTTPS 反代）</span>
+              <input
+                v-model="frpPublicUrl"
+                type="text"
+                placeholder="留空默认 http://服务器IP:远程端口"
+                :disabled="status.tunnel.phase === 'running'"
+                @input="frpDirty = true"
+              >
+            </label>
+          </div>
+          <div v-if="composedFrpPreviewUrl" class="tunnel-preview">
+            <span>映射公网地址：</span>
+            <code>{{ composedFrpPreviewUrl }}</code>
+          </div>
+          <div class="row">
+            <button v-if="status.url && status.tunnel.phase !== 'running'" type="button" class="primary" :disabled="tunnelBusy" @click="startTunnel">
+              {{ status.tunnel.phase === 'starting' ? '正在连接 FRP…' : '开启 FRP 穿透' }}
+            </button>
+            <button v-else-if="status.tunnel.phase === 'running'" type="button" :disabled="busy" @click="stopTunnel">关闭穿透</button>
+            <button v-if="status.tunnel.phase !== 'running'" type="button" :class="{ primary: !status.url }" :disabled="tunnelBusy" @click="saveTunnelConfig">
+              保存配置
+            </button>
+          </div>
+        </template>
+      </template>
+
+      <!-- 4. GitHub Dev Tunnels -->
+      <template v-else-if="activeTunnelProvider === 'devtunnel'">
+        <p v-if="!status.tunnel.binaries.devtunnel">
+          使用微软/GitHub 官方 Dev Tunnels，无需服务器，登录 GitHub 即可获得固定 HTTPS 公网域名。
+        </p>
+        <div v-if="!status.tunnel.binaries.devtunnel" class="row">
+          <button type="button" class="primary" :disabled="tunnelBusy" @click="installTunnelBinary('devtunnel')">
+            {{ status.tunnel.phase === 'installing' ? '正在下载 devtunnel…' : '一键下载 devtunnel' }}
+          </button>
+        </div>
+        <template v-else-if="status.tunnel.login">
+          <div class="tunnel-login-box">
+            <small>请在浏览器打开 GitHub 设备授权页并输入下方验证码：</small>
+            <div class="row" style="margin: .4rem 0;">
+              <strong style="font-size: 1.45rem; letter-spacing: 0.12em; font-variant-numeric: tabular-nums;">{{ status.tunnel.login.code }}</strong>
+              <button type="button" class="primary" @click="copyAndOpenLogin">
+                {{ copiedLoginCode ? '已复制并打开' : '复制验证码并打开 GitHub' }}
+              </button>
+              <button type="button" @click="cancelDevTunnelLogin">取消</button>
+            </div>
+            <small>{{ status.tunnel.login.url }}</small>
+          </div>
+        </template>
+        <template v-else-if="!status.tunnel.devtunnelAccount">
+          <p>已检测到 devtunnel 工具，请先登录 GitHub 账号以创建固定域名隧道。</p>
+          <div class="row">
+            <button type="button" class="primary" :disabled="tunnelBusy" @click="startDevTunnelLogin">
+              使用 GitHub 登录
+            </button>
+          </div>
+        </template>
+        <template v-else>
+          <p>GitHub 已登录：<strong>{{ status.tunnel.devtunnelAccount }}</strong></p>
+          <div class="row">
+            <button v-if="status.url && status.tunnel.phase !== 'running'" type="button" class="primary" :disabled="tunnelBusy" @click="startTunnel">
+              {{ status.tunnel.phase === 'starting' ? '正在开启穿透…' : '开启公网穿透' }}
+            </button>
+            <button v-else-if="status.tunnel.phase === 'running'" type="button" :disabled="busy" @click="stopTunnel">关闭穿透</button>
+            <button v-if="!status.url" type="button" class="primary" :disabled="tunnelBusy" @click="saveTunnelConfig">
+              保存为默认方式
+            </button>
+          </div>
+        </template>
+      </template>
+
+      <!-- 5. Cloudflare -->
+      <template v-else>
+        <p>免注册生成临时 <code>https://*.trycloudflare.com</code> 公网域名（每次重启穿透会更换域名）。</p>
+        <div class="row">
+          <button
+            v-if="!status.tunnel.binaries.cloudflare"
+            type="button"
+            class="primary"
+            :disabled="tunnelBusy"
+            @click="installTunnelBinary('cloudflare')"
+          >
+            {{ status.tunnel.phase === 'installing' ? '正在下载 cloudflared…' : '一键下载 cloudflared' }}
+          </button>
+          <template v-else>
+            <button v-if="status.url && status.tunnel.phase !== 'running'" type="button" class="primary" :disabled="tunnelBusy" @click="startTunnel">
+              {{ status.tunnel.phase === 'starting' ? '正在开启穿透…' : '开启公网穿透' }}
+            </button>
+            <button v-else-if="status.tunnel.phase === 'running'" type="button" :disabled="busy" @click="stopTunnel">关闭穿透</button>
+            <button v-if="!status.url" type="button" class="primary" :disabled="tunnelBusy" @click="saveTunnelConfig">
+              保存为默认方式
+            </button>
+          </template>
+        </div>
+      </template>
+
+      <small v-if="configSavedNotice" style="color: var(--color-success, #10b981);">{{ configSavedNotice }}</small>
+      <small v-else-if="status.tunnel.note" style="color: var(--color-text-secondary);">{{ status.tunnel.note }}</small>
+      <div v-if="status.tunnel.error" role="alert" class="tip-banner tip-banner--error">
+        <span>{{ status.tunnel.error }}</span>
+      </div>
+    </section>
 
     <section v-if="status" class="mobile-devices">
       <h2>已配对设备 · {{ status.devices.length }}</h2>

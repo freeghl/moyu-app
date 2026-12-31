@@ -1349,4 +1349,100 @@
     background: var(--color-accent-muted);
     color: var(--color-accent-hover);
   }
+  & .mobile-access .device-status-pill.expired {
+    background: color-mix(in srgb, var(--color-danger, #ef4444) 16%, transparent);
+    color: var(--color-danger, #ef4444);
+  }
+  & .mobile-access .tunnel-public-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .55rem;
+    padding: .55rem .8rem;
+    border-radius: .6rem;
+    background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--edge));
+  }
+  & .mobile-access .mobile-tunnel-card {
+    display: grid;
+    gap: .65rem;
+    padding: .85rem 1rem;
+    border-radius: .7rem;
+    background: var(--panel);
+    border: 1px solid var(--edge);
+  }
+  & .mobile-access .mobile-tunnel-card p {
+    margin: 0;
+    font-size: .84rem;
+    color: var(--color-text-secondary);
+  }
+  & .mobile-access .tunnel-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .4rem;
+  }
+  & .mobile-access .tunnel-tabs button {
+    font-size: .78rem;
+    padding: .3rem .65rem;
+    border-radius: .45rem;
+    border: 1px solid var(--edge);
+    background: var(--control-bg);
+    color: var(--color-text-secondary);
+    cursor: pointer;
+  }
+  & .mobile-access .tunnel-tabs button.active {
+    background: color-mix(in srgb, var(--accent) 16%, var(--control-bg));
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--edge));
+    color: var(--color-text-primary);
+    font-weight: 600;
+  }
+  & .mobile-access .tunnel-login-box {
+    display: grid;
+    gap: .25rem;
+    padding: .65rem .8rem;
+    border-radius: .55rem;
+    background: var(--control-bg);
+    border: 1px solid var(--edge);
+  }
+  & .mobile-access .tunnel-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .65rem;
+    align-items: flex-end;
+  }
+  & .mobile-access .tunnel-field {
+    display: grid;
+    gap: .28rem;
+    flex: 1 1 10rem;
+    min-width: 8rem;
+    font-size: .78rem;
+    color: var(--color-text-secondary);
+  }
+  & .mobile-access .tunnel-field--wide {
+    flex: 2 1 14rem;
+  }
+  & .mobile-access .tunnel-field--narrow {
+    flex: 0 1 8rem;
+    min-width: 6.5rem;
+  }
+  & .mobile-access .tunnel-field input,
+  & .mobile-access .tunnel-field select {
+    width: 100%;
+    box-sizing: border-box;
+  }
+  & .mobile-access .tunnel-preview {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .35rem;
+    font-size: .8rem;
+    color: var(--color-text-secondary);
+  }
+  & .mobile-access .tunnel-preview code {
+    color: var(--color-text-primary);
+    background: var(--control-bg);
+    padding: .15rem .45rem;
+    border-radius: .35rem;
+    border: 1px solid var(--edge);
+  }
 }

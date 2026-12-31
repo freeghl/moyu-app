@@ -58,7 +58,8 @@ function connect() {
     notice.value = '请打开电脑端「手机访问」，扫描新的二维码。'
     return
   }
-  const ws = socket = new WebSocket('ws://' + location.host + '/ws')
+  const wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://'
+  const ws = socket = new WebSocket(wsProto + location.host + '/ws')
   ws.onopen = () => ws.send(JSON.stringify({
     type: pair ? 'pair' : 'auth',
     key: pair || token,

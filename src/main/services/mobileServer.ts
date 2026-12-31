@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto'
-import { createServer, type Server } from 'node:http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { Duplex } from 'node:stream'
 import { hostname, networkInterfaces } from 'node:os'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -20,10 +21,13 @@ import type {
   MobileCommand,
   MobileDecideAction,
   MobileDetail,
+  MobileFrpConfig,
   MobileSend,
   MobileState,
-  MobileStatus
+  MobileStatus,
+  MobileTunnelProvider
 } from '../../shared/agentMobile'
+import { MobileTunnelService, resolveBinary } from './mobileTunnelService'
 
 type Workbench = Awaited<ReturnType<typeof openWorkbench>>
 type Settings = Extract<MobileCommand, { action: 'start' }>
@@ -51,6 +55,15 @@ interface PersistedMobileStore {
   lastSpaces?: string[]
   lastEngines?: { id: string; name: string }[]
   autoStart?: boolean
+  tunnel?: {
+    provider: MobileTunnelProvider
+    customUrl?: string
+    sakuraToken?: string
+    sakuraTunnelId?: string
+    frp?: MobileFrpConfig
+    autoStart?: boolean
+    devtunnelId?: string
+  }
   devices: PersistedDevice[]
 }
 
@@ -63,12 +76,16 @@ const sanitizeText = (value: unknown, max: number, fallback: string) => {
   const trimmed = value.trim().slice(0, max)
   return trimmed || fallback
 }
-const allowedOrigin = (origin: string | undefined, serverUrl: string) => {
+const allowedOrigin = (origin: string | undefined, serverUrl: string, publicUrl: string) => {
   if (!origin) return true
   if (origin === serverUrl) return true
+  if (publicUrl && origin === publicUrl) return true
   if (/^(capacitor|ionic):\/\/localhost$/i.test(origin)) return true
   return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
 }
+
+const isLoopbackAddress = (addr: string | undefined) =>
+  addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
 
 const page = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -97,6 +114,7 @@ export class MobileServer {
     this.assetsDir = assetsDir
   }
   private server?: Server
+  private loopbackServer?: Server
   private ws?: WebSocketServer
   private workbench!: Workbench
   private config!: Settings
@@ -115,7 +133,61 @@ export class MobileServer {
   private heartbeat?: ReturnType<typeof setInterval>
   private ideaUnsub?: () => void
   private ideaAiRequests = new Map<string, Set<string>>()
+  private readonly tunnel = new MobileTunnelService({
+    onStateChange: () => {
+      this.changed()
+    },
+    onDevTunnelId: () => {
+      this.saveStore()
+    }
+  })
   get enabled() { return !!this.server }
+
+  private getPublicUrl(): string {
+    return this.server ? this.tunnel.activePublicUrl : ''
+  }
+
+  private getActiveUrls(): string[] {
+    const out: string[] = []
+    const push = (u: string) => {
+      if (u && !out.includes(u)) out.push(u)
+    }
+    push(this.getPublicUrl())
+    push(this.url)
+    return out
+  }
+
+  private isAllowedHost(reqHost: string | undefined, address: string, isLoopback: boolean): boolean {
+    if (!reqHost) return false
+    if (reqHost === address) return true
+    const publicUrl = this.getPublicUrl()
+    if (publicUrl) {
+      try {
+        if (reqHost === new URL(publicUrl).host) return true
+      } catch {
+        // ignore invalid url
+      }
+    }
+    if (isLoopback && (publicUrl || this.tunnel.currentPhase === 'starting')) {
+      if (reqHost === '127.0.0.1:9527' || reqHost === 'localhost:9527') return true
+    }
+    return false
+  }
+
+  private extractClientIp(req: IncomingMessage): string {
+    const remote = req.socket.remoteAddress ?? ''
+    if (isLoopbackAddress(remote) && this.getPublicUrl()) {
+      const cfIp = req.headers['cf-connecting-ip']
+      if (typeof cfIp === 'string' && cfIp.trim()) {
+        return sanitizeText(cfIp.split(',')[0], 64, remote)
+      }
+      const fwd = req.headers['x-forwarded-for']
+      if (typeof fwd === 'string' && fwd.trim()) {
+        return sanitizeText(fwd.split(',')[0], 64, remote)
+      }
+    }
+    return remote
+  }
 
   shouldAutoStart(): boolean {
     this.loadDevices()
@@ -136,6 +208,9 @@ export class MobileServer {
     this.config = { action: 'start', host, spaces, engines }
     try {
       await this.start(host)
+      if (this.tunnel.shouldAutoStart) {
+        void this.tunnel.start(9527, this.hostId).catch(() => {})
+      }
       return true
     } catch {
       return false
@@ -179,6 +254,9 @@ export class MobileServer {
           }
           if (typeof store.autoStart === 'boolean') {
             this.autoStart = store.autoStart
+          }
+          if (store.tunnel && typeof store.tunnel === 'object') {
+            this.tunnel.hydrate(store.tunnel)
           }
           if (Array.isArray(store.devices)) {
             list = store.devices
@@ -240,6 +318,7 @@ export class MobileServer {
       lastSpaces: this.lastSpaces,
       lastEngines: this.lastEngines,
       autoStart: this.autoStart,
+      tunnel: this.tunnel.exportConfig(),
       devices
     }
     try {
@@ -281,8 +360,51 @@ export class MobileServer {
       this.lastEngines = [...command.engines]
       this.saveStore()
       await this.start(command.host)
+      if (this.tunnel.shouldAutoStart) {
+        void this.tunnel.start(9527, this.hostId).catch(() => {})
+      }
     }
     if (command.action === 'stop') this.stop()
+    if (command.action === 'tunnel-set-config') {
+      this.tunnel.setConfig({
+        provider: command.provider,
+        customUrl: command.customUrl,
+        sakuraToken: command.sakuraToken,
+        sakuraTunnelId: command.sakuraTunnelId,
+        frp: command.frp,
+        autoStart: command.autoStart
+      })
+      this.saveStore()
+    }
+    if (command.action === 'tunnel-install') {
+      await this.tunnel.install(command.provider)
+    }
+    if (command.action === 'tunnel-login-start') {
+      await this.tunnel.startDevTunnelLogin()
+    }
+    if (command.action === 'tunnel-login-cancel') {
+      this.tunnel.cancelDevTunnelLogin()
+    }
+    if (command.action === 'tunnel-open-login') {
+      this.tunnel.openLoginPage()
+    }
+    if (command.action === 'tunnel-open-sakura') {
+      this.tunnel.openSakuraPanel()
+    }
+    if (command.action === 'tunnel-start') {
+      if (!this.server) throw Error('请先开启手机访问服务')
+      await this.tunnel.start(9527, this.hostId, {
+        provider: command.provider,
+        customUrl: command.customUrl,
+        sakuraToken: command.sakuraToken,
+        sakuraTunnelId: command.sakuraTunnelId,
+        frp: command.frp
+      })
+      this.saveStore()
+    }
+    if (command.action === 'tunnel-stop') {
+      this.tunnel.stop()
+    }
     if (this.url && (command.action === 'refresh' || command.action === 'start')) {
       this.issuePair()
     }
@@ -315,6 +437,14 @@ export class MobileServer {
         this.sync(device, true)
       }
     }
+    const tunnelStatus = this.tunnel.getStatus()
+    if (
+      tunnelStatus.provider === 'devtunnel' &&
+      resolveBinary('devtunnel') &&
+      !this.tunnel.hasCheckedDevTunnelAuth()
+    ) {
+      void this.tunnel.refreshDevTunnelAuth()
+    }
     const pairValid = Date.now() < this.expires
     const sortedDevices = Array.from(this.devices.values())
       .sort((a, b) => Number(!!b.socket) - Number(!!a.socket) || b.lastSeen - a.lastSeen)
@@ -334,10 +464,12 @@ export class MobileServer {
       hostId: this.hostId,
       hostName: hostname(),
       url: this.url,
+      publicUrl: this.getPublicUrl(),
       spaces: this.url ? this.config.spaces : [],
       lastHost: this.lastHost,
       lastSpaces: this.lastSpaces,
       autoStart: this.autoStart,
+      tunnel: tunnelStatus,
       pair: pairValid ? this.pair : '',
       pairCode: pairValid ? this.pairCode : '',
       expires: this.expires,
@@ -347,6 +479,7 @@ export class MobileServer {
 
   stop() {
     clearInterval(this.heartbeat)
+    this.tunnel.stop()
     this.ideaUnsub?.()
     this.ideaUnsub = undefined
     for (const reqIds of this.ideaAiRequests.values()) {
@@ -360,9 +493,11 @@ export class MobileServer {
     }
     this.ws?.clients.forEach(socket => socket.close(1001))
     this.ws?.close()
+    this.loopbackServer?.close()
+    this.loopbackServer?.closeAllConnections()
     this.server?.close()
     this.server?.closeAllConnections()
-    this.server = this.ws = undefined
+    this.server = this.loopbackServer = this.ws = undefined
     this.url = ''
     this.clearPair()
   }
@@ -375,8 +510,8 @@ export class MobileServer {
       ['/mobile.css', ['text/css', readFileSync(join(this.assetsDir ?? __dirname, 'mobile.css'), 'utf8')]]
     ])
     const address = host + ':9527'
-    const server = this.server = createServer((req, res) => {
-      if (req.headers.host !== address) {
+    const handleHttp = (req: IncomingMessage, res: ServerResponse, isLoopback: boolean) => {
+      if (!this.isAllowedHost(req.headers.host, address, isLoopback)) {
         res.writeHead(404).end()
         return
       }
@@ -384,7 +519,7 @@ export class MobileServer {
         const corsHeaders = {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type',
+          'Access-Control-Allow-Headers': 'Content-Type, Accept, X-Tunnel-Skip-AntiPhishing-Page',
           'Cache-Control': 'no-store'
         }
         if (req.method === 'OPTIONS') {
@@ -392,6 +527,7 @@ export class MobileServer {
           return
         }
         if (req.method === 'GET') {
+          const publicUrl = this.getPublicUrl()
           res.writeHead(200, {
             ...corsHeaders,
             'Content-Type': 'application/json; charset=utf-8'
@@ -401,9 +537,9 @@ export class MobileServer {
             version: 2,
             hostId: this.hostId,
             hostName: hostname(),
-            url: this.url,
-            urls: this.url ? [this.url] : [],
-            capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault']
+            url: publicUrl || this.url,
+            urls: this.getActiveUrls(),
+            capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel']
           }))
           return
         }
@@ -413,32 +549,60 @@ export class MobileServer {
         res.writeHead(404).end()
         return
       }
+      const publicUrl = this.getPublicUrl()
+      const connectSources = [`ws://${address}`]
+      if (publicUrl) {
+        connectSources.push(publicUrl.replace(/^http/i, 'ws'))
+      }
+      if (isLoopback) {
+        connectSources.push('ws://127.0.0.1:9527', 'ws://localhost:9527')
+      }
       res.writeHead(200, {
         'Content-Type': asset[0] + '; charset=utf-8', 'Cache-Control': 'no-store',
         'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src ws://" + address + "; frame-ancestors 'none'; base-uri 'none'"
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src " + connectSources.join(' ') + "; frame-ancestors 'none'; base-uri 'none'"
       }).end(asset[1])
-    })
-    server.maxConnections = 48
+    }
     const ws = this.ws = new WebSocketServer({ noServer: true, maxPayload: 512000 })
-    server.on('upgrade', (req, socket, head) => {
+    const handleUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer, isLoopback: boolean) => {
       if (
-        req.headers.host !== address ||
-        !allowedOrigin(req.headers.origin, this.url) ||
+        !this.isAllowedHost(req.headers.host, address, isLoopback) ||
+        !allowedOrigin(req.headers.origin, this.url, this.getPublicUrl()) ||
         req.url !== '/ws' ||
         ws.clients.size >= 16
       ) {
         socket.destroy()
         return
       }
-      ws.handleUpgrade(req, socket, head, client => this.connect(client, req.socket.remoteAddress ?? ''))
-    })
+      ws.handleUpgrade(req, socket, head, client => this.connect(client, this.extractClientIp(req)))
+    }
+
+    const server = this.server = createServer((req, res) => handleHttp(req, res, false))
+    server.maxConnections = 48
+    server.on('upgrade', (req, socket, head) => handleUpgrade(req, socket, head, false))
     try {
       await new Promise<void>((resolve, reject) => {
         server.once('error', reject)
         server.listen(9527, host, () => resolve())
       })
     } catch (e) { this.stop(); throw e }
+
+    if (host !== '127.0.0.1') {
+      const loopback = createServer((req, res) => handleHttp(req, res, true))
+      loopback.maxConnections = 48
+      loopback.on('upgrade', (req, socket, head) => handleUpgrade(req, socket, head, true))
+      try {
+        await new Promise<void>((resolve, reject) => {
+          loopback.once('error', reject)
+          loopback.listen(9527, '127.0.0.1', () => resolve())
+        })
+        this.loopbackServer = loopback
+      } catch (err) {
+        loopback.close()
+        console.warn('[moyu] 127.0.0.1:9527 回环监听失败，公网穿透可能不可用：', err)
+      }
+    }
+
     this.url = 'http://' + address
     this.ideaUnsub?.()
     this.ideaUnsub = ideaStore.subscribe((items) => {
@@ -668,9 +832,9 @@ export class MobileServer {
       type: 'state',
       hostId: this.hostId,
       hostName: hostname(),
-      urls: this.url ? [this.url] : [],
+      urls: this.getActiveUrls(),
       deviceId: device.id,
-      capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault'],
+      capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel'],
       state,
       detail,
       token: authenticate ? device.token : undefined
