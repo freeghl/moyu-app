@@ -9,6 +9,7 @@ const online = ref(false)
 const notice = ref('正在连接电脑…')
 const error = ref('')
 const space = ref('')
+const project = ref(-1)
 const selected = ref('')
 const team = ref('')
 const role = ref(0)
@@ -25,11 +26,13 @@ const drawer = ref<HTMLDialogElement>()
 const thread = ref<HTMLElement>()
 const historyList = computed(() => state.value?.jobs.filter(j => j.space === space.value) ?? [])
 const job = computed(() => historyList.value.find(j => j.id === selected.value))
+const currentSpace = computed(() => state.value?.spaces.find(s => s.id === space.value))
+const projects = computed(() => currentSpace.value?.projects ?? [])
 const roster = computed(() => state.value?.teams.find(t => t.id === team.value))
 const running = computed(() => job.value && ['planning','executing','reviewing','chatting'].includes(job.value.phase))
 const locked = computed(() => job.value && ['done','cancelled','queued'].includes(job.value.phase))
 const roles = computed(() => detail.value?.roles ?? roster.value?.roles ?? [])
-const title = computed(() => state.value?.spaces.find(s => s.id === space.value)?.name)
+const title = computed(() => currentSpace.value?.name)
 let socket: WebSocket
 let retry: number | undefined
 let pair = location.hash.slice(1)
@@ -52,6 +55,14 @@ function select(id = '') {
   pinned = true
   if (online.value) socket.send(JSON.stringify({ type: 'watch', job: id }))
   bottom()
+}
+function syncDefaultProject() {
+  const list = state.value?.spaces.find(s => s.id === space.value)?.projects ?? []
+  project.value = list.length ? 0 : -1
+}
+function onSpaceChange() {
+  syncDefaultProject()
+  select()
 }
 function connect() {
   if (!pair && !token) {
@@ -82,7 +93,12 @@ function connect() {
         localStorage.setItem('device', msg.token)
       }
       state.value = msg.state
-      if (!msg.state.spaces.some((s: { id: string }) => s.id === space.value)) space.value = msg.state.spaces[0]?.id ?? ''
+      if (!msg.state.spaces.some((s: { id: string }) => s.id === space.value)) {
+        space.value = msg.state.spaces[0]?.id ?? ''
+        syncDefaultProject()
+      } else if (project.value >= (msg.state.spaces.find((s: { id: string }) => s.id === space.value)?.projects?.length ?? 0)) {
+        syncDefaultProject()
+      }
       if (!roster.value) team.value = msg.state.teams[0]?.id ?? ''
       detail.value = msg.detail?.id === selected.value ? msg.detail : undefined
       if (selected.value && !job.value) select()
@@ -126,8 +142,18 @@ document.addEventListener('visibilitychange', () => {
 watch(team, () => { if (!selected.value) role.value = 0 })
 function submit() {
   if (!online.value || sending.value || !message.value.trim() || socket.readyState !== WebSocket.OPEN) return
-  const request: MobileSend = { type: 'send', job: selected.value, space: space.value, team: team.value,
-    role: role.value, engine: engine.value, task: task.value, text: message.value.trim() }
+  const request: MobileSend = {
+    type: 'send',
+    job: selected.value,
+    space: space.value,
+    team: team.value,
+    role: role.value,
+    engine: engine.value,
+    task: task.value,
+    text: message.value.trim(),
+    directProject: project.value >= 0 ? project.value : undefined,
+    mode: task.value && project.value >= 0 ? 'auto' : 'review'
+  }
   pinned = true
   sending.value = true
   error.value = ''
@@ -148,7 +174,7 @@ connect()
     </header>
     <dialog ref="drawer" aria-label="工作空间和历史会话">
       <header><strong>工作空间</strong><button aria-label="关闭" @click="drawer?.close()">×</button></header>
-      <select aria-label="工作空间" v-model="space" :disabled="sending" @change="select()">
+      <select aria-label="工作空间" v-model="space" :disabled="sending" @change="onSpaceChange">
         <option v-for="s in state.spaces" :key="s.id" :value="s.id">{{ s.name }}</option>
       </select>
       <button class="new" :disabled="sending" @click="select()">＋ 新建会话</button>
@@ -167,6 +193,13 @@ connect()
           <button :aria-pressed="task" @click="task = true" :disabled="sending">新建任务</button>
         </nav>
         <p v-if="!state.teams.length">请先在电脑上创建团队。</p>
+        <label>工作空间<select v-model="space" :disabled="sending" @change="onSpaceChange">
+          <option v-for="s in state.spaces" :key="s.id" :value="s.id">{{ s.name }}</option>
+        </select></label>
+        <label v-if="projects.length">项目目录<select v-model.number="project" :disabled="sending">
+          <option v-for="(p, i) in projects" :key="p" :value="i">直连 · {{ p }}</option>
+          <option :value="-1">仅纯对话（只读）</option>
+        </select></label>
         <label>团队<select v-model="team" :disabled="sending">
           <option v-for="t in state.teams" :key="t.id" :value="t.id">{{ t.name }}</option>
         </select></label>
@@ -176,12 +209,13 @@ connect()
           </select></label>
           <label>Agent<select v-model="engine" :disabled="sending">
             <option value="">跟随角色配置</option>
-            <option v-for="e in state.engines" :key="e.id" :value="e.id">{{ e.name }}</option>
+            <option v-for="e in state.engines" :key="e.id" :value="e.id" :disabled="project >= 0 && e.cli === false">{{ e.name }}{{ project >= 0 && e.cli === false ? '（仅纯对话）' : '' }}</option>
           </select></label>
         </template>
-        <small v-else>按团队配置发起只读任务，审批请回电脑操作。</small>
+        <small v-else>{{ project >= 0 ? '将在所选项目目录全自动执行（可修改代码与部署）。' : '按团队配置发起只读任务，审批请回电脑操作。' }}</small>
       </section>
       <template v-else-if="detail && job">
+        <small v-if="detail.projectPath">项目直连 · {{ detail.projectPath }}</small>
         <p class="me" v-if="job.chatRole == null">{{ detail.goal }}</p>
         <details v-if="detail.plan"><summary>任务计划</summary><p>{{ detail.plan }}</p></details>
         <p v-for="(m,i) in detail.messages" :key="i">{{ m }}</p>

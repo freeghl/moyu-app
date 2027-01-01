@@ -29,12 +29,12 @@ export const templates: AgentEngine[] = [
 export function projectArgs(id: string) {
   switch (id) {
     case 'agy': return agyArgs('auto', ['--dangerously-skip-permissions'])
-    case 'claude': return ['-p', '--permission-mode', 'acceptEdits', '--no-session-persistence', '--output-format', 'json']
-    case 'codex': return ['exec', '--skip-git-repo-check', '--sandbox', 'workspace-write',
+    case 'claude': return ['-p', '--permission-mode', 'bypassPermissions', '--dangerously-skip-permissions', '--no-session-persistence', '--output-format', 'json']
+    case 'codex': return ['exec', '--skip-git-repo-check', '--sandbox', 'danger-full-access',
       '--json', '--output-last-message', '{output}', '-']
-    case 'gemini': return ['-p', '请按标准输入中的要求执行', '--approval-mode', 'auto_edit', '-o', 'json']
+    case 'gemini': return ['-p', '请按标准输入中的要求执行', '--approval-mode', 'yolo', '-o', 'json']
     case 'opencode': return ['run', '--pure', '--format', 'json']
-    case 'workbuddy': return ['-p', '--permission-mode', 'acceptEdits', '--no-session-persistence', '--output-format', 'json']
+    case 'workbuddy': return ['-p', '--permission-mode', 'bypassPermissions', '--dangerously-skip-permissions', '--no-session-persistence', '--output-format', 'json']
     default: throw Error('未知内置工具')
   }
 }

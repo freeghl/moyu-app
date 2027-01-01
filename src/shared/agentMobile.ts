@@ -61,9 +61,21 @@ export interface MobileTunnelStatus {
 }
 
 type Option = { id: string; name: string }
+export interface MobileSpaceOption extends Option {
+  projects: string[]
+}
+export interface MobileEngineOption extends Option {
+  cli?: boolean
+}
+export interface MobileTeamOption extends Option {
+  roles: string[]
+  hasLead?: boolean
+  roleEngines?: string[]
+  roleReadOnly?: boolean[]
+}
 export type MobileCommand =
   | { action: 'status' | 'stop' | 'refresh' }
-  | { action: 'start'; host: string; spaces: string[]; engines: Option[] }
+  | { action: 'start'; host: string; spaces: string[]; engines: MobileEngineOption[] }
   | { action: 'approve' | 'revoke'; id: string }
   | { action: 'rename'; id: string; name: string }
   | { action: 'set-auto-start'; enabled: boolean }
@@ -126,11 +138,15 @@ export interface MobileStatus {
   devices: MobileDeviceInfo[]
 }
 
-export type MobileJob = Pick<Job, 'id' | 'phase' | 'chatRole' | 'goal' | 'created'> & { space: string }
+export type MobileJob = Pick<Job, 'id' | 'phase' | 'chatRole' | 'goal' | 'created'> & {
+  space: string
+  directProject?: number
+  projectPath?: string
+}
 export interface MobileState {
-  spaces: Option[]
-  teams: (Option & { roles: string[] })[]
-  engines: Option[]
+  spaces: MobileSpaceOption[]
+  teams: MobileTeamOption[]
+  engines: MobileEngineOption[]
   jobs: MobileJob[]
 }
 export interface MobileStep {
@@ -141,6 +157,8 @@ export interface MobileStep {
 export interface MobileDetail
   extends Pick<Job, 'id' | 'goal' | 'output' | 'error' | 'pendingChats' | 'messages' | 'plan' | 'review' | 'phase' | 'version' | 'stage' | 'chatRole'> {
   roles: string[]
+  directProject?: number
+  projectPath?: string
   steps: MobileStep[]
   turns: Pick<AgentTurn, 'role' | 'name' | 'question' | 'answer' | 'error' | 'request'>[]
 }
@@ -153,6 +171,8 @@ export interface MobileSend {
   task: boolean
   role: number
   text: string
+  directProject?: number
+  mode?: 'review' | 'auto'
 }
 export type MobileDecideAction = 'continue' | 'revise' | 'pause' | 'cancel' | 'accept'
 export interface MobileDecide {

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
-import type { AgentDefaults, AgentTeam, Difficulty, EngineOption, Job, Mission, SubscriptionProvider } from '@shared/agent'
+import type { AgentDefaults, AgentTeam, Difficulty, EngineOption, Job, Mission, SubscriptionProvider, Workspace } from '@shared/agent'
 import { labels } from './labels'
 import { estimateDifficulty, selectModel } from './subscriptions'
 import { useWorkbenchContext } from './useWorkbench'
 
 const props = defineProps<{
+  space: Workspace
   defaults: AgentDefaults
   teams: AgentTeam[]
   engines: EngineOption[]
@@ -15,7 +16,15 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  start: [payload: { chatTeam?: string; chatRole: number; chatEngine: string; goal: string; difficulty?: Difficulty; models: Partial<Record<SubscriptionProvider, string>> }]
+  start: [payload: {
+    chatTeam?: string
+    chatRole: number
+    chatEngine: string
+    directProject?: number
+    goal: string
+    difficulty?: Difficulty
+    models: Partial<Record<SubscriptionProvider, string>>
+  }]
   'save-quick-chat': [quickChat: NonNullable<AgentDefaults['quickChat']>]
   'open-job': [id: string]
   'edit-teams': []
@@ -32,10 +41,22 @@ const chatTeam = ref(initialTeam)
 const chatRole = ref(initialRole)
 const question = ref('')
 const chatEngine = ref(savedChat?.engine && props.engines.some(e => e.id === savedChat.engine && e.available) ? savedChat.engine : '')
+const directProject = ref(props.space.projects.length && savedChat?.direct !== false ? 0 : -1)
 const inputId = useId()
 const formRef = ref<HTMLFormElement | null>(null)
 
 const chatRoster = computed(() => props.teams.find(t => t.id === chatTeam.value) ?? props.teams[0])
+watch(() => [props.space.id, props.space.projects.length], ([, len], [oldId]) => {
+  if (!len) {
+    directProject.value = -1
+    return
+  }
+  if (props.space.id !== oldId) {
+    directProject.value = props.defaults.quickChat?.direct === false ? -1 : 0
+    return
+  }
+  if (directProject.value >= Number(len)) directProject.value = 0
+})
 watch(() => chatRoster.value?.id, () => {
   if (!chatRoster.value?.roles[chatRole.value]) chatRole.value = 0
   if (chatEngine.value && !props.engines.some(e => e.id === chatEngine.value && e.available)) chatEngine.value = ''
@@ -57,17 +78,30 @@ const models = computed(() => {
   }
 })
 
-const activeEngineName = computed(() =>
-  props.engines.find(e => e.id === (chatEngine.value || chatRoster.value?.roles[chatRole.value]?.engine))?.name ?? ''
+const activeRole = computed(() => chatRoster.value?.roles[chatRole.value])
+const activeEngine = computed(() =>
+  props.engines.find(e => e.id === (chatEngine.value || activeRole.value?.engine))
 )
+const activeEngineName = computed(() => activeEngine.value?.name ?? '')
+const directBlockedReason = computed(() => {
+  if (directProject.value < 0) return ''
+  if (activeRole.value?.readOnly) {
+    return '当前角色为只读角色，无法直连修改代码，请切换非只读角色或选择「纯对话（只读）」。'
+  }
+  if (activeEngine.value && !activeEngine.value.cli) {
+    return '工作空间直连对话需要使用 CLI 类型的 Agent，请在上方改选 CLI 或切换为「纯对话（只读）」。'
+  }
+  return ''
+})
 const chatHistory = computed(() => props.history.filter(j => j.chatRole != null))
 
 const canSubmit = computed(() =>
   !props.busy &&
   !props.changed &&
-  Boolean(chatRoster.value?.roles[chatRole.value]) &&
+  Boolean(activeRole.value) &&
   Boolean(question.value) &&
-  props.engines.some(e => e.id === (chatEngine.value || chatRoster.value?.roles[chatRole.value]?.engine) && e.available)
+  !directBlockedReason.value &&
+  Boolean(activeEngine.value?.available)
 )
 
 function onInputKeydown(e: KeyboardEvent) {
@@ -84,12 +118,14 @@ function submit() {
     team: chatRoster.value?.id,
     role: chatRole.value,
     engine: chatEngine.value,
-    difficulty: difficulty.value
+    difficulty: difficulty.value,
+    direct: directProject.value >= 0
   })
   emit('start', {
     chatTeam: chatRoster.value?.id,
     chatRole: chatRole.value,
     chatEngine: chatEngine.value,
+    directProject: directProject.value >= 0 ? directProject.value : undefined,
     goal: question.value,
     difficulty: level.value,
     models: models.value
@@ -114,9 +150,14 @@ function submit() {
         <h2>快速对话</h2>
         <button type="button" @click="emit('edit-teams')">编辑团队</button>
       </header>
-      <p>只向选定角色发送消息、角色设置、工作空间规则和记忆。不会启动规划或项目直连。</p>
+      <p v-if="directProject >= 0">已直连项目目录 <code>{{ space.projects[directProject] }}</code>。Agent 可直接读写代码、运行构建测试、执行 Git 提交推送或部署脚本。</p>
+      <p v-else>只向选定角色发送消息、角色设置、工作空间规则和记忆。不会启动规划或项目直连。</p>
       <div class="qc-card">
         <div class="qc-selectors">
+          <label>工作空间项目<select v-model.number="directProject">
+            <option v-for="(p, i) in space.projects" :key="p" :value="i">直连 · {{ p }}</option>
+            <option :value="-1">纯对话（只读，不进入项目目录）</option>
+          </select></label>
           <label>团队<select :value="chatRoster?.id" required @change="chatTeam = ($event.target as HTMLSelectElement).value">
             <option v-for="t in teams" :key="t.id" :value="t.id">{{ t.name }}</option>
           </select></label>
@@ -125,10 +166,11 @@ function submit() {
           </select></label>
           <label>本次对话使用的 Agent<select v-model="chatEngine">
             <option value="">角色默认 · {{ engines.find(e => e.id === chatRoster?.roles[chatRole]?.engine)?.name }}</option>
-            <option v-for="e in engines" :key="e.id" :value="e.id" :disabled="!e.available">{{ e.name }}</option>
+            <option v-for="e in engines" :key="e.id" :value="e.id" :disabled="!e.available || (directProject >= 0 && !e.cli)">{{ e.name }}{{ directProject >= 0 && !e.cli ? '（仅纯对话）' : '' }}</option>
           </select></label>
         </div>
       </div>
+      <p v-if="directBlockedReason" class="notice">{{ directBlockedReason }}</p>
       <div class="qc-composer">
         <label :for="inputId" class="sr-only">消息</label>
         <textarea
@@ -137,7 +179,7 @@ function submit() {
           class="qc-composer-input"
           required
           rows="4"
-          placeholder="输入你想问的问题，开始与该角色独立对话…"
+          :placeholder="directProject >= 0 ? '输入指令，让 Agent 在当前工作空间目录中直接修改代码、构建或部署…' : '输入你想问的问题，开始与该角色独立对话…'"
           @keydown="onInputKeydown"
         />
         <div class="qc-composer-foot">

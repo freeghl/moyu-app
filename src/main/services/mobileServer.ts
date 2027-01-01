@@ -17,10 +17,12 @@ import {
   type IdeaItem,
   type IdeaUpdateInput
 } from '../../shared/idea'
+import { templates } from '../../shared/agentEngines'
 import type {
   MobileCommand,
   MobileDecideAction,
   MobileDetail,
+  MobileEngineOption,
   MobileFrpConfig,
   MobileSend,
   MobileState,
@@ -53,7 +55,7 @@ interface PersistedMobileStore {
   hostId: string
   lastHost?: string
   lastSpaces?: string[]
-  lastEngines?: { id: string; name: string }[]
+  lastEngines?: MobileEngineOption[]
   autoStart?: boolean
   tunnel?: {
     provider: MobileTunnelProvider
@@ -125,7 +127,7 @@ export class MobileServer {
   private hostId = ''
   private lastHost = ''
   private lastSpaces: string[] = []
-  private lastEngines: { id: string; name: string }[] = []
+  private lastEngines: MobileEngineOption[] = []
   private autoStart = false
   private url = ''
   private pair = ''
@@ -277,7 +279,7 @@ export class MobileServer {
           }
           if (Array.isArray(store.lastEngines)) {
             this.lastEngines = store.lastEngines.filter(
-              (e): e is { id: string; name: string } =>
+              (e): e is MobileEngineOption =>
                 !!e && typeof e.id === 'string' && typeof e.name === 'string'
             )
           }
@@ -583,7 +585,7 @@ export class MobileServer {
             hostName: hostname(),
             url: publicUrl || this.url,
             urls: this.getActiveUrls(),
-            capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel']
+            capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel', 'direct-workspace']
           }))
           return
         }
@@ -817,6 +819,28 @@ export class MobileServer {
     return !this.config.spaces.length || this.config.spaces.includes(id)
   }
 
+  private getAvailableEngines(): MobileEngineOption[] {
+    const out: MobileEngineOption[] = []
+    const seen = new Set<string>()
+    const configuredNames = new Map(this.config.engines.map(e => [e.id, e.name]))
+    const availableSet = new Set(this.workbench.state.available)
+    for (const e of [...this.workbench.state.engines, ...templates]) {
+      if (e.kind !== 'cli' || !availableSet.has(e.id) || seen.has(e.id)) continue
+      seen.add(e.id)
+      out.push({
+        id: e.id,
+        name: configuredNames.get(e.id) || `${e.name} · CLI`,
+        cli: true
+      })
+    }
+    for (const e of this.config.engines) {
+      if (seen.has(e.id)) continue
+      seen.add(e.id)
+      out.push({ id: e.id, name: e.name, cli: Boolean(e.cli) })
+    }
+    return out
+  }
+
   private async submit(msg: MobileSend) {
     const { space, team, role, engine, task } = msg
     const goal = typeof msg.text === 'string' ? msg.text.trim() : ''
@@ -830,12 +854,24 @@ export class MobileServer {
       return job.id
     }
     const roster = state.teams?.find(t => t.id === team)
-    if (!roster || !roster.roles[role] || (engine && !this.config.engines.some(e => e.id === engine))) {
+    if (!roster || !roster.roles[role] || (engine && !this.getAvailableEngines().some(e => e.id === engine))) {
       throw Error('请重新选择团队和 Agent')
     }
+    const hasDirect = typeof msg.directProject === 'number' && Number.isInteger(msg.directProject) && msg.directProject >= 0
+    if (hasDirect && !target.projects[msg.directProject!]) {
+      throw Error('所选项目目录不存在，请重新选择工作空间项目')
+    }
+    const directProject = hasDirect ? msg.directProject! : undefined
+    const taskMode = msg.mode === 'auto' ? 'auto' : 'review'
     return start({
-      space: target, goal, write: false, autoApply: false, files: target.projects.map(() => []),
-      mode: 'review', dispatchMode: 'direct',
+      space: target,
+      goal,
+      write: directProject != null,
+      autoApply: false,
+      files: target.projects.map(() => []),
+      directProject,
+      mode: task ? taskMode : 'manual',
+      dispatchMode: 'direct',
       ...(task ? { orders: [{ id: team }] } : { chatRole: role, chatTeam: team, chatEngine: engine || undefined })
     })
   }
@@ -847,11 +883,25 @@ export class MobileServer {
     const ids = new Set(visible.map(s => s.id))
     const allowed = jobs.filter(j => ids.has(j.space.id))
     const state: MobileState = {
-      spaces: visible.map(option),
-      engines: this.config.engines.map(option),
-      teams: (teams ?? []).map(t => ({ ...option(t), roles: t.roles.map(r => r.name) })),
-      jobs: allowed.map(j => ({ id: j.id, goal: j.goal.slice(0, 100), created: j.created,
-        phase: j.phase, space: j.space.id, chatRole: j.chatRole }))
+      spaces: visible.map(s => ({ id: s.id, name: s.name, projects: [...s.projects] })),
+      engines: this.getAvailableEngines(),
+      teams: (teams ?? []).map(t => ({
+        ...option(t),
+        hasLead: t.hasLead !== false,
+        roles: t.roles.map(r => r.name),
+        roleEngines: t.roles.map(r => r.engine),
+        roleReadOnly: t.roles.map(r => Boolean(r.readOnly))
+      })),
+      jobs: allowed.map(j => ({
+        id: j.id,
+        goal: j.goal.slice(0, 100),
+        created: j.created,
+        phase: j.phase,
+        space: j.space.id,
+        chatRole: j.chatRole,
+        directProject: j.directProject,
+        projectPath: j.directProject != null ? j.space.projects[j.directProject] : undefined
+      }))
     }
     const job = allowed.find(j => j.id === device.job)
     const detail: MobileDetail | undefined = job && {
@@ -861,6 +911,8 @@ export class MobileServer {
       version: job.version,
       stage: job.stage,
       chatRole: job.chatRole,
+      directProject: job.directProject,
+      projectPath: job.directProject != null ? job.space.projects[job.directProject] : undefined,
       roles: job.space.roles.map(r => r.name),
       steps: (job.steps ?? []).map(({ task, role, result }) => ({ task, role, result })),
       pendingChats: job.pendingChats,
@@ -878,7 +930,7 @@ export class MobileServer {
       hostName: hostname(),
       urls: this.getActiveUrls(),
       deviceId: device.id,
-      capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel'],
+      capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel', 'direct-workspace'],
       state,
       detail,
       token: authenticate ? device.token : undefined

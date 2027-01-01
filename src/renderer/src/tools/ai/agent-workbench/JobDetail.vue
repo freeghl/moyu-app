@@ -154,7 +154,7 @@ function diff(source: Source) {
     <div v-if="!finished && !running && !queued && job.space.roles.some(r => r.backup)" class="row">
       <template v-for="(role,i) in job.space.roles" :key="i">
         <button v-if="role.backup && role.backup !== role.engine && (!standalone || job.chatRole === i)"
-          :disabled="busy || !engines.some(e => e.id === role.backup && e.available && (!direct || !isWorkerRole(job, i) || role.readOnly || e.cli))"
+          :disabled="busy || !engines.some(e => e.id === role.backup && e.available && (!direct || (standalone ? job.chatRole !== i : !isWorkerRole(job, i)) || role.readOnly || e.cli))"
           @click="emit('decide', { action: 'backup', role: i, id: job.id, version: job.version })">
           {{ exhausted.includes(role.engine) ? '额度耗尽 · ' : '' }}{{ role.name }} 切换至 {{ engines.find(e => e.id === role.backup)?.name || '不可用' }}
         </button>
@@ -163,7 +163,8 @@ function diff(source: Source) {
     <p v-if="job.difficulty">任务难度 · {{ { simple: '简单', normal: '常规', complex: '复杂' }[job.difficulty] }}</p>
     <slot />
     <div v-if="direct && !isTipDismissed(`job.direct:${job.id}`)" class="notice notice-row">
-      <span>项目直连 · {{ job.space.projects[job.directProject!] }}。文件修改即时生效，取消和重新规划都不会撤销修改。</span>
+      <span v-if="standalone">工作空间直连对话 · {{ job.space.projects[job.directProject!] }}。Agent 可直接读写项目代码并执行构建、Git 提交推送或部署命令。</span>
+      <span v-else>项目直连 · {{ job.space.projects[job.directProject!] }}。文件修改即时生效，取消和重新规划都不会撤销修改。</span>
       <button type="button" class="tip-close" aria-label="关闭提示" @click="dismissTip(`job.direct:${job.id}`)">✕</button>
     </div>
     <div v-if="job.gitTask?.branch && (job.phase === 'done' || job.phase === 'acceptance') && !isTipDismissed(`job.git-done:${job.id}`)" class="notice notice-row">
@@ -297,7 +298,7 @@ function diff(source: Source) {
           class="chat-composer-input"
           required
           rows="3"
-          placeholder="输入消息，仅与该角色对话，不推进任务…"
+          :placeholder="standalone && direct ? '输入消息，让 Agent 在当前工作空间中修改代码、构建或部署…' : '输入消息，仅与该角色对话，不推进任务…'"
           @keydown="onComposerKeydown"
         />
         <div class="chat-composer-foot">

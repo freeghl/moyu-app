@@ -236,6 +236,7 @@ function startChat(payload: {
   chatTeam?: string
   chatRole: number
   chatEngine: string
+  directProject?: number
   goal: string
   difficulty?: 'simple' | 'normal' | 'complex'
   models: Partial<Record<'codex' | 'agy', string>>
@@ -247,7 +248,8 @@ function startChat(payload: {
       space: space.value,
       mode: 'manual',
       files: space.value.projects.map(() => []),
-      write: false,
+      directProject: payload.directProject,
+      write: payload.directProject != null,
       autoApply: false
     })))
   })
@@ -387,6 +389,7 @@ function decide(input: Decision) {
         />
         <QuickChat
           v-else-if="page === 'chat'"
+          :space="space"
           :defaults="defaults"
           :teams="teams"
           :engines="engines"

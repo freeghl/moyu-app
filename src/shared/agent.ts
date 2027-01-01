@@ -90,6 +90,7 @@ export interface AgentDefaults {
     role?: number
     engine?: string
     difficulty?: Difficulty | 'auto' | 'default'
+    direct?: boolean
   }
 }
 

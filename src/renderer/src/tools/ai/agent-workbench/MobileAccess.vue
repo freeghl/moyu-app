@@ -328,7 +328,7 @@ function start() {
     action: 'start',
     host: host.value,
     spaces: [...spaces.value],
-    engines: props.engines.filter(e => e.available).map(({ id, name }) => ({ id, name }))
+    engines: props.engines.filter(e => e.available).map(({ id, name, cli }) => ({ id, name, cli }))
   })
 }
 

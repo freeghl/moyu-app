@@ -240,7 +240,11 @@ export async function openWorkbench(notify: (state: AgentState) => void,
           const role = job.chat?.role ?? (count === 1 ? currentRole(job) : next.role)
           const member = job.space.roles[role]
           const config = engineById(member.engine, job.engines ?? [])
-          const direct = !job.chat && job.directProject != null && isWorkerRole(job, role) && !member.readOnly
+          const direct = job.directProject != null && (
+            job.chatRole != null
+              ? Boolean(job.chat) && role === job.chatRole && !member.readOnly
+              : !job.chat && isWorkerRole(job, role) && !member.readOnly
+          )
           if (direct && config.kind !== 'cli') throw Error('项目直连的执行角色需要使用 CLI')
           if (direct && job.gitTask) {
             await checkTaskBranch(job)
@@ -344,12 +348,23 @@ export async function openWorkbench(notify: (state: AgentState) => void,
           return
         }
         persist()
+        if (job.chatRole != null && job.directProject != null) void drainQueue()
       }
     }
   }
 
-  function resolveTeam(space: Workspace, direct?: number, groups?: TeamGroup[], dispatchMode?: DispatchMode) {
+  function resolveTeam(space: Workspace, direct?: number, groups?: TeamGroup[], dispatchMode?: DispatchMode, chatRole?: number) {
     if (direct != null && (!Number.isInteger(direct) || !space.projects[direct])) throw Error('请选择直连项目')
+    if (chatRole != null) {
+      const active = space.roles[chatRole]
+      if (!active) throw Error('对话角色无效')
+      const primary = engineById(active.engine, state.engines)
+      if (direct != null) {
+        if (active.readOnly) throw Error('所选角色为只读角色，无法直连修改代码，请切换其他角色或关闭工作空间直连')
+        if (primary.kind !== 'cli') throw Error('工作空间直连对话需要使用 CLI 类型的 Agent')
+      }
+      return structuredClone(state.engines.filter(e => e.id === primary.id || e.id === active.backup))
+    }
     const selected = space.roles.map(r => engineById(r.engine, state.engines))
     if (direct != null) {
       const workers = selected.filter((_, i) => !space.roles[i].readOnly && isWorkerRole({ dispatchMode, groups, space }, i))
@@ -457,8 +472,13 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       throw Error('请先保存工作空间并填写任务')
     }
     const chatRoles = mission.chatTeam ? teams.find(t => t.id === mission.chatTeam)?.roles ?? [] : space.roles
-    if (mission.chatRole != null && (!Number.isInteger(mission.chatRole) || !chatRoles[mission.chatRole] ||
-      mission.directProject != null || mission.gitTask || mission.write || mission.autoApply)) throw Error('对话角色或权限无效')
+    if (mission.chatRole != null && (
+      !Number.isInteger(mission.chatRole) ||
+      !chatRoles[mission.chatRole] ||
+      mission.gitTask ||
+      mission.autoApply ||
+      (mission.write && mission.directProject == null)
+    )) throw Error('对话角色或权限无效')
     const { roles, groups } = mission.chatRole == null
       ? composeTeams(teams, mission)
       : { roles: chatRoles, groups: undefined }
@@ -471,7 +491,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       if (member.engine !== mission.chatEngine) delete member.choice
       member.engine = mission.chatEngine
     }
-    const engines = resolveTeam(team, mission.directProject, groups, mission.dispatchMode)
+    const engines = resolveTeam(team, mission.directProject, groups, mission.dispatchMode, mission.chatRole)
     const task = mission.gitTask
     if (task) {
       const path = space.projects[task.project]
@@ -554,7 +574,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       if (action === 'cancel') job.phase = job.chatRole != null ? 'done' : 'cancelled'
       log(job, action === 'cancel' ? job.chatRole != null ? '已结束对话' : '已取消' : '已停止当前调用')
       persist()
-      if (action === 'cancel') void drainQueue()
+      if (action === 'cancel' || (action === 'pause' && job.chatRole != null && job.directProject != null)) void drainQueue()
       return
     }
     if (running(job) && action !== 'chat') throw Error('请先暂停任务')
@@ -563,7 +583,9 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       const member = role != null && Number.isInteger(role) ? job.space.roles[role] : undefined
       if (!member?.backup || member.backup === member.engine) throw Error('请先指定备用 Agent')
       const engine = engineById(member.backup, job.engines ?? [])
-      if (job.directProject != null && role != null && isWorkerRole(job, role) && !member.readOnly && engine.kind !== 'cli') throw Error('项目直连需要 CLI')
+      const needsCli = job.directProject != null && role != null && !member.readOnly &&
+        (job.chatRole != null ? role === job.chatRole : isWorkerRole(job, role))
+      if (needsCli && engine.kind !== 'cli') throw Error('项目直连需要 CLI')
       member.backup = member.engine
       delete member.choice
       member.engine = engine.id

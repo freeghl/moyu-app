@@ -305,7 +305,10 @@ export function agentPrompt(job: Job, role: number, index = job.steps.findIndex(
         (job.mode === 'manual' ? '严格沿用参与团队顺序和用户指定的 task。' : ''))
   }
   if (job.directProject != null && isWorkerRole(job, role) && !member.readOnly) {
-    return '你在所选项目根目录内工作。请先阅读项目规范，再直接使用本地工具实现当前步骤。仅修改必要文件，禁止提交或推送。返回 {"result":"改动文件、具体实现与验证结果","edits":[]}，不要返回文件正文。' +
+    const gitHint = job.gitTask?.message
+      ? '工作台会在验收后自动提交本地改动，若用户明确要求推送或部署请按要求执行。'
+      : '可根据任务要求修改代码、运行构建测试、执行 Git 提交推送或部署脚本。'
+    return '你在所选项目根目录内工作。请先阅读项目规范，再直接使用本地工具实现当前步骤。' + gitHint + '返回 {"result":"改动文件、具体实现与验证结果","edits":[]}，不要返回文件正文。' +
       request + '\n' + JSON.stringify(context)
   }
   return (job.directProject != null ? '项目直连模式，只有非只读执行角色可进入所选目录。请根据交接记录规划或复核，文件是初始快照，标明无法独立验证的结果。' : '') +
@@ -322,6 +325,7 @@ function chatContext(job: Job, role: number, question: string) {
     项目快照: job.git?.map(g => ({ path: g.path, branch: g.branch, commit: g.commit }))
   } : undefined
   const base: Record<string, unknown> = {
+    工作空间: job.space.name,
     角色: member.name,
     职责: member.prompt,
     规则: job.space.rules,
@@ -330,6 +334,7 @@ function chatContext(job: Job, role: number, question: string) {
     任务状态: { phase: job.phase, stage: job.stage },
     本人交付: job.steps.filter(s => s.role === role && s.result).map(s => s.result)
   }
+  if (job.directProject != null) base.项目目录 = job.space.projects[job.directProject]
   if (gitInfo) base.Git信息 = gitInfo
   if (hasJobLead(job) && role === 0) {
     base.方案 = job.plan
@@ -376,9 +381,12 @@ export function prepareTurn(job: Job, role: number, engine: string, name: string
   const last = history.at(-1)
   const thread = engine === 'codex' && last?.engine === engine ? last.thread : undefined
   const model = member.choice?.model ?? (engine === 'codex' || engine === 'agy' ? job.models?.[engine] : undefined)
-  const prompt = question ?
-    '这是用户单独向你提问。直接用中文回答，无需任务 JSON，禁止执行工具或修改文件。\n' +
-    JSON.stringify(chatContext(job, role, question)) : agentPrompt(job, role, index)
+  const prompt = question
+    ? (direct
+      ? '你在所选工作空间的项目根目录内与用户直接对话。请先了解项目上下文与规范，直接用中文回复，无需输出任务 JSON；你可以直接使用本地工具读取与修改代码、运行构建与测试、执行 Git 提交推送及部署命令，并在回复中清晰汇报改动文件、执行命令与最终结果。\n'
+      : '这是用户单独向你提问。直接用中文回答，无需任务 JSON，禁止执行工具或修改文件。\n') +
+      JSON.stringify(chatContext(job, role, question))
+    : agentPrompt(job, role, index)
   const request = question ?? (job.stage === 'executing' ? step?.contextRequest || step?.task : job.goal) ?? job.goal
   const turn: AgentTurn = { at: Date.now(), role, engine, name, model, scope, thread, prompt, question, request }
   const retry = last?.error ? '上次调用未完成，请基于已有进度继续，避免重复操作。' + last.error.slice(0, 500) + '\n' : ''
@@ -536,7 +544,11 @@ export function exclusiveProjectPath(job: Pick<Job, 'gitTask' | 'directProject' 
 }
 
 export function hasExclusiveConflict(jobs: Job[], path: string, self?: Job): boolean {
-  return jobs.some(j => j !== self && !['done', 'cancelled', 'queued'].includes(j.phase) && exclusiveProjectPath(j) === path)
+  return jobs.some(j => {
+    if (j === self || exclusiveProjectPath(j) !== path) return false
+    if (j.chatRole != null) return j.phase === 'chatting'
+    return !['done', 'cancelled', 'queued'].includes(j.phase)
+  })
 }
 
 export function nextQueuedJob(jobs: Job[], busyPaths: ReadonlySet<string>): Job | undefined {
