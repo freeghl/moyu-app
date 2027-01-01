@@ -53,6 +53,8 @@ export interface AppPreferences {
   recentTools: string[]
   tools: Record<string, ToolState>
   hoverVideo: HoverVideoPreferences
+  /** 上一次已读的应用版本号，用于升级后首次启动自动弹出本次更新内容 */
+  lastSeenVersion: string
 }
 
 export interface PreferencesPatch {
@@ -63,6 +65,7 @@ export interface PreferencesPatch {
   recentTools?: string[]
   tools?: Record<string, ToolState>
   hoverVideo?: Partial<HoverVideoPreferences>
+  lastSeenVersion?: string
 }
 
 const WORKSPACES: readonly WorkspaceItem[] = ['home', 'all', 'favorites', 'recent', 'settings']
@@ -99,7 +102,8 @@ export function createDefaultPreferences(): AppPreferences {
       enabled: false,
       muted: true,
       sources: [...HOVER_VIDEO_SOURCE_IDS]
-    }
+    },
+    lastSeenVersion: ''
   }
 }
 
@@ -213,7 +217,8 @@ export function normalizePreferences(raw: unknown): AppPreferences {
     favorites: readStringArray(raw.favorites, MAX_FILES),
     recentTools: readStringArray(raw.recentTools, 30),
     tools: readTools(raw.tools),
-    hoverVideo: readHoverVideo(raw.hoverVideo, defaults.hoverVideo)
+    hoverVideo: readHoverVideo(raw.hoverVideo, defaults.hoverVideo),
+    lastSeenVersion: readText(raw.lastSeenVersion, defaults.lastSeenVersion, 32)
   }
 }
 
@@ -226,7 +231,8 @@ export function mergePreferences(base: AppPreferences, patch: PreferencesPatch):
     favorites: patch.favorites ?? base.favorites,
     recentTools: patch.recentTools ?? base.recentTools,
     tools: { ...base.tools, ...patch.tools },
-    hoverVideo: { ...base.hoverVideo, ...patch.hoverVideo }
+    hoverVideo: { ...base.hoverVideo, ...patch.hoverVideo },
+    lastSeenVersion: patch.lastSeenVersion ?? base.lastSeenVersion
   }
 }
 
@@ -242,6 +248,7 @@ export function mergePatches(base: PreferencesPatch | undefined, next: Preferenc
     tools: { ...base.tools, ...next.tools },
     hoverVideo: next.hoverVideo || base.hoverVideo
       ? { ...base.hoverVideo, ...next.hoverVideo }
-      : undefined
+      : undefined,
+    lastSeenVersion: next.lastSeenVersion ?? base.lastSeenVersion
   }
 }

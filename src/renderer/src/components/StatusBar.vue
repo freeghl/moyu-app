@@ -29,6 +29,10 @@ function openSettings(): void {
   navStore.setWorkspace('settings')
 }
 
+function openChangelog(): void {
+  updateStore.openChangelog()
+}
+
 onMounted(() => {
   if (window.api?.timeCoach) {
     void window.api.timeCoach.getStatus().then((st) => {
@@ -115,7 +119,14 @@ onBeforeUnmount(() => {
         <span>{{ updateHint }}</span>
       </button>
       <span v-if="updateHint" class="text-zinc-700">|</span>
-      <span>v{{ updateStore.state.currentVersion || '1.0.0' }}</span>
+      <button
+        type="button"
+        class="cursor-pointer rounded px-1.5 py-0.5 transition hover:bg-white/10 hover:text-(--color-text-primary)"
+        title="点击查看历次更新日志"
+        @click="openChangelog"
+      >
+        v{{ updateStore.state.currentVersion || '1.0.0' }}
+      </button>
     </div>
   </footer>
 </template>

@@ -172,6 +172,8 @@ const api: AppAPI = {
     download: () => ipcRenderer.invoke('update:download'),
     install: () => ipcRenderer.invoke('update:install'),
     openDownload: () => ipcRenderer.invoke('update:open-download'),
+    getReleases: (force) => ipcRenderer.invoke('update:get-releases', force),
+    openReleaseUrl: (url) => ipcRenderer.invoke('update:open-release-url', url),
     onState: (callback) => subscribe('update:state', callback)
   },
   cleaner: {

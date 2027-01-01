@@ -24,4 +24,16 @@ export function registerUpdateIpc(): void {
     if (!isTrustedSender(event)) return false
     return updateService.openDownload()
   })
+
+  ipcMain.handle('update:get-releases', async (event, force?: boolean) => {
+    if (!isTrustedSender(event)) {
+      return { entries: [], source: 'bundled', fetchedAt: null, error: '来源不可信' }
+    }
+    return updateService.getReleases(Boolean(force))
+  })
+
+  ipcMain.handle('update:open-release-url', async (event, url: string) => {
+    if (!isTrustedSender(event) || typeof url !== 'string') return false
+    return updateService.openReleaseUrl(url)
+  })
 }

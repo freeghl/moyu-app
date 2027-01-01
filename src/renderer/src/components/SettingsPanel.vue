@@ -108,6 +108,10 @@ function openBrowserDownload(): void {
   void update.openDownload()
 }
 
+function openChangelog(focusVersion?: string): void {
+  update.openChangelog(focusVersion)
+}
+
 async function installUpdate(): Promise<void> {
   if (installing.value) return
   installing.value = true
@@ -551,7 +555,17 @@ function hideToTray(): void {
             class="rounded-lg border px-3 py-2"
             style="border-color: var(--panel-border); background: var(--control-bg)"
           >
-            <p class="text-[11px] font-medium" style="color: var(--color-text-secondary)">更新说明</p>
+            <div class="flex items-center justify-between gap-2">
+              <p class="text-[11px] font-medium" style="color: var(--color-text-secondary)">更新说明</p>
+              <button
+                type="button"
+                class="cursor-pointer text-[11px] hover:underline"
+                style="color: var(--color-accent-hover)"
+                @click="openChangelog(update.state.latestVersion ?? undefined)"
+              >
+                查看完整日志
+              </button>
+            </div>
             <pre
               class="mt-1 max-h-28 overflow-y-auto font-sans text-[11px] leading-relaxed whitespace-pre-wrap break-words"
               style="color: var(--color-text-tertiary)"
@@ -567,6 +581,14 @@ function hideToTray(): void {
               @click="checkUpdate()"
             >
               检查更新
+            </button>
+            <button
+              type="button"
+              class="cursor-pointer rounded-md border px-3 py-1.5 text-[11px] transition-colors hover:bg-white/[0.04]"
+              style="border-color: var(--color-border-default); color: var(--color-text-secondary)"
+              @click="openChangelog()"
+            >
+              更新日志
             </button>
             <button
               v-if="canInstall"

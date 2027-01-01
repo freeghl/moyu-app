@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, shell } from 'electron'
 import {
@@ -7,7 +8,13 @@ import {
   type UpdateDownloadedEvent,
   type UpdateInfo
 } from 'electron-updater'
-import { createIdleUpdateState, type UpdateInstallResult, type UpdateState } from '@shared/update'
+import {
+  createIdleUpdateState,
+  type ReleaseNoteEntry,
+  type ReleaseNotesResult,
+  type UpdateInstallResult,
+  type UpdateState
+} from '@shared/update'
 import { lifecycle } from './lifecycle'
 import { windowService } from './windowService'
 
@@ -17,9 +24,65 @@ const AUTO_CHECK_DELAY = 8_000
 const AUTO_CHECK_INTERVAL = 4 * 60 * 60 * 1000
 /** 下载进度推送节流，避免高频 IPC 拖慢渲染层 */
 const PROGRESS_EMIT_INTERVAL = 250
+/** 更新日志在线拉取的内存缓存有效期 */
+const RELEASES_CACHE_TTL = 15 * 60 * 1000
+const RELEASES_FETCH_TIMEOUT = 8_000
 const NOTES_LIMIT = 1200
 const DEFAULT_GITHUB_OWNER = 'freeghl'
 const DEFAULT_GITHUB_REPO = 'moyu-app'
+
+interface CachedReleasesFile {
+  fetchedAt: number
+  entries: ReleaseNoteEntry[]
+}
+
+interface GitHubReleaseItem {
+  tag_name?: string
+  name?: string | null
+  body?: string | null
+  published_at?: string | null
+  created_at?: string | null
+  html_url?: string | null
+  draft?: boolean
+  prerelease?: boolean
+}
+
+function normalizeVersion(raw: string): string {
+  return raw.trim().replace(/^v/i, '')
+}
+
+function compareVersionsDesc(a: string, b: string): number {
+  const pa = normalizeVersion(a).split('.').map((n) => Number.parseInt(n, 10) || 0)
+  const pb = normalizeVersion(b).split('.').map((n) => Number.parseInt(n, 10) || 0)
+  const len = Math.max(pa.length, pb.length)
+  for (let i = 0; i < len; i++) {
+    const diff = (pb[i] ?? 0) - (pa[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return b.localeCompare(a, 'en', { numeric: true })
+}
+
+function sanitizeReleaseEntry(raw: unknown): ReleaseNoteEntry | null {
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  const rawTag = typeof item.tag === 'string' ? item.tag.trim() : ''
+  const rawVersion = typeof item.version === 'string' ? normalizeVersion(item.version) : normalizeVersion(rawTag)
+  if (!rawVersion) return null
+  const tag = rawTag || `v${rawVersion}`
+  const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : tag
+  const publishedAt = typeof item.publishedAt === 'string' && item.publishedAt.trim() ? item.publishedAt.trim() : null
+  const body = typeof item.body === 'string' ? item.body.replace(/\r/g, '').trim() : ''
+  const url = typeof item.url === 'string' && /^https?:\/\//i.test(item.url) ? item.url : null
+  return {
+    version: rawVersion,
+    tag,
+    title,
+    publishedAt,
+    body,
+    url,
+    prerelease: Boolean(item.prerelease)
+  }
+}
 
 type ReleaseSource =
   | { kind: 'generic'; url: string }
@@ -85,6 +148,8 @@ class UpdateService {
   private checkTimer?: NodeJS.Timeout
   private bootTimer?: NodeJS.Timeout
   private lastProgressAt = 0
+  private bundledReleases: ReleaseNoteEntry[] | null = null
+  private releasesCache: ReleaseNotesResult | null = null
   private source: ReleaseSource = {
     kind: 'github',
     owner: DEFAULT_GITHUB_OWNER,
@@ -195,12 +260,72 @@ class UpdateService {
   /** 使用系统浏览器打开最新版安装包直链或 Release 页面作为兜底 */
   async openDownload(): Promise<boolean> {
     const target = this.state.downloadUrl || resolveDownloadUrl(this.source)
-    if (!/^https?:\/\//i.test(target)) return false
+    return this.openReleaseUrl(target)
+  }
+
+  /** 安全地在系统浏览器中打开指定 Release 页面 */
+  async openReleaseUrl(target: string): Promise<boolean> {
+    if (!target || !/^https?:\/\//i.test(target)) return false
     try {
       await shell.openExternal(target)
       return true
     } catch {
       return false
+    }
+  }
+
+  /** 获取历史与最新版本的更新日志：优先拉取远端 GitHub Releases，失败时回落磁盘缓存与内置历史 */
+  async getReleases(force = false): Promise<ReleaseNotesResult> {
+    if (
+      !force &&
+      this.releasesCache &&
+      this.releasesCache.source === 'remote' &&
+      this.releasesCache.fetchedAt &&
+      Date.now() - this.releasesCache.fetchedAt < RELEASES_CACHE_TTL
+    ) {
+      return this.releasesCache
+    }
+
+    const bundled = this.loadBundledReleases()
+    const repoInfo =
+      this.source.kind === 'github'
+        ? { owner: this.source.owner, repo: this.source.repo }
+        : { owner: DEFAULT_GITHUB_OWNER, repo: DEFAULT_GITHUB_REPO }
+
+    try {
+      const remoteEntries = await this.fetchGitHubReleases(repoInfo.owner, repoInfo.repo)
+      const merged = this.mergeReleases(remoteEntries, bundled)
+      const fetchedAt = Date.now()
+      const result: ReleaseNotesResult = {
+        entries: merged,
+        source: 'remote',
+        fetchedAt,
+        error: null
+      }
+      this.releasesCache = result
+      void this.saveReleasesDiskCache({ fetchedAt, entries: remoteEntries })
+      return result
+    } catch (error) {
+      const reason = describeError(error)
+      const disk = await this.loadReleasesDiskCache()
+      if (disk && disk.entries.length > 0) {
+        const result: ReleaseNotesResult = {
+          entries: this.mergeReleases(disk.entries, bundled),
+          source: 'cache',
+          fetchedAt: disk.fetchedAt,
+          error: reason
+        }
+        this.releasesCache = result
+        return result
+      }
+      const result: ReleaseNotesResult = {
+        entries: this.mergeReleases([], bundled),
+        source: 'bundled',
+        fetchedAt: null,
+        error: reason
+      }
+      this.releasesCache = result
+      return result
     }
   }
 
@@ -334,6 +459,140 @@ class UpdateService {
       owner: DEFAULT_GITHUB_OWNER,
       repo: DEFAULT_GITHUB_REPO
     }
+  }
+
+  private get releasesCacheFilePath(): string {
+    return join(app.getPath('userData'), 'update-releases-cache.json')
+  }
+
+  private loadBundledReleases(): ReleaseNoteEntry[] {
+    if (this.bundledReleases) return this.bundledReleases
+    const candidates = [
+      join(__dirname, 'release-notes.json'),
+      join(app.getAppPath(), 'out', 'main', 'release-notes.json')
+    ]
+    for (const file of candidates) {
+      if (!existsSync(file)) continue
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+        if (Array.isArray(parsed)) {
+          this.bundledReleases = parsed
+            .map(sanitizeReleaseEntry)
+            .filter((item): item is ReleaseNoteEntry => item !== null)
+          return this.bundledReleases
+        }
+      } catch {
+        // 解析失败时继续尝试下一个候选文件
+      }
+    }
+    this.bundledReleases = []
+    return this.bundledReleases
+  }
+
+  private async fetchGitHubReleases(owner: string, repo: string): Promise<ReleaseNoteEntry[]> {
+    const endpoint = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?per_page=30`
+    const response = await fetch(endpoint, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `moyu-app/${this.state.currentVersion || app.getVersion()}`
+      },
+      signal: AbortSignal.timeout(RELEASES_FETCH_TIMEOUT)
+    })
+    if (!response.ok) {
+      if (response.status === 403 || response.status === 429) {
+        throw new Error('GitHub 接口请求受限，暂时展示本地缓存的更新记录')
+      }
+      throw new Error(`获取更新日志失败（HTTP ${response.status}）`)
+    }
+    const payload = (await response.json()) as unknown
+    if (!Array.isArray(payload)) return []
+
+    const entries: ReleaseNoteEntry[] = []
+    for (const raw of payload as GitHubReleaseItem[]) {
+      if (!raw || raw.draft || !raw.tag_name) continue
+      const version = normalizeVersion(raw.tag_name)
+      if (!version) continue
+      entries.push({
+        version,
+        tag: raw.tag_name.trim(),
+        title: raw.name?.trim() || raw.tag_name.trim(),
+        publishedAt: raw.published_at || raw.created_at || null,
+        body: (raw.body ?? '').replace(/\r/g, '').trim(),
+        url: raw.html_url && /^https?:\/\//i.test(raw.html_url) ? raw.html_url : null,
+        prerelease: Boolean(raw.prerelease)
+      })
+    }
+    return entries
+  }
+
+  private async loadReleasesDiskCache(): Promise<CachedReleasesFile | null> {
+    try {
+      const raw = JSON.parse(await readFile(this.releasesCacheFilePath, 'utf8')) as Partial<CachedReleasesFile>
+      if (!Array.isArray(raw.entries)) return null
+      const entries = raw.entries
+        .map(sanitizeReleaseEntry)
+        .filter((item): item is ReleaseNoteEntry => item !== null)
+      return {
+        fetchedAt: typeof raw.fetchedAt === 'number' ? raw.fetchedAt : Date.now(),
+        entries
+      }
+    } catch {
+      return null
+    }
+  }
+
+  private async saveReleasesDiskCache(data: CachedReleasesFile): Promise<void> {
+    try {
+      await writeFile(this.releasesCacheFilePath, JSON.stringify(data), 'utf8')
+    } catch {
+      // 缓存写入失败不影响主流程
+    }
+  }
+
+  /** 将远端/缓存列表与内置历史日志合并，补齐缺失正文并按版本号倒序排序 */
+  private mergeReleases(primary: ReleaseNoteEntry[], fallback: ReleaseNoteEntry[]): ReleaseNoteEntry[] {
+    const map = new Map<string, ReleaseNoteEntry>()
+    for (const entry of fallback) {
+      map.set(entry.version, { ...entry })
+    }
+    for (const entry of primary) {
+      const existing = map.get(entry.version)
+      map.set(entry.version, {
+        version: entry.version,
+        tag: entry.tag || existing?.tag || `v${entry.version}`,
+        title: entry.title || existing?.title || entry.tag,
+        publishedAt: entry.publishedAt || existing?.publishedAt || null,
+        body: entry.body || existing?.body || '',
+        url: entry.url || existing?.url || null,
+        prerelease: entry.prerelease
+      })
+    }
+
+    // 如果自动更新器已经发现更新版本且带有说明，也一并合并进去
+    if (this.state.latestVersion && this.state.releaseNotes) {
+      const ver = normalizeVersion(this.state.latestVersion)
+      const existing = map.get(ver)
+      if (!existing) {
+        map.set(ver, {
+          version: ver,
+          tag: `v${ver}`,
+          title: `v${ver}`,
+          publishedAt: this.state.releaseDate,
+          body: this.state.releaseNotes,
+          url: this.state.downloadUrl,
+          prerelease: false
+        })
+      } else if (!existing.body) {
+        existing.body = this.state.releaseNotes
+      }
+    }
+
+    return Array.from(map.values())
+      .map((entry) => ({
+        ...entry,
+        body: entry.body || '本次为常规维护与体验优化更新。'
+      }))
+      .sort((a, b) => compareVersionsDesc(a.version, b.version))
   }
 
   private patch(partial: Partial<UpdateState>): void {

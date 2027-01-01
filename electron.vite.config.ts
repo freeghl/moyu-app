@@ -7,6 +7,17 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin(), {
+      name: 'bundled-release-notes',
+      async generateBundle() {
+        try {
+          const { allReleaseNotes } = await import('./scripts/release-notes.mjs')
+          const entries = allReleaseNotes()
+          this.emitFile({ type: 'asset', fileName: 'release-notes.json', source: JSON.stringify(entries) })
+        } catch {
+          this.emitFile({ type: 'asset', fileName: 'release-notes.json', source: '[]' })
+        }
+      }
+    }, {
       name: 'agent-mobile-client',
       async generateBundle() {
         // Package only the phone UI beside main, including in electron-vite dev.

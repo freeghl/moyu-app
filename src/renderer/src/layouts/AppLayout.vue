@@ -6,6 +6,7 @@ import TabBar from '../components/TabBar.vue'
 import WorkArea from '../components/WorkArea.vue'
 import StatusBar from '../components/StatusBar.vue'
 import SearchPalette from '../components/SearchPalette.vue'
+import ReleaseNotesModal from '../components/ReleaseNotesModal.vue'
 import WallpaperBackdrop from '../components/WallpaperBackdrop.vue'
 import { useSettingsStore, useTabStore, useWallpaperStore } from '../stores'
 
@@ -96,6 +97,7 @@ onBeforeUnmount(() => {
 
       <StatusBar />
       <SearchPalette />
+      <ReleaseNotesModal />
     </div>
   </div>
 </template>

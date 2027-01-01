@@ -42,12 +42,41 @@ export interface UpdateInstallResult {
   error?: string
 }
 
+/** 单个版本的更新日志条目 */
+export interface ReleaseNoteEntry {
+  /** 语义化版本号（不含 v 前缀），例如 1.0.8 */
+  version: string
+  /** Release / Git 标签，例如 v1.0.8 */
+  tag: string
+  /** 展示标题 */
+  title: string
+  /** 发布时间 ISO 字符串，未知时为 null */
+  publishedAt: string | null
+  /** Markdown 格式的更新内容 */
+  body: string
+  /** 对应的发布页地址（GitHub Release 等） */
+  url: string | null
+  /** 是否为预发布版本 */
+  prerelease: boolean
+}
+
+export type ReleaseNotesSource = 'remote' | 'cache' | 'bundled'
+
+export interface ReleaseNotesResult {
+  entries: ReleaseNoteEntry[]
+  source: ReleaseNotesSource
+  fetchedAt: number | null
+  error: string | null
+}
+
 export interface UpdateAPI {
   getState: () => Promise<UpdateState>
   check: () => Promise<UpdateState>
   download: () => Promise<UpdateState>
   install: () => Promise<UpdateInstallResult>
   openDownload: () => Promise<boolean>
+  getReleases: (force?: boolean) => Promise<ReleaseNotesResult>
+  openReleaseUrl: (url: string) => Promise<boolean>
   onState: (callback: (state: UpdateState) => void) => () => void
 }
 

@@ -41,6 +41,34 @@ export function releaseNotes(tag, revision = tag) {
   return formatNotes(git('log', '--no-merges', '--format=%s', range, '--').split('\n'))
 }
 
+/** 生成当前仓库所有正式版本标签的更新日志列表（供客户端离线兜底与历史回溯） */
+export function allReleaseNotes(options = {}) {
+  const { owner = 'freeghl', repo = 'moyu-app', limit = 30 } = options
+  const tags = git('tag', '--sort=-version:refname')
+    .split('\n')
+    .map(t => t.trim())
+    .filter(t => stable.test(t))
+  const entries = []
+  for (let i = 0; i < Math.min(tags.length, limit); i++) {
+    const tag = tags[i]
+    const previous = tags[i + 1]
+    const range = previous ? `${previous}..${tag}` : tag
+    const subjects = git('log', '--no-merges', '--format=%s', range, '--').split('\n')
+    const { markdown } = formatNotes(subjects)
+    const publishedAt = git('log', '-1', '--format=%cI', tag) || null
+    entries.push({
+      version: tag.slice(1),
+      tag,
+      title: tag,
+      publishedAt,
+      body: markdown,
+      url: owner && repo ? `https://github.com/${owner}/${repo}/releases/tag/${encodeURIComponent(tag)}` : null,
+      prerelease: false
+    })
+  }
+  return entries
+}
+
 export function writeNotes(tag, directory) {
   const { plain, markdown } = releaseNotes(tag)
   const path = join(directory, 'latest.yml')

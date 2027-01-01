@@ -1,11 +1,25 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { createIdleUpdateState, type UpdateInstallResult, type UpdateState } from '@shared/update'
+import {
+  createIdleUpdateState,
+  type ReleaseNoteEntry,
+  type ReleaseNotesSource,
+  type UpdateInstallResult,
+  type UpdateState
+} from '@shared/update'
 import { usePrefsStore } from './prefsStore'
 
 export const useUpdateStore = defineStore('update', () => {
   const state = ref<UpdateState>(createIdleUpdateState())
   const ready = ref(false)
+  const releases = ref<ReleaseNoteEntry[]>([])
+  const releasesLoading = ref(false)
+  const releasesLoaded = ref(false)
+  const releasesSource = ref<ReleaseNotesSource>('bundled')
+  const releasesFetchedAt = ref<number | null>(null)
+  const releasesError = ref<string | null>(null)
+  const changelogVisible = ref(false)
+  const changelogFocusVersion = ref<string | null>(null)
 
   let unsubscribe: (() => void) | null = null
 
@@ -91,6 +105,47 @@ export const useUpdateStore = defineStore('update', () => {
     }
   }
 
+  async function loadReleases(force = false): Promise<void> {
+    const api = window.api?.update
+    if (!api) return
+    if (releasesLoading.value) return
+    if (!force && releasesLoaded.value && releases.value.length > 0) return
+
+    releasesLoading.value = true
+    try {
+      const result = await api.getReleases(force)
+      releases.value = result.entries
+      releasesSource.value = result.source
+      releasesFetchedAt.value = result.fetchedAt
+      releasesError.value = result.error
+      releasesLoaded.value = true
+    } catch {
+      releasesError.value = '加载更新日志失败，请稍后重试'
+    } finally {
+      releasesLoading.value = false
+    }
+  }
+
+  function openChangelog(focusVersion?: string): void {
+    changelogFocusVersion.value = focusVersion ?? null
+    changelogVisible.value = true
+    void loadReleases(false)
+  }
+
+  function closeChangelog(): void {
+    changelogVisible.value = false
+  }
+
+  async function openReleaseUrl(url: string): Promise<boolean> {
+    const api = window.api?.update
+    if (!api || !url) return false
+    try {
+      return await api.openReleaseUrl(url)
+    } catch {
+      return false
+    }
+  }
+
   function dispose(): void {
     unsubscribe?.()
     unsubscribe = null
@@ -103,11 +158,23 @@ export const useUpdateStore = defineStore('update', () => {
     hasUpdate,
     disabled,
     downloadPercent,
+    releases,
+    releasesLoading,
+    releasesLoaded,
+    releasesSource,
+    releasesFetchedAt,
+    releasesError,
+    changelogVisible,
+    changelogFocusVersion,
     init,
     check,
     download,
     install,
     openDownload,
+    loadReleases,
+    openChangelog,
+    closeChangelog,
+    openReleaseUrl,
     dispose
   }
 })

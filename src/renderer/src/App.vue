@@ -19,6 +19,17 @@ onMounted(async () => {
   tabStore.restore()
   ready.value = true
 
+  const currentVersion = updateStore.state.currentVersion || (await window.api?.app.version()) || ''
+  if (currentVersion) {
+    const lastSeen = prefsStore.state.lastSeenVersion
+    if (lastSeen && lastSeen !== currentVersion) {
+      updateStore.openChangelog(currentVersion)
+    }
+    if (lastSeen !== currentVersion) {
+      prefsStore.patch({ lastSeenVersion: currentVersion })
+    }
+  }
+
   window.api?.onToggleSearch(() => {
     window.dispatchEvent(new CustomEvent('toggle-search'))
   })
