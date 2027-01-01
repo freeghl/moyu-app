@@ -81,10 +81,33 @@ export const useUpdateStore = defineStore('update', () => {
     }
   }
 
+  async function openDownload(): Promise<boolean> {
+    const api = window.api?.update
+    if (!api) return false
+    try {
+      return await api.openDownload()
+    } catch {
+      return false
+    }
+  }
+
   function dispose(): void {
     unsubscribe?.()
     unsubscribe = null
   }
 
-  return { state, ready, busy, hasUpdate, disabled, downloadPercent, init, check, download, install, dispose }
+  return {
+    state,
+    ready,
+    busy,
+    hasUpdate,
+    disabled,
+    downloadPercent,
+    init,
+    check,
+    download,
+    install,
+    openDownload,
+    dispose
+  }
 })

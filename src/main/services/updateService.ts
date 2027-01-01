@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { app } from 'electron'
+import { app, shell } from 'electron'
 import {
   autoUpdater,
   type ProgressInfo,
@@ -18,6 +18,35 @@ const AUTO_CHECK_INTERVAL = 4 * 60 * 60 * 1000
 /** 下载进度推送节流，避免高频 IPC 拖慢渲染层 */
 const PROGRESS_EMIT_INTERVAL = 250
 const NOTES_LIMIT = 1200
+const DEFAULT_GITHUB_OWNER = 'freeghl'
+const DEFAULT_GITHUB_REPO = 'moyu-app'
+
+type ReleaseSource =
+  | { kind: 'generic'; url: string }
+  | { kind: 'github'; owner: string; repo: string }
+
+function parseYamlField(content: string, key: string): string | null {
+  const match = content.match(new RegExp(`^\\s*${key}:\\s*['"]?([^\\s'"]+)['"]?\\s*$`, 'm'))
+  return match?.[1] ?? null
+}
+
+function resolveDownloadUrl(source: ReleaseSource, info?: UpdateInfo): string {
+  const rawFile = info?.files?.[0]?.url || info?.path || null
+  if (rawFile) {
+    if (/^https?:\/\//i.test(rawFile)) return rawFile
+    if (source.kind === 'generic') {
+      return `${source.url}/${encodeURIComponent(rawFile)}`
+    }
+    const tag =
+      (info as (UpdateInfo & { tag?: string }) | undefined)?.tag ||
+      (info?.version ? `v${info.version}` : '')
+    if (tag) {
+      return `https://github.com/${source.owner}/${source.repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(rawFile.replace(/ /g, '-'))}`
+    }
+  }
+  if (source.kind === 'generic') return source.url
+  return `https://github.com/${source.owner}/${source.repo}/releases/latest`
+}
 
 /** releaseNotes 可能是 markdown / html 或按版本分组的数组，统一收敛成纯文本 */
 function normalizeNotes(value: UpdateInfo['releaseNotes']): string | null {
@@ -56,6 +85,11 @@ class UpdateService {
   private checkTimer?: NodeJS.Timeout
   private bootTimer?: NodeJS.Timeout
   private lastProgressAt = 0
+  private source: ReleaseSource = {
+    kind: 'github',
+    owner: DEFAULT_GITHUB_OWNER,
+    repo: DEFAULT_GITHUB_REPO
+  }
 
   subscribe(listener: (state: UpdateState) => void): () => void {
     this.listeners.add(listener)
@@ -83,12 +117,17 @@ class UpdateService {
       return
     }
 
+    this.source = feedUrl ? { kind: 'generic', url: feedUrl } : this.parseBakedSource()
+
     // 发现新版本后后台自动下载，但绝不自动安装：安装时机交给用户决定
     autoUpdater.autoDownload = true
     autoUpdater.autoInstallOnAppQuit = false
     autoUpdater.allowPrerelease = false
     // 只用 NSIS 安装包，禁用 web 安装器（electron-updater 推荐显式关闭）
     autoUpdater.disableWebInstaller = true
+    // GitHub Releases 禁用 multipart range，差分下载会退化为上百次串行小分片 Range 请求；
+    // 改为整包单流下载可跑满带宽，并避免差分校验失败/签名过期后返工重下。
+    autoUpdater.disableDifferentialDownload = true
     autoUpdater.logger = {
       info: (message?: unknown) => console.log('[update]', message),
       warn: (message?: unknown) => console.warn('[update]', message),
@@ -121,6 +160,7 @@ class UpdateService {
         phase: 'checking',
         message: null,
         progress: 0,
+        bytesPerSecond: 0,
         transferred: 0,
         total: 0,
         auto: Boolean(options.auto)
@@ -137,12 +177,31 @@ class UpdateService {
   async download(): Promise<UpdateState> {
     if (this.state.phase !== 'available' && this.state.phase !== 'error') return this.state
     try {
-      this.patch({ phase: 'downloading', progress: 0, message: null })
+      this.patch({
+        phase: 'downloading',
+        progress: 0,
+        bytesPerSecond: 0,
+        transferred: 0,
+        total: 0,
+        message: null
+      })
       await autoUpdater.downloadUpdate()
     } catch (error) {
       this.patch({ phase: 'error', message: describeError(error) })
     }
     return this.state
+  }
+
+  /** 使用系统浏览器打开最新版安装包直链或 Release 页面作为兜底 */
+  async openDownload(): Promise<boolean> {
+    const target = this.state.downloadUrl || resolveDownloadUrl(this.source)
+    if (!/^https?:\/\//i.test(target)) return false
+    try {
+      await shell.openExternal(target)
+      return true
+    } catch {
+      return false
+    }
   }
 
   /** 用户确认后退出并安装；返回 ok 后进程会自行结束 */
@@ -186,6 +245,7 @@ class UpdateService {
         releaseNotes: normalizeNotes(info.releaseNotes),
         releaseDate: info.releaseDate ?? null,
         checkedAt: Date.now(),
+        downloadUrl: resolveDownloadUrl(this.source, info),
         message: null
       })
     })
@@ -196,8 +256,10 @@ class UpdateService {
         latestVersion: this.state.currentVersion,
         checkedAt: Date.now(),
         progress: 0,
+        bytesPerSecond: 0,
         transferred: 0,
         total: 0,
+        downloadUrl: null,
         message: null
       })
     })
@@ -212,6 +274,7 @@ class UpdateService {
         progress: 100,
         latestVersion: info.version ?? this.state.latestVersion,
         releaseNotes: normalizeNotes(info.releaseNotes) ?? this.state.releaseNotes,
+        downloadUrl: this.state.downloadUrl ?? resolveDownloadUrl(this.source, info),
         message: null
       })
     })
@@ -241,6 +304,36 @@ class UpdateService {
       join(app.getAppPath(), 'app-update.yml')
     ]
     return candidates.some((path) => Boolean(path) && existsSync(path))
+  }
+
+  private parseBakedSource(): ReleaseSource {
+    const candidates = [
+      join(process.resourcesPath ?? '', 'app-update.yml'),
+      join(app.getAppPath(), 'app-update.yml')
+    ]
+    const file = candidates.find((path) => Boolean(path) && existsSync(path))
+    if (file) {
+      try {
+        const content = readFileSync(file, 'utf8')
+        const provider = parseYamlField(content, 'provider')
+        const url = parseYamlField(content, 'url')
+        if (provider === 'generic' && url) {
+          return { kind: 'generic', url: url.replace(/\/+$/, '') }
+        }
+        const owner = parseYamlField(content, 'owner')
+        const repo = parseYamlField(content, 'repo')
+        if (owner && repo) {
+          return { kind: 'github', owner, repo }
+        }
+      } catch {
+        // 读取失败时回退到默认仓库
+      }
+    }
+    return {
+      kind: 'github',
+      owner: DEFAULT_GITHUB_OWNER,
+      repo: DEFAULT_GITHUB_REPO
+    }
   }
 
   private patch(partial: Partial<UpdateState>): void {

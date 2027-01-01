@@ -19,4 +19,9 @@ export function registerUpdateIpc(): void {
     if (!isTrustedSender(event)) return { ok: false, error: '来源不可信' }
     return updateService.install()
   })
+
+  ipcMain.handle('update:open-download', async (event) => {
+    if (!isTrustedSender(event)) return false
+    return updateService.openDownload()
+  })
 }

@@ -96,8 +96,16 @@ const canCheck = computed(
 
 const canInstall = computed(() => update.state.phase === 'downloaded' && !installing.value)
 
+const canOpenBrowserDownload = computed(
+  () => !update.disabled && (update.hasUpdate || update.state.phase === 'error')
+)
+
 function checkUpdate(): void {
   void update.check()
+}
+
+function openBrowserDownload(): void {
+  void update.openDownload()
 }
 
 async function installUpdate(): Promise<void> {
@@ -546,6 +554,16 @@ function hideToTray(): void {
               @click="installUpdate()"
             >
               收尾后安装并重启
+            </button>
+            <button
+              v-if="canOpenBrowserDownload"
+              type="button"
+              class="cursor-pointer rounded-md border px-3 py-1.5 text-[11px] transition-colors hover:bg-white/[0.04]"
+              style="border-color: var(--color-border-default); color: var(--color-text-secondary)"
+              title="在系统浏览器中下载最新版本安装包"
+              @click="openBrowserDownload()"
+            >
+              浏览器下载
             </button>
             <span v-if="checkedAtLabel" class="text-[10px]" style="color: var(--color-text-tertiary)">
               上次检查 {{ checkedAtLabel }}

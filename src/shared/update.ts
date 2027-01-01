@@ -31,6 +31,8 @@ export interface UpdateState {
   message: string | null
   /** 上次检查完成的时间戳 */
   checkedAt: number | null
+  /** 浏览器直链或最新 Release 页面地址，用于兜底下载 */
+  downloadUrl: string | null
   /** 是否由后台定时任务触发，用于区分手动检查的文案 */
   auto: boolean
 }
@@ -45,6 +47,7 @@ export interface UpdateAPI {
   check: () => Promise<UpdateState>
   download: () => Promise<UpdateState>
   install: () => Promise<UpdateInstallResult>
+  openDownload: () => Promise<boolean>
   onState: (callback: (state: UpdateState) => void) => () => void
 }
 
@@ -61,6 +64,7 @@ export function createIdleUpdateState(currentVersion = ''): UpdateState {
     total: 0,
     message: null,
     checkedAt: null,
+    downloadUrl: null,
     auto: false
   }
 }

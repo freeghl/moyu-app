@@ -53,7 +53,7 @@
 全局快捷键可在「系统设置」中修改或清空。macOS 上用 `Cmd + K` 打开命令面板。
 
 ## 本地开发
-
+        
 建议使用与 [Windows 构建流程](.github/workflows/release.yml) 一致的 Node.js 24 和 pnpm 11.21.0。在项目根目录执行以下命令。
 
 ```bash

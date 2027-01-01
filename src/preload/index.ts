@@ -170,6 +170,7 @@ const api: AppAPI = {
     check: () => ipcRenderer.invoke('update:check'),
     download: () => ipcRenderer.invoke('update:download'),
     install: () => ipcRenderer.invoke('update:install'),
+    openDownload: () => ipcRenderer.invoke('update:open-download'),
     onState: (callback) => subscribe('update:state', callback)
   },
   cleaner: {

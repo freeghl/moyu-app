@@ -51,7 +51,7 @@ GitHub 发布页使用 Markdown，客户端从 `latest.yml` 的 `releaseNotes` �
 
 - **版本号必须递增**：`latest.yml` 里的 version 小于等于当前版本时不会触发更新。
 - **代码签名**：Windows 未签名的安装包会被 SmartScreen 拦截，且签名版本降级到未签名版本会被 `electron-updater` 拒绝。
-- **差分更新**：`.blockmap` 必须和安装包一起上传，否则退化成整包下载。
+- **差分更新与下载速度**：客户端已显式设置 `autoUpdater.disableDifferentialDownload = true`，强制走单流整包下载，避免在 GitHub Releases（禁用 multipart range）上退化为上百次串行小分片 Range 请求导致下载极慢或返工重下；发版仍保留上传 `.blockmap` 以兼容旧版本客户端。设置页更新卡片同时提供“浏览器下载”兜底按钮，可直接用系统浏览器打开最新版安装包直链或 Releases 页面。
 - **原生模块**：`koffi` 这类原生依赖跨 ABI 变更时不要依赖差分包，直接发整包并提示用户。
 - **开发模式**：`app.isPackaged === false` 时需要 `dev-app-update.yml`（仓库已提供模板）且设置 `DEVBOX_UPDATE_URL` 才会检查；否则状态停留在 `disabled`。
 - 更新状态只在本次运行内有效，不落盘；重启后重新检查。
