@@ -1,6 +1,6 @@
 {
   "name": "moyu-app",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "description": "摸鱼神器",
   "main": "./out/main/index.js",
   "scripts": {
