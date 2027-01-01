@@ -302,13 +302,23 @@ export interface AgentCliStatus {
   models?: string[]
 }
 
-export type TaskNotifyStatus = 'done' | 'failed' | 'acceptance'
+export type TaskNotifyStatus =
+  | 'done'
+  | 'failed'
+  | 'acceptance'
+  | 'approval'
+  | 'checkpoint'
+  | 'question'
+  | 'chat'
 
 export interface TaskNotifyPayload {
   title: string
   body: string
   taskId: string
   status: TaskNotifyStatus
+  spaceId?: string
+  isChat?: boolean
+  at?: number
 }
 
 export interface AgentAPI {

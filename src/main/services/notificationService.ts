@@ -12,7 +12,9 @@ function shouldSuppressDuplicate(payload: TaskNotifyPayload): boolean {
   for (const [key, timestamp] of recentTaskNotifications) {
     if (now - timestamp >= TASK_NOTIFY_DEDUP_MS) recentTaskNotifications.delete(key)
   }
-  const dedupKey = `${payload.taskId}:${payload.status}`
+  const dedupKey = payload.status === 'chat'
+    ? `${payload.taskId}:chat:${payload.body.slice(0, 40)}`
+    : `${payload.taskId}:${payload.status}`
   const last = recentTaskNotifications.get(dedupKey)
   if (last != null && now - last < TASK_NOTIFY_DEDUP_MS) return true
   recentTaskNotifications.set(dedupKey, now)

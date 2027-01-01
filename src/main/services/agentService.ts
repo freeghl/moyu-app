@@ -144,24 +144,64 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     return clean.length > maxLength ? clean.slice(0, maxLength - 1) + '…' : clean
   }
 
-  function emitTaskNotify(job: Job, status: TaskNotifyStatus, detail?: string) {
-    if (job.chatRole != null) return
-    if (notifiedStatus.get(job.id) === status) return
+  function emitTaskNotify(
+    job: Job,
+    status: TaskNotifyStatus,
+    detail?: string,
+    options?: { isChat?: boolean; roleName?: string }
+  ) {
+    const isChat = options?.isChat ?? (status === 'chat' || job.chatRole != null)
+    if (status !== 'chat' && !isChat && notifiedStatus.get(job.id) === status) return
     const goal = summarizeText(job.goal)
-    const title = status === 'done'
-      ? '摸鱼神器 · 任务已完成'
-      : status === 'acceptance'
-        ? '摸鱼神器 · 任务待验收'
-        : '摸鱼神器 · 任务执行失败'
-    const summary = status === 'done'
-      ? '已完成并写入结果'
-      : status === 'acceptance'
-        ? '已执行完毕，等待确认验收'
-        : (detail ? summarizeText(detail, 80) : '执行异常中止')
-    const body = `${goal} — ${summary}`
-    notifiedStatus.set(job.id, status)
+    let title: string
+    let body: string
+    if (status === 'chat') {
+      const speaker = options?.roleName?.trim() || 'Agent'
+      title = job.chatRole != null ? `摸鱼神器 · ${speaker} 已回复` : `摸鱼神器 · ${speaker} 已回复提问`
+      const replySummary = detail ? summarizeText(detail, 80) : ''
+      body = replySummary || goal || '收到新的回复'
+    } else if (isChat && status === 'failed') {
+      title = '摸鱼神器 · 对话回复失败'
+      const summary = detail ? summarizeText(detail, 80) : '调用异常中止'
+      body = `${goal} — ${summary}`
+    } else {
+      title = status === 'done'
+        ? '摸鱼神器 · 任务已完成'
+        : status === 'acceptance'
+          ? '摸鱼神器 · 任务待验收'
+          : status === 'approval'
+            ? '摸鱼神器 · 方案待审批'
+            : status === 'checkpoint'
+              ? '摸鱼神器 · 步骤待确认'
+              : status === 'question'
+                ? '摸鱼神器 · 任务待澄清'
+                : '摸鱼神器 · 任务执行失败'
+      const summary = status === 'done'
+        ? '已完成并写入结果'
+        : status === 'acceptance'
+          ? '已执行完毕，等待确认验收'
+          : status === 'approval'
+            ? '规划已完成，等待审批继续'
+            : status === 'checkpoint'
+              ? '当前步骤已完成，等待确认继续'
+              : status === 'question'
+                ? 'Agent 提出问题，等待你的回复'
+                : (detail ? summarizeText(detail, 80) : '执行异常中止')
+      body = `${goal} — ${summary}`
+    }
+    if (status !== 'chat' && !isChat) {
+      notifiedStatus.set(job.id, status)
+    }
     try {
-      taskNotify({ title, body, taskId: job.id, status })
+      taskNotify({
+        title,
+        body,
+        taskId: job.id,
+        status,
+        spaceId: job.space.id,
+        isChat,
+        at: Date.now()
+      })
     } catch {
       // 通知异常不影响任务状态机
     }
@@ -399,6 +439,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
         delete job.activeSteps
         let failure: Error | undefined
         let needQuestion = false
+        let chatReply: { roleName: string; text: string } | undefined
         for (const result of results) {
           if (result.status === 'rejected') {
             failure ??= result.reason instanceof Error ? result.reason : Error(String(result.reason))
@@ -408,8 +449,10 @@ export async function openWorkbench(notify: (state: AgentState) => void,
           const { raw, member, index } = result.value
           try {
             if (!job.output) job.output = raw.slice(-16000)
-            if (job.chat) endChat(job)
-            else {
+            if (job.chat) {
+              endChat(job)
+              chatReply = { roleName: member.name, text: raw }
+            } else {
               receive(job, raw, index >= 0 ? index : first)
               if (job.phase === 'question') needQuestion = true
             }
@@ -423,11 +466,22 @@ export async function openWorkbench(notify: (state: AgentState) => void,
           }
         }
         if (failure) throw failure
+        if (chatting && chatReply) {
+          emitTaskNotify(job, 'chat', chatReply.text, { isChat: true, roleName: chatReply.roleName })
+        }
         if (needQuestion && !chatting) {
           job.phase = 'question'
         }
         if (!chatting && job.phase === 'done') await finish(job)
-        else if (!chatting && job.phase === 'acceptance') emitTaskNotify(job, 'acceptance')
+        else if (
+          !chatting &&
+          (job.phase === 'acceptance' ||
+            job.phase === 'approval' ||
+            job.phase === 'checkpoint' ||
+            job.phase === 'question')
+        ) {
+          emitTaskNotify(job, job.phase)
+        }
       }
     } catch (error) {
       if (active.get(job.id) !== control) return
@@ -436,6 +490,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       if (job.chat) {
         log(job, job.error)
         endChat(job)
+        emitTaskNotify(job, 'failed', job.error, { isChat: true })
         return
       }
       if (job.phase !== 'acceptance') {

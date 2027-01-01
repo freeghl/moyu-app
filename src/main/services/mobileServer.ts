@@ -1,10 +1,11 @@
 import { randomBytes, randomInt } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
+import type { Socket as NetSocket } from 'node:net'
 import { hostname, networkInterfaces } from 'node:os'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { app } from 'electron'
+import { app, powerSaveBlocker } from 'electron'
 import { WebSocketServer, WebSocket } from 'ws'
 import type { openWorkbench } from './agentService'
 import { ideaStore, normalizeIdeaColor, normalizeIdeaStatus } from './ideaStore'
@@ -18,6 +19,7 @@ import {
   type IdeaUpdateInput
 } from '../../shared/idea'
 import { templates } from '../../shared/agentEngines'
+import type { TaskNotifyPayload } from '../../shared/agent'
 import type {
   MobileCommand,
   MobileDecideAction,
@@ -72,6 +74,10 @@ interface PersistedMobileStore {
 }
 
 const secret = () => randomBytes(32).toString('hex')
+const HEARTBEAT_INTERVAL_MS = 30_000
+const HEARTBEAT_SKIP_RECENT_MS = 25_000
+const HEARTBEAT_MAX_MISSED = 6
+const TCP_KEEPALIVE_DELAY_MS = 15_000
 const option = ({ id, name }: { id: string; name: string }) => ({ id, name })
 const decideActions = new Set<MobileDecideAction>(['continue', 'revise', 'pause', 'cancel', 'accept'])
 const ideaAiModes = new Set<IdeaAiMode>(['expand', 'tasks', 'tags'])
@@ -135,6 +141,8 @@ export class MobileServer {
   private pairFailures = 0
   private expires = 0
   private heartbeat?: ReturnType<typeof setInterval>
+  private socketHealth = new WeakMap<WebSocket, { missedPongs: number; lastActivity: number }>()
+  private powerBlockerId?: number
   private tunnelCheckTimer?: ReturnType<typeof setTimeout>
   private ideaUnsub?: () => void
   private ideaAiRequests = new Map<string, Set<string>>()
@@ -523,6 +531,11 @@ export class MobileServer {
 
   stop() {
     clearInterval(this.heartbeat)
+    this.heartbeat = undefined
+    if (this.powerBlockerId !== undefined && powerSaveBlocker.isStarted(this.powerBlockerId)) {
+      powerSaveBlocker.stop(this.powerBlockerId)
+    }
+    this.powerBlockerId = undefined
     clearTimeout(this.tunnelCheckTimer)
     this.tunnelCheckTimer = undefined
     this.tunnel.stop()
@@ -585,7 +598,7 @@ export class MobileServer {
             hostName: hostname(),
             url: publicUrl || this.url,
             urls: this.getActiveUrls(),
-            capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel', 'direct-workspace']
+            capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel', 'direct-workspace', 'task-notify']
           }))
           return
         }
@@ -620,6 +633,13 @@ export class MobileServer {
         socket.destroy()
         return
       }
+      const netSocket = socket as NetSocket
+      if (typeof netSocket.setKeepAlive === 'function') {
+        netSocket.setKeepAlive(true, TCP_KEEPALIVE_DELAY_MS)
+      }
+      if (typeof netSocket.setNoDelay === 'function') {
+        netSocket.setNoDelay(true)
+      }
       ws.handleUpgrade(req, socket, head, client => this.connect(client, this.extractClientIp(req)))
     }
 
@@ -650,17 +670,51 @@ export class MobileServer {
     }
 
     this.url = 'http://' + address
+    if (this.powerBlockerId === undefined || !powerSaveBlocker.isStarted(this.powerBlockerId)) {
+      this.powerBlockerId = powerSaveBlocker.start('prevent-app-suspension')
+    }
     this.ideaUnsub?.()
     this.ideaUnsub = ideaStore.subscribe((items) => {
       void this.broadcastIdeas(items)
     })
-    const waiting = new WeakSet<WebSocket>()
-    this.heartbeat = setInterval(() => ws.clients.forEach(socket => {
-      if (waiting.has(socket)) return socket.terminate()
-      waiting.add(socket)
-      socket.once('pong', () => waiting.delete(socket))
-      socket.ping()
-    }), 25000)
+    this.heartbeat = setInterval(() => {
+      const now = Date.now()
+      ws.clients.forEach(socket => {
+        if (socket.readyState !== WebSocket.OPEN) return
+        let health = this.socketHealth.get(socket)
+        if (!health) {
+          health = { missedPongs: 0, lastActivity: now }
+          this.socketHealth.set(socket, health)
+        }
+        if (now - health.lastActivity < HEARTBEAT_SKIP_RECENT_MS) {
+          health.missedPongs = 0
+          return
+        }
+        if (
+          health.missedPongs >= HEARTBEAT_MAX_MISSED &&
+          now - health.lastActivity >= HEARTBEAT_INTERVAL_MS * HEARTBEAT_MAX_MISSED
+        ) {
+          socket.terminate()
+          return
+        }
+        health.missedPongs++
+        try {
+          socket.ping()
+        } catch {
+          socket.terminate()
+        }
+      })
+    }, HEARTBEAT_INTERVAL_MS)
+  }
+
+  private markSocketAlive(socket: WebSocket) {
+    const health = this.socketHealth.get(socket)
+    if (health) {
+      health.missedPongs = 0
+      health.lastActivity = Date.now()
+    } else {
+      this.socketHealth.set(socket, { missedPongs: 0, lastActivity: Date.now() })
+    }
   }
 
   private connect(socket: WebSocket, ip: string) {
@@ -668,10 +722,13 @@ export class MobileServer {
     let busy = false
     let count = 0
     let reset = Date.now()
+    this.markSocketAlive(socket)
     const timeout = setTimeout(() => { if (!device?.token) socket.close(4001) }, 60000)
+    socket.on('pong', () => this.markSocketAlive(socket))
     socket.on('error', () => socket.terminate())
     socket.on('close', () => {
       clearTimeout(timeout)
+      this.socketHealth.delete(socket)
       if (device) {
         const reqIds = this.ideaAiRequests.get(device.id)
         if (reqIds) {
@@ -684,6 +741,7 @@ export class MobileServer {
       if (!device.token) this.devices.delete(device.id)
     })
     socket.on('message', async raw => {
+      this.markSocketAlive(socket)
       if (Date.now() - reset > 10000) { count = 0; reset = Date.now() }
       if (++count > 40) return socket.close(4001)
       try {
@@ -956,7 +1014,7 @@ export class MobileServer {
       hostName: hostname(),
       urls: this.getActiveUrls(),
       deviceId: device.id,
-      capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel', 'direct-workspace'],
+      capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel', 'direct-workspace', 'task-notify'],
       state,
       detail,
       token: authenticate ? device.token : undefined
@@ -1197,6 +1255,27 @@ export class MobileServer {
   }
 
   changed() { this.devices.forEach(device => this.sync(device)) }
+  notify(payload: TaskNotifyPayload) {
+    if (!this.server || !this.workbench) return
+    const job = this.workbench.state.jobs.find(j => j.id === payload.taskId)
+    const spaceId = payload.spaceId ?? job?.space.id
+    if (spaceId && !this.canAccess(spaceId)) return
+    const message = {
+      type: 'notify',
+      taskId: payload.taskId,
+      spaceId: spaceId ?? '',
+      status: payload.status,
+      isChat: Boolean(payload.isChat ?? (job?.chatRole != null)),
+      title: payload.title,
+      body: payload.body,
+      at: payload.at ?? Date.now()
+    }
+    this.devices.forEach(d => {
+      if (d.token && d.socket) {
+        send(d.socket, message)
+      }
+    })
+  }
   output(chunk: { id: string; output: string; stepIndex?: number; stepOutput?: string }) {
     this.devices.forEach(d => {
       if (d.token && d.job === chunk.id && this.workbench.state.jobs.some(j =>

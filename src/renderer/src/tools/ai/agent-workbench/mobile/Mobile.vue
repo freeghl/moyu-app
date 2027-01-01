@@ -24,6 +24,8 @@ const message = computed({
 const sending = ref(false)
 const deciding = ref(false)
 const showSteps = ref(true)
+const toastNotify = ref<{ title: string; body: string; taskId: string; spaceId?: string }>()
+let toastNotifyTimer: number | undefined
 const drawer = ref<HTMLDialogElement>()
 const thread = ref<HTMLElement>()
 const pinned = ref(true)
@@ -185,7 +187,7 @@ function renderMarkdown(raw?: string) {
 }
 
 function decide(action: MobileDecideAction) {
-  if (!online.value || deciding.value || !detail.value || !job.value || socket.readyState !== WebSocket.OPEN) return
+  if (!online.value || deciding.value || !detail.value || !job.value || socket?.readyState !== WebSocket.OPEN) return
   if (action === 'cancel' && !window.confirm('确认取消当前任务吗？')) return
   const payload: MobileDecide = {
     type: 'decide',
@@ -198,11 +200,50 @@ function decide(action: MobileDecideAction) {
   socket.send(JSON.stringify(payload))
 }
 
-let socket: WebSocket
+const HEARTBEAT_INTERVAL = 20_000
+const PONG_TIMEOUT = 5_000
+
+let socket: WebSocket | undefined
 let retry: number | undefined
+let heartbeatTimer: number | undefined
+let pongTimer: number | undefined
+let disposed = false
 let pair = location.hash.slice(1)
 if (pair) history.replaceState(null, '', location.pathname)
 let token = localStorage.getItem('device')
+
+function stopHeartbeat() {
+  window.clearInterval(heartbeatTimer)
+  heartbeatTimer = undefined
+  window.clearTimeout(pongTimer)
+  pongTimer = undefined
+}
+
+function sendPing(ws: WebSocket, requirePong = false) {
+  if (ws !== socket || ws.readyState !== WebSocket.OPEN) return
+  try {
+    ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }))
+  } catch {
+    ws.close()
+    return
+  }
+  if (!document.hidden || requirePong) {
+    window.clearTimeout(pongTimer)
+    pongTimer = window.setTimeout(() => {
+      pongTimer = undefined
+      if (ws === socket && ws.readyState === WebSocket.OPEN && !document.hidden) {
+        ws.close()
+      }
+    }, PONG_TIMEOUT)
+  }
+}
+
+function startHeartbeat(ws: WebSocket) {
+  stopHeartbeat()
+  heartbeatTimer = window.setInterval(() => {
+    sendPing(ws)
+  }, HEARTBEAT_INTERVAL)
+}
 
 function bottom(force = false) {
   if (force) pinned.value = true
@@ -217,10 +258,21 @@ function onScroll() {
 function onViewportResize() {
   if (pinned.value) bottom()
 }
-function onVisibilityChange() {
-  if (!document.hidden && socket?.readyState === WebSocket.CLOSED && token) {
+function ensureConnected() {
+  if (disposed || (!token && !pair)) return
+  if (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) {
     window.clearTimeout(retry)
+    retry = undefined
     connect()
+    return
+  }
+  if (socket.readyState === WebSocket.OPEN) {
+    sendPing(socket, true)
+  }
+}
+function onVisibilityChange() {
+  if (!document.hidden) {
+    ensureConnected()
   }
 }
 
@@ -234,7 +286,7 @@ function select(id = '') {
   error.value = ''
   showSteps.value = true
   pinned.value = true
-  if (online.value) socket.send(JSON.stringify({ type: 'watch', job: id }))
+  if (online.value && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'watch', job: id }))
   bottom(true)
 }
 function syncDefaultProject() {
@@ -246,20 +298,35 @@ function onSpaceChange() {
   select()
 }
 function connect() {
+  if (disposed) return
   if (!pair && !token) {
     notice.value = '请打开电脑端「手机访问」，扫描新的二维码。'
     return
   }
+  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+    return
+  }
+  window.clearTimeout(retry)
+  retry = undefined
+  stopHeartbeat()
   const wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://'
   const ws = socket = new WebSocket(wsProto + location.host + '/ws')
-  ws.onopen = () => ws.send(JSON.stringify({
-    type: pair ? 'pair' : 'auth',
-    key: pair || token,
-    name: '手机浏览器',
-    platform: 'web'
-  }))
+  ws.onopen = () => {
+    if (socket !== ws) return
+    startHeartbeat(ws)
+    ws.send(JSON.stringify({
+      type: pair ? 'pair' : 'auth',
+      key: pair || token,
+      name: '手机浏览器',
+      platform: 'web'
+    }))
+  }
   ws.onmessage = event => {
+    if (socket !== ws) return
+    window.clearTimeout(pongTimer)
+    pongTimer = undefined
     const msg = JSON.parse(event.data)
+    if (msg.type === 'pong') return
     if (msg.type === 'pending') {
       pair = ''
       token = null
@@ -301,6 +368,13 @@ function connect() {
       bottom(true)
     } else if (msg.type === 'decided') {
       deciding.value = false
+    } else if (msg.type === 'notify') {
+      handleNotify({
+        title: String(msg.title ?? 'Agent 通知'),
+        body: String(msg.body ?? ''),
+        taskId: String(msg.taskId ?? ''),
+        spaceId: typeof msg.spaceId === 'string' ? msg.spaceId : undefined
+      })
     } else if (msg.type === 'error') {
       sending.value = false
       deciding.value = false
@@ -308,11 +382,14 @@ function connect() {
     }
   }
   ws.onclose = event => {
+    if (disposed || socket !== ws) return
+    stopHeartbeat()
+    const wasOnline = online.value
     online.value = false
     deciding.value = false
     if (sending.value) error.value = '连接中断，请查看记录后再决定是否重发。'
     sending.value = false
-    if (event.code === 4003 || (event.code === 4001 && !online.value) || (!token && !pair)) {
+    if (event.code === 4003 || (event.code === 4001 && !wasOnline) || (!token && !pair)) {
       localStorage.removeItem('device')
       token = null
       state.value = detail.value = undefined
@@ -321,13 +398,44 @@ function connect() {
       return
     }
     notice.value = '连接中断，正在重连…'
-    retry = window.setTimeout(connect, 2500)
+    window.clearTimeout(retry)
+    retry = window.setTimeout(connect, document.hidden ? 5000 : 1500)
   }
+}
+
+function handleNotify(item: { title: string; body: string; taskId: string; spaceId?: string }) {
+  if (document.hidden && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+    try {
+      const n = new Notification(item.title, { body: item.body })
+      n.onclick = () => {
+        window.focus()
+        openNotifiedJob(item)
+        n.close()
+      }
+    } catch {
+      // ignore web notification errors
+    }
+  }
+  if (!document.hidden && selected.value === item.taskId) return
+  toastNotify.value = item
+  window.clearTimeout(toastNotifyTimer)
+  toastNotifyTimer = window.setTimeout(() => {
+    toastNotify.value = undefined
+  }, 5000)
+}
+
+function openNotifiedJob(item: { taskId: string; spaceId?: string }) {
+  toastNotify.value = undefined
+  if (item.spaceId && state.value?.spaces.some(s => s.id === item.spaceId) && space.value !== item.spaceId) {
+    space.value = item.spaceId
+    syncDefaultProject()
+  }
+  if (item.taskId) select(item.taskId)
 }
 
 watch(team, () => { if (!selected.value) role.value = 0 })
 function submit() {
-  if (!online.value || sending.value || !message.value.trim() || socket.readyState !== WebSocket.OPEN) return
+  if (!online.value || sending.value || !message.value.trim() || socket?.readyState !== WebSocket.OPEN) return
   const request: MobileSend = {
     type: 'send',
     job: selected.value,
@@ -347,14 +455,24 @@ function submit() {
 }
 
 onMounted(() => {
+  disposed = false
   document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('pageshow', ensureConnected)
+  window.addEventListener('focus', ensureConnected)
+  window.addEventListener('online', ensureConnected)
   window.visualViewport?.addEventListener('resize', onViewportResize)
   connect()
 })
 onBeforeUnmount(() => {
+  disposed = true
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('pageshow', ensureConnected)
+  window.removeEventListener('focus', ensureConnected)
+  window.removeEventListener('online', ensureConnected)
   window.visualViewport?.removeEventListener('resize', onViewportResize)
   window.clearTimeout(retry)
+  window.clearTimeout(toastNotifyTimer)
+  stopHeartbeat()
   socket?.close()
 })
 </script>
@@ -372,6 +490,13 @@ onBeforeUnmount(() => {
       </div>
       <button aria-label="新建会话" :disabled="sending" @click="select()">＋</button>
     </header>
+    <div v-if="toastNotify" class="notify-banner" role="status" @click="openNotifiedJob(toastNotify)">
+      <div class="notify-banner-text">
+        <strong>{{ toastNotify.title }}</strong>
+        <small>{{ toastNotify.body }}</small>
+      </div>
+      <button type="button" class="notify-banner-close" aria-label="关闭通知" @click.stop="toastNotify = undefined">×</button>
+    </div>
     <dialog ref="drawer" aria-label="工作空间和历史会话">
       <header><strong>工作空间</strong><button aria-label="关闭" @click="drawer?.close()">×</button></header>
       <select aria-label="工作空间" v-model="space" :disabled="sending" @change="onSpaceChange">

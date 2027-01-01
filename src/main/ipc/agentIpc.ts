@@ -30,6 +30,7 @@ export function registerAgentIpc() {
       const window = windowService.getMainWindow()
       if (window && !window.isDestroyed()) window.webContents.send('agents:output', chunk)
     }, payload => {
+      mobileServer.notify(payload)
       sendTaskNotification(payload)
     }).then(workbench => {
       workbench.state.spaces.forEach(s => s.projects.forEach(p => roots.add(p)))
