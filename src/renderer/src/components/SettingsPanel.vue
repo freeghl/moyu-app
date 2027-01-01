@@ -147,7 +147,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('mousedown', handleRecordMouse, true)
 })
 
-function toggle(key: 'closeToTray' | 'restoreSession'): void {
+function toggle(key: 'closeToTray' | 'restoreSession' | 'taskNotify'): void {
   prefs.patch({ settings: { [key]: !settings.value[key] } })
 }
 
@@ -432,6 +432,28 @@ function hideToTray(): void {
               <span
                 class="absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all"
                 :style="{ left: settings.restoreSession ? '18px' : '2px' }"
+              ></span>
+            </button>
+          </div>
+
+          <div class="flex items-center justify-between gap-6 px-4 py-3">
+            <div class="min-w-0">
+              <p class="text-xs font-medium" style="color: var(--color-text-primary)">任务完成消息提醒</p>
+              <p class="mt-1 text-[11px]" style="color: var(--color-text-tertiary)">
+                Agent 任务完成、待验收或执行失败时发送系统桌面通知
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="settings.taskNotify"
+              class="relative h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors"
+              :style="{ background: settings.taskNotify ? 'var(--color-accent)' : 'var(--color-bg-muted)' }"
+              @click="toggle('taskNotify')"
+            >
+              <span
+                class="absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all"
+                :style="{ left: settings.taskNotify ? '18px' : '2px' }"
               ></span>
             </button>
           </div>

@@ -181,6 +181,8 @@ export interface Step {
   contextRequest?: string
   requests?: number
   result?: string
+  status?: 'pending' | 'running' | 'done' | 'failed'
+  error?: string
 }
 
 export type Phase = 'queued' | 'chatting' | 'chatReady' | 'planning' | 'question' | 'approval' | 'executing' | 'checkpoint' |
@@ -227,6 +229,7 @@ export interface AgentTurn {
   question?: string
   answer?: string
   error?: string
+  stepIndex?: number
 }
 
 export interface Job extends Mission {
@@ -238,6 +241,8 @@ export interface Job extends Mission {
   git?: ProjectGit[]
   engines?: AgentEngine[]
   output?: string
+  activeSteps?: number[]
+  stepOutputs?: Record<number, string>
   id: string
   version: number
   phase: Phase
@@ -297,6 +302,15 @@ export interface AgentCliStatus {
   models?: string[]
 }
 
+export type TaskNotifyStatus = 'done' | 'failed' | 'acceptance'
+
+export interface TaskNotifyPayload {
+  title: string
+  body: string
+  taskId: string
+  status: TaskNotifyStatus
+}
+
 export interface AgentAPI {
   mobile(command: import('./agentMobile').MobileCommand): Promise<import('./agentMobile').MobileStatus>
   catalog(id: string): Promise<{ models: AgentModel[]; status?: AgentCliStatus; subscription?: AgentSubscription }>
@@ -313,7 +327,8 @@ export interface AgentAPI {
   start(mission: Mission): Promise<string>
   decide(input: Decision): Promise<void>
   onChange(fn: (state: AgentState) => void): () => void
-  onOutput(fn: (chunk: { id: string; output: string }) => void): () => void
+  onOutput(fn: (chunk: { id: string; output: string; stepIndex?: number; stepOutput?: string }) => void): () => void
+  onTaskNotify(fn: (payload: TaskNotifyPayload) => void): () => void
 }
 
 export function createDefaultAgentDefaults(): AgentDefaults {

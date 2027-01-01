@@ -3,9 +3,9 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import initSqlJs from 'sql.js'
-import type { GitRequest, AgentDefaults, AgentTeam, AgentCall, AgentEngine, AgentState, Decision, DispatchMode, Job, Mission, TeamGroup, Workspace } from '../../shared/agent'
+import type { GitRequest, AgentDefaults, AgentTeam, AgentCall, AgentEngine, AgentState, Decision, DispatchMode, Job, Mission, TaskNotifyPayload, TaskNotifyStatus, TeamGroup, Workspace } from '../../shared/agent'
 import { hasJobLead, isWorkerRole, normalizeAgentDefaults, normalizeBranchPrefix } from '../../shared/agent'
-import { parallelCount, composeTeams, initDirectExecution, hasPendingOrder, prepareTurn, currentRole, receive, updateAssignments, exclusiveProjectPath, hasExclusiveConflict, nextQueuedJob } from './agentWorkflow'
+import { readySteps, composeTeams, initDirectExecution, hasPendingOrder, prepareTurn, currentRole, receive, updateAssignments, exclusiveProjectPath, hasExclusiveConflict, nextQueuedJob } from './agentWorkflow'
 import { applySources, hasWritableSource, snapshot } from './agentFiles'
 import { availableAgents, engineById, runAgent } from './agentRunner'
 import { recordUsage } from './agentUsage'
@@ -14,7 +14,8 @@ import { validateEngine } from './agentProtocol'
 import { discoverDesktopCodex, discoverDesktopWorkBuddy } from './agentProgram'
 
 export async function openWorkbench(notify: (state: AgentState) => void,
-  output: (chunk: { id: string; output: string }) => void = () => {}) {
+  output: (chunk: { id: string; output: string; stepIndex?: number; stepOutput?: string }) => void = () => {},
+  taskNotify: (payload: TaskNotifyPayload) => void = () => {}) {
   const path = join(app.getPath('userData'), 'agent-workbench.sqlite')
   const SQL = await initSqlJs({ locateFile: file => join(dirname(require.resolve('sql.js')), file) })
   const db = new SQL.Database(existsSync(path) ? readFileSync(path) : undefined)
@@ -29,6 +30,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
   state.engines ??= []
   state.available = availableAgents(state.engines)
   const active = new Map<string, AbortController>()
+  const notifiedStatus = new Map<string, TaskNotifyStatus>()
   const running = (job: Job) => ['planning', 'executing', 'reviewing', 'chatting'].includes(job.phase)
   function endChat(job: Job) {
     if (!job.chat) return
@@ -41,6 +43,10 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     if (job.pendingChats?.length) {
       log(job, '已停止，取消排队消息 ' + job.pendingChats.length + ' 条')
       delete job.pendingChats
+    }
+    delete job.activeSteps
+    for (const step of job.steps ?? []) {
+      if (step.status === 'running' && !step.result) step.status = 'pending'
     }
     for (const turn of job.turns ?? []) {
       if (turn.answer == null && !turn.error) turn.error = '调用中断'
@@ -133,6 +139,34 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     job.logs.push(new Date().toLocaleTimeString() + '  ' + text)
   }
 
+  function summarizeText(text: string, maxLength = 60): string {
+    const clean = text.replace(/\s+/g, ' ').trim()
+    return clean.length > maxLength ? clean.slice(0, maxLength - 1) + '…' : clean
+  }
+
+  function emitTaskNotify(job: Job, status: TaskNotifyStatus, detail?: string) {
+    if (job.chatRole != null) return
+    if (notifiedStatus.get(job.id) === status) return
+    const goal = summarizeText(job.goal)
+    const title = status === 'done'
+      ? '摸鱼神器 · 任务已完成'
+      : status === 'acceptance'
+        ? '摸鱼神器 · 任务待验收'
+        : '摸鱼神器 · 任务执行失败'
+    const summary = status === 'done'
+      ? '已完成并写入结果'
+      : status === 'acceptance'
+        ? '已执行完毕，等待确认验收'
+        : (detail ? summarizeText(detail, 80) : '执行异常中止')
+    const body = `${goal} — ${summary}`
+    notifiedStatus.set(job.id, status)
+    try {
+      taskNotify({ title, body, taskId: job.id, status })
+    } catch {
+      // 通知异常不影响任务状态机
+    }
+  }
+
   const gitBusy = new Set<string>()
   function ensureIdle(path: string) {
     if (gitBusy.has(path)) throw Error('项目正在执行 Git 操作，请稍后重试')
@@ -223,7 +257,23 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     job.phase = 'done'
     log(job, '验收完成')
     persist(true)
+    emitTaskNotify(job, 'done')
     void drainQueue()
+  }
+
+  function formatJobOutput(job: Job, batch: number[]): string {
+    const outputs = job.stepOutputs
+    if (!outputs || batch.length <= 1) {
+      const idx = batch[0]
+      return (idx != null ? outputs?.[idx] : undefined) ?? job.output ?? ''
+    }
+    const sections = batch.flatMap(idx => {
+      const text = outputs[idx]
+      if (!text) return []
+      const roleName = job.space.roles[job.steps[idx]?.role]?.name ?? ''
+      return [`【步骤 ${idx + 1}${roleName ? ' · ' + roleName : ''}】\n${text}`]
+    })
+    return sections.join('\n\n').slice(-16000)
   }
 
   async function drive(job: Job) {
@@ -231,13 +281,28 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     active.set(job.id, control)
     try {
       while (running(job)) {
-        const first = job.steps.findIndex(s => !s.result)
         const chatting = Boolean(job.chat)
-        const count = chatting ? 1 : parallelCount(job)
+        const executing = !chatting && job.stage === 'executing'
+        const first = job.steps.findIndex(s => !s.result)
+        const batch = chatting ? [-1] : executing ? readySteps(job) : [first]
+        if (executing && !batch.length) {
+          throw Error('没有可执行的就绪步骤，请检查步骤依赖是否存在循环')
+        }
         job.output = ''
+        job.stepOutputs = executing ? {} : undefined
+        job.activeSteps = executing ? [...batch] : undefined
+        if (executing) {
+          for (const idx of batch) {
+            const step = job.steps[idx]
+            if (step && !step.result) {
+              step.status = 'running'
+              delete step.error
+            }
+          }
+        }
         const invoke = async (index: number) => {
-          const next = job.steps[index]
-          const role = job.chat?.role ?? (count === 1 ? currentRole(job) : next.role)
+          const next = index >= 0 ? job.steps[index] : undefined
+          const role = job.chat?.role ?? (batch.length === 1 && !executing ? currentRole(job) : (next?.contextRequest ? currentRole(job, index) : next!.role))
           const member = job.space.roles[role]
           const config = engineById(member.engine, job.engines ?? [])
           const direct = job.directProject != null && (
@@ -250,7 +315,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
             await checkTaskBranch(job)
             if (active.get(job.id) !== control) return
           }
-          const turn = prepareTurn(job, role, config.id, config.name, direct, index)
+          const turn = prepareTurn(job, role, config.id, config.name, direct, index >= 0 ? index : first)
           const turns = job.turns ??= []
           turns.push(turn)
           const choice = member.choice ?? (turn.model ? { model: turn.model } : undefined)
@@ -261,19 +326,35 @@ export async function openWorkbench(notify: (state: AgentState) => void,
             (job.chat ? '单独对话' : job.stage === 'planning' ? (hasPendingOrder(job) ? '分配队内任务' : '设计方案') : job.stage === 'reviewing' ? '复核' :
               next!.contextRequest ? '分配补充上下文' : next!.task))
           persist()
-          const timer = setTimeout(() => control.abort(), 300000)
+          // Per-step AbortController so a single step timeout never kills healthy parallel siblings.
+          const stepControl = new AbortController()
+          const onJobAbort = () => stepControl.abort(control.signal.reason)
+          if (control.signal.aborted) onJobAbort()
+          else control.signal.addEventListener('abort', onJobAbort, { once: true })
+          const timer = setTimeout(() => stepControl.abort('timeout'), 300000)
           const activity = () => {
-            if (!control.signal.aborted) timer.refresh()
+            if (!stepControl.signal.aborted) timer.refresh()
           }
+          let stepBuf = ''
           try {
             let last = 0
-            const raw = await runAgent(config, turn.prompt, control.signal, chunk => {
+            const raw = await runAgent(config, turn.prompt, stepControl.signal, chunk => {
               if (active.get(job.id) !== control) return
               if (chunk) activity()
-              job.output = (job.output + (count > 1 ? '[' + member.name + '] ' : '') + chunk).slice(-16000)
+              stepBuf = (stepBuf + chunk).slice(-8000)
+              if (executing && index >= 0) {
+                const outputs = job.stepOutputs ??= {}
+                outputs[index] = stepBuf
+              }
+              job.output = executing ? formatJobOutput(job, batch) : (job.output + chunk).slice(-16000)
               if (Date.now() - last >= 120) {
                 last = Date.now()
-                output({ id: job.id, output: job.output })
+                output({
+                  id: job.id,
+                  output: job.output,
+                  stepIndex: executing && index >= 0 ? index : undefined,
+                  stepOutput: executing && index >= 0 ? stepBuf : undefined
+                })
               }
             }, direct ? job.space.projects[job.directProject!] : undefined, data => {
               if (active.get(job.id) !== control) return
@@ -292,24 +373,32 @@ export async function openWorkbench(notify: (state: AgentState) => void,
             }, activity, choice, turn.thread)
             clearTimeout(timer)
             if (active.get(job.id) !== control) return
-            control.signal.throwIfAborted()
+            stepControl.signal.throwIfAborted()
             turn.answer = raw
             return { raw, member, index }
           } catch (error) {
             if (active.get(job.id) === control) {
-              turn.error = control.signal.aborted ? 'Agent 连续 5 分钟无输出' : String(error)
+              const timedOut = stepControl.signal.aborted && !control.signal.aborted
+              turn.error = timedOut ? 'Agent 连续 5 分钟无输出' : (control.signal.aborted ? '调用中断' : String(error))
               if (turn.thread && /(?:thread|session|rollout).*(?:not found|no saved|does not exist)|no rollout found/i.test(turn.error)) {
                 delete turn.thread
               }
+              if (executing && next && !next.result) {
+                next.status = 'failed'
+                next.error = turn.error
+              }
             }
-            throw error
+            throw timedOutError(stepControl.signal.aborted && !control.signal.aborted, error)
           } finally {
             clearTimeout(timer)
+            control.signal.removeEventListener('abort', onJobAbort)
           }
         }
-        const results = await Promise.allSettled(Array.from({ length: count }, (_, i) => invoke(first + i)))
+        const results = await Promise.allSettled(batch.map(idx => invoke(idx)))
         if (active.get(job.id) !== control) return
+        delete job.activeSteps
         let failure: Error | undefined
+        let needQuestion = false
         for (const result of results) {
           if (result.status === 'rejected') {
             failure ??= result.reason instanceof Error ? result.reason : Error(String(result.reason))
@@ -320,27 +409,43 @@ export async function openWorkbench(notify: (state: AgentState) => void,
           try {
             if (!job.output) job.output = raw.slice(-16000)
             if (job.chat) endChat(job)
-            else receive(job, raw, index)
+            else {
+              receive(job, raw, index >= 0 ? index : first)
+              if (job.phase === 'question') needQuestion = true
+            }
             log(job, member.name + ' 完成，返回 ' + raw.length + ' 字符')
           } catch (error) {
+            if (executing && index >= 0 && job.steps[index] && !job.steps[index].result) {
+              job.steps[index].status = 'failed'
+              job.steps[index].error = String(error)
+            }
             failure ??= Error(member.name + ' · ' + String(error))
           }
         }
         if (failure) throw failure
+        if (needQuestion && !chatting) {
+          job.phase = 'question'
+        }
         if (!chatting && job.phase === 'done') await finish(job)
+        else if (!chatting && job.phase === 'acceptance') emitTaskNotify(job, 'acceptance')
       }
     } catch (error) {
       if (active.get(job.id) !== control) return
+      delete job.activeSteps
       job.error = control.signal.aborted ? 'Agent 连续 5 分钟无输出，已停止本次调用' : String(error)
       if (job.chat) {
         log(job, job.error)
         endChat(job)
         return
       }
-      if (job.phase !== 'acceptance') job.phase = 'failed'
+      if (job.phase !== 'acceptance') {
+        job.phase = 'failed'
+        emitTaskNotify(job, 'failed', job.error)
+      }
       log(job, job.error)
     } finally {
       if (active.get(job.id) === control) {
+        delete job.activeSteps
         active.delete(job.id)
         const next = job.pendingChats?.shift()
         if (next) {
@@ -351,6 +456,11 @@ export async function openWorkbench(notify: (state: AgentState) => void,
         if (job.chatRole != null && job.directProject != null) void drainQueue()
       }
     }
+  }
+
+  function timedOutError(isTimeout: boolean, error: unknown): Error {
+    if (isTimeout) return Error('Agent 连续 5 分钟无输出，已停止该步骤调用')
+    return error instanceof Error ? error : Error(String(error))
   }
 
   function resolveTeam(space: Workspace, direct?: number, groups?: TeamGroup[], dispatchMode?: DispatchMode, chatRole?: number) {
@@ -459,6 +569,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
           next.error = '排队任务启动失败：' + String(error)
           log(next, next.error)
           persist(true)
+          emitTaskNotify(next, 'failed', next.error)
         }
       }
     } finally {
@@ -539,8 +650,8 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     return job.id
   }
 
-  function beginChat(job: Job, role: number, text: string) {
-    job.chat = { role, text, previous: job.phase, error: job.error }
+  function beginChat(job: Job, role: number, text: string, previous: Job['phase'] = job.phase) {
+    job.chat = { role, text, previous, error: job.error }
     job.phase = 'chatting'
     job.error = ''
     void drive(job)
@@ -550,11 +661,14 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     const job = state.jobs.find(j => j.id === id)
     if (!job || job.version !== version) throw Error('任务状态已变化，请检查最新进度')
     if (job.phase === 'done' || job.phase === 'cancelled') {
-      if (action !== 'remove') throw Error('任务已结束')
-      state.jobs = state.jobs.filter(j => j !== job)
-      persist(true)
-      void drainQueue()
-      return
+      if (action === 'remove') {
+        state.jobs = state.jobs.filter(j => j !== job)
+        notifiedStatus.delete(job.id)
+        persist(true)
+        void drainQueue()
+        return
+      }
+      if (action !== 'chat') throw Error('任务已结束')
     }
     if (job.phase === 'queued') {
       if (action !== 'cancel') throw Error('任务排队中，等待前序任务完成后自动开始（可先取消）')
@@ -600,7 +714,11 @@ export async function openWorkbench(notify: (state: AgentState) => void,
         if (queue.length >= 20) throw Error('排队消息已满，请等待回复')
         queue.push({ role, text: note.trim() })
         persist()
-      } else beginChat(job, role, note.trim())
+      } else {
+        const previous: Job['phase'] = job.chatRole != null && (job.phase === 'done' || job.phase === 'cancelled')
+          ? 'chatReady' : job.phase
+        beginChat(job, role, note.trim(), previous)
+      }
       return
     }
     if (job.chatRole != null) throw Error('独立对话仅支持发送消息或结束')
@@ -638,6 +756,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
         initDirectExecution(job)
         if ((job.stage as Job['stage']) === 'executing' && job.mode !== 'manual') job.phase = 'executing'
         job.error = ''
+        notifiedStatus.delete(job.id)
         if (running(job)) void drive(job)
         else persist()
         return
@@ -651,6 +770,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     if (action !== 'revise' && note?.trim()) job.messages.push('用户 · ' + note.trim())
     job.error = ''
     job.phase = job.stage
+    notifiedStatus.delete(job.id)
     void drive(job)
   }
 

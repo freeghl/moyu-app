@@ -41,6 +41,11 @@ class PreferenceStore {
     return this.writes.then(() => this.read())
   }
 
+  /** 读取内存中的最新偏好缓存（尚未加载完成时返回 undefined） */
+  getCached(): AppPreferences | undefined {
+    return this.cached
+  }
+
   patch(patch: PreferencesPatch): Promise<AppPreferences> {
     const run = this.writes.then(async () => {
       const base = await this.read()

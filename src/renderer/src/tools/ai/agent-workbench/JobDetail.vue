@@ -260,7 +260,7 @@ function diff(source: Source) {
                 <MarkdownContent v-if="turn.answer" class="chat-answer" :content="turn.answer" />
                 <div v-if="turn.error" role="alert" class="chat-error">
                   <span>{{ turn.error }}</span>
-                  <button v-if="turn.question && !finished && !running && !queued" type="button" :disabled="busy" @click="send(turn.question, turn.role)">在原会话重试</button>
+                  <button v-if="turn.question && !running && !queued" type="button" :disabled="busy" @click="send(turn.question, turn.role)">在原会话重试</button>
                 </div>
                 <details class="chat-prompt">
                   <summary>查看完整请求{{ turn.thread ? ' · Codex 会话 ' + turn.thread : '' }}</summary>
@@ -284,7 +284,7 @@ function diff(source: Source) {
         </div>
         <p v-for="(pending, i) in job.pendingChats" :key="i">排队 {{ i + 1 }} · {{ job.space.roles[pending.role].name }} · {{ pending.text }}</p>
       </div>
-      <form v-if="!finished && !queued" ref="composerFormRef" class="chat-composer" @submit.prevent="send(message, recipient)">
+      <form v-if="!queued" ref="composerFormRef" class="chat-composer" @submit.prevent="send(message, recipient)">
         <div v-if="!standalone" class="chat-composer-top">
           <span class="chat-composer-label">单独提问</span>
           <select v-model="recipient" aria-label="选择提问角色">

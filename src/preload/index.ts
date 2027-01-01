@@ -27,7 +27,8 @@ const api: AppAPI = {
     saveDefaults: (defaults) => ipcRenderer.invoke('agents:save-defaults', defaults),
     start: (mission) => ipcRenderer.invoke('agents:start', mission),
     decide: (input) => ipcRenderer.invoke('agents:decide', input),
-    onChange: (fn) => subscribe('agents:change', fn)
+    onChange: (fn) => subscribe('agents:change', fn),
+    onTaskNotify: (fn) => subscribe('agents:task-notify', fn)
   },
   agentTown: {
     load: () => ipcRenderer.invoke('agent-town:load'),

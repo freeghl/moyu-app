@@ -892,18 +892,35 @@ export class MobileServer {
         roleEngines: t.roles.map(r => r.engine),
         roleReadOnly: t.roles.map(r => Boolean(r.readOnly))
       })),
-      jobs: allowed.map(j => ({
-        id: j.id,
-        goal: j.goal.slice(0, 100),
-        created: j.created,
-        phase: j.phase,
-        space: j.space.id,
-        chatRole: j.chatRole,
-        directProject: j.directProject,
-        projectPath: j.directProject != null ? j.space.projects[j.directProject] : undefined
-      }))
+      jobs: allowed.map(j => {
+        const steps = j.steps ?? []
+        const activeSet = new Set(j.activeSteps ?? [])
+        let stepsDone = 0
+        let stepsRunning = 0
+        let stepsFailed = 0
+        steps.forEach((s, i) => {
+          if (s.status === 'done' || s.result != null) stepsDone++
+          else if (s.status === 'failed') stepsFailed++
+          else if (s.status === 'running' || activeSet.has(i)) stepsRunning++
+        })
+        return {
+          id: j.id,
+          goal: j.goal.slice(0, 100),
+          created: j.created,
+          phase: j.phase,
+          space: j.space.id,
+          chatRole: j.chatRole,
+          directProject: j.directProject,
+          projectPath: j.directProject != null ? j.space.projects[j.directProject] : undefined,
+          stepsTotal: steps.length,
+          stepsDone,
+          stepsRunning,
+          stepsFailed
+        }
+      })
     }
     const job = allowed.find(j => j.id === device.job)
+    const activeSet = new Set(job?.activeSteps ?? [])
     const detail: MobileDetail | undefined = job && {
       id: job.id,
       goal: job.goal,
@@ -914,15 +931,24 @@ export class MobileServer {
       directProject: job.directProject,
       projectPath: job.directProject != null ? job.space.projects[job.directProject] : undefined,
       roles: job.space.roles.map(r => r.name),
-      steps: (job.steps ?? []).map(({ task, role, result }) => ({ task, role, result })),
+      activeSteps: job.activeSteps,
+      stepOutputs: job.stepOutputs,
+      steps: (job.steps ?? []).map(({ task, role, result, status, error, dependsOn }, i) => ({
+        task,
+        role,
+        result,
+        status: status ?? (result != null ? 'done' : activeSet.has(i) ? 'running' : 'pending'),
+        error,
+        dependsOn
+      })),
       pendingChats: job.pendingChats,
       output: job.output,
       error: job.error,
       plan: job.plan,
       review: job.review,
       messages: job.messages,
-      turns: (job.turns ?? []).map(({ role, name, question, answer, error, request }) =>
-        ({ role, name, question, answer, error, request }))
+      turns: (job.turns ?? []).map(({ role, name, question, answer, error, request, at, stepIndex }) =>
+        ({ role, name, question, answer, error, request, at, stepIndex }))
     }
     send(device.socket, {
       type: 'state',
@@ -1171,7 +1197,7 @@ export class MobileServer {
   }
 
   changed() { this.devices.forEach(device => this.sync(device)) }
-  output(chunk: { id: string; output: string }) {
+  output(chunk: { id: string; output: string; stepIndex?: number; stepOutput?: string }) {
     this.devices.forEach(d => {
       if (d.token && d.job === chunk.id && this.workbench.state.jobs.some(j =>
         j.id === chunk.id && this.canAccess(j.space.id))) send(d.socket, { type: 'output', ...chunk })

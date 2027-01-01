@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import type { MobileDetail, MobileSend, MobileState } from '../../../../../../shared/agentMobile'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { MobileDecide, MobileDecideAction, MobileDetail, MobileJob, MobileSend, MobileState, MobileStep } from '../../../../../../shared/agentMobile'
 import { labels } from '../labels'
 
 const state = ref<MobileState>()
@@ -15,46 +15,227 @@ const team = ref('')
 const role = ref(0)
 const engine = ref('')
 const task = ref(false)
-const drafts = ref<Record<string,string>>({})
+const drafts = ref<Record<string, string>>({})
 const draftKey = computed(() => selected.value || space.value + (task.value ? ':task' : ':chat'))
 const message = computed({
   get: () => drafts.value[draftKey.value] ?? '',
   set: value => { drafts.value[draftKey.value] = value }
 })
 const sending = ref(false)
+const deciding = ref(false)
+const showSteps = ref(true)
 const drawer = ref<HTMLDialogElement>()
 const thread = ref<HTMLElement>()
+const pinned = ref(true)
 const historyList = computed(() => state.value?.jobs.filter(j => j.space === space.value) ?? [])
 const job = computed(() => historyList.value.find(j => j.id === selected.value))
 const currentSpace = computed(() => state.value?.spaces.find(s => s.id === space.value))
 const projects = computed(() => currentSpace.value?.projects ?? [])
 const roster = computed(() => state.value?.teams.find(t => t.id === team.value))
-const running = computed(() => job.value && ['planning','executing','reviewing','chatting'].includes(job.value.phase))
-const locked = computed(() => job.value && ['done','cancelled','queued'].includes(job.value.phase))
+const running = computed(() => Boolean(job.value && ['planning', 'executing', 'reviewing', 'chatting'].includes(job.value.phase)))
+const queued = computed(() => job.value?.phase === 'queued')
+const paused = computed(() => job.value?.phase === 'paused')
+const waitingDecision = computed(() => Boolean(job.value && ['approval', 'checkpoint', 'acceptance', 'question'].includes(job.value.phase)))
+const finished = computed(() => Boolean(job.value && ['done', 'cancelled'].includes(job.value.phase)))
+const failedJob = computed(() => job.value?.phase === 'failed')
 const roles = computed(() => detail.value?.roles ?? roster.value?.roles ?? [])
 const title = computed(() => currentSpace.value?.name)
+const stageLabels: Record<string, string> = {
+  planning: '规划阶段',
+  executing: '执行阶段',
+  reviewing: '复核阶段'
+}
+const stepStatusLabels: Record<string, string> = {
+  pending: '等待中',
+  running: '运行中',
+  done: '已完成',
+  failed: '失败'
+}
+
+const activeSet = computed(() => new Set(detail.value?.activeSteps ?? []))
+function stepStatus(step: MobileStep, index: number): 'pending' | 'running' | 'done' | 'failed' {
+  if (step.status) return step.status
+  if (step.result != null) return 'done'
+  if (activeSet.value.has(index)) return 'running'
+  return 'pending'
+}
+
+const stepStats = computed(() => {
+  const list = detail.value?.steps ?? []
+  let done = 0
+  let run = 0
+  let fail = 0
+  list.forEach((s, i) => {
+    const st = stepStatus(s, i)
+    if (st === 'done') done++
+    else if (st === 'running') run++
+    else if (st === 'failed') fail++
+  })
+  const total = list.length
+  const pending = Math.max(0, total - done - run - fail)
+  const pctDone = total ? Math.round((done / total) * 100) : 0
+  const pctRun = total ? Math.round((run / total) * 100) : 0
+  const pctFail = total ? Math.round((fail / total) * 100) : 0
+  return { total, done, running: run, failed: fail, pending, pctDone, pctRun, pctFail }
+})
+
+const runningStepItems = computed(() => {
+  const list = detail.value?.steps ?? []
+  const outputs = detail.value?.stepOutputs ?? {}
+  const items: { index: number; roleName: string; task: string; output: string }[] = []
+  list.forEach((s, i) => {
+    if (stepStatus(s, i) === 'running' || activeSet.value.has(i)) {
+      items.push({
+        index: i,
+        roleName: detail.value?.roles[s.role] ?? `角色 ${s.role + 1}`,
+        task: s.task,
+        output: outputs[i] ?? ''
+      })
+    }
+  })
+  return items
+})
+
+const hasSplitOutputs = computed(() => runningStepItems.value.some(item => item.output.length > 0))
+
+const headerStatus = computed(() => {
+  if (!online.value) return '正在重连…'
+  if (!job.value) return '已连接'
+  const base = labels[job.value.phase] ?? job.value.phase
+  const total = detail.value ? stepStats.value.total : (job.value.stepsTotal ?? 0)
+  const done = detail.value ? stepStats.value.done : (job.value.stepsDone ?? 0)
+  const run = detail.value ? stepStats.value.running : (job.value.stepsRunning ?? 0)
+  if (total > 0) {
+    return `${base} · ${done}/${total}${run > 1 ? ` · 并行 ${run}` : ''}`
+  }
+  return base
+})
+
+function historyMeta(j: MobileJob) {
+  const parts = [j.chatRole == null ? '任务' : '对话', labels[j.phase] ?? j.phase]
+  if (j.stepsTotal) {
+    parts.push(`${j.stepsDone ?? 0}/${j.stepsTotal}`)
+    if ((j.stepsRunning ?? 0) > 1) parts.push(`并行 ${j.stepsRunning}`)
+    if ((j.stepsFailed ?? 0) > 0) parts.push(`失败 ${j.stepsFailed}`)
+  }
+  parts.push(new Date(j.created).toLocaleDateString())
+  return parts.join(' · ')
+}
+
+function formatTime(ts?: number) {
+  if (!ts) return ''
+  const d = new Date(ts)
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
+function escapeHtml(text: string) {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+function renderInline(line: string) {
+  return line
+    .replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+}
+
+function renderMarkdown(raw?: string) {
+  if (!raw) return ''
+  const blocks: string[] = []
+  const escaped = escapeHtml(raw).replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+    const label = lang ? `<span class="code-lang">${lang}</span>` : ''
+    const html = `<div class="code-wrap">${label}<pre><code>${code.replace(/\n$/, '')}</code></pre></div>`
+    const idx = blocks.push(html) - 1
+    return `\u0000BLOCK_${idx}\u0000`
+  })
+  const lines = escaped.split('\n')
+  const out: string[] = []
+  for (const line of lines) {
+    const blockMatch = line.match(/^\u0000BLOCK_(\d+)\u0000$/)
+    if (blockMatch) {
+      out.push(blocks[Number(blockMatch[1])])
+      continue
+    }
+    const inlineBlock = line.replace(/\u0000BLOCK_(\d+)\u0000/g, (_, idx) => blocks[Number(idx)])
+    if (inlineBlock !== line) {
+      out.push(inlineBlock)
+      continue
+    }
+    const heading = line.match(/^(#{1,4})\s+(.+)$/)
+    if (heading) {
+      out.push(`<div class="md-h md-h${heading[1].length}">${renderInline(heading[2])}</div>`)
+      continue
+    }
+    const listItem = line.match(/^\s*([-*]|\d+\.)\s+(.+)$/)
+    if (listItem) {
+      out.push(`<div class="md-li"><span class="md-bullet">${listItem[1]}</span><span>${renderInline(listItem[2])}</span></div>`)
+      continue
+    }
+    if (!line.trim()) {
+      out.push('<div class="md-gap"></div>')
+      continue
+    }
+    out.push(`<div class="md-p">${renderInline(line)}</div>`)
+  }
+  return out.join('')
+}
+
+function decide(action: MobileDecideAction) {
+  if (!online.value || deciding.value || !detail.value || !job.value || socket.readyState !== WebSocket.OPEN) return
+  if (action === 'cancel' && !window.confirm('确认取消当前任务吗？')) return
+  const payload: MobileDecide = {
+    type: 'decide',
+    job: job.value.id,
+    version: detail.value.version,
+    action
+  }
+  deciding.value = true
+  error.value = ''
+  socket.send(JSON.stringify(payload))
+}
+
 let socket: WebSocket
 let retry: number | undefined
 let pair = location.hash.slice(1)
 if (pair) history.replaceState(null, '', location.pathname)
 let token = localStorage.getItem('device')
-let pinned = true
 
-function bottom() {
-  if (pinned) void nextTick(() => {
+function bottom(force = false) {
+  if (force) pinned.value = true
+  if (pinned.value) void nextTick(() => {
     if (thread.value) thread.value.scrollTop = thread.value.scrollHeight
   })
 }
+function onScroll() {
+  if (!thread.value) return
+  pinned.value = thread.value.scrollHeight - thread.value.clientHeight - thread.value.scrollTop < 96
+}
+function onViewportResize() {
+  if (pinned.value) bottom()
+}
+function onVisibilityChange() {
+  if (!document.hidden && socket?.readyState === WebSocket.CLOSED && token) {
+    window.clearTimeout(retry)
+    connect()
+  }
+}
+
 function select(id = '') {
   if (sending.value) return
   drawer.value?.close()
   selected.value = id
-  role.value = job.value?.chatRole ?? 0
+  const target = historyList.value.find(j => j.id === id)
+  role.value = target?.chatRole ?? 0
   detail.value = undefined
   error.value = ''
-  pinned = true
+  showSteps.value = true
+  pinned.value = true
   if (online.value) socket.send(JSON.stringify({ type: 'watch', job: id }))
-  bottom()
+  bottom(true)
 }
 function syncDefaultProject() {
   const list = state.value?.spaces.find(s => s.id === space.value)?.projects ?? []
@@ -106,19 +287,29 @@ function connect() {
       bottom()
     } else if (msg.type === 'output' && detail.value?.id === msg.id && detail.value) {
       detail.value.output = msg.output
+      if (typeof msg.stepIndex === 'number' && typeof msg.stepOutput === 'string') {
+        detail.value.stepOutputs = {
+          ...(detail.value.stepOutputs ?? {}),
+          [msg.stepIndex]: msg.stepOutput
+        }
+      }
       bottom()
     } else if (msg.type === 'sent') {
       sending.value = false
       message.value = ''
       if (msg.id !== selected.value) select(msg.id)
-      bottom()
+      bottom(true)
+    } else if (msg.type === 'decided') {
+      deciding.value = false
     } else if (msg.type === 'error') {
       sending.value = false
+      deciding.value = false
       error.value = msg.text
     }
   }
   ws.onclose = event => {
     online.value = false
+    deciding.value = false
     if (sending.value) error.value = '连接中断，请查看记录后再决定是否重发。'
     sending.value = false
     if (event.code === 4003 || (event.code === 4001 && !online.value) || (!token && !pair)) {
@@ -133,12 +324,7 @@ function connect() {
     retry = window.setTimeout(connect, 2500)
   }
 }
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && socket?.readyState === WebSocket.CLOSED && token) {
-    window.clearTimeout(retry)
-    connect()
-  }
-})
+
 watch(team, () => { if (!selected.value) role.value = 0 })
 function submit() {
   if (!online.value || sending.value || !message.value.trim() || socket.readyState !== WebSocket.OPEN) return
@@ -154,12 +340,23 @@ function submit() {
     directProject: project.value >= 0 ? project.value : undefined,
     mode: task.value && project.value >= 0 ? 'auto' : 'review'
   }
-  pinned = true
+  pinned.value = true
   sending.value = true
   error.value = ''
   socket.send(JSON.stringify(request))
 }
-connect()
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.visualViewport?.addEventListener('resize', onViewportResize)
+  connect()
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.visualViewport?.removeEventListener('resize', onViewportResize)
+  window.clearTimeout(retry)
+  socket?.close()
+})
 </script>
 
 <template>
@@ -169,7 +366,10 @@ connect()
   <template v-else>
     <header>
       <button aria-label="历史会话" @click="drawer?.showModal()">☰</button>
-      <div><strong>{{ title || '未选择空间' }}</strong><small>{{ online ? (job ? labels[job.phase] : '已连接') : '正在重连…' }}</small></div>
+      <div class="header-title">
+        <strong>{{ title || '未选择空间' }}</strong>
+        <small :class="{ 'status-live': online && running, 'status-warn': !online || failedJob }">{{ headerStatus }}</small>
+      </div>
       <button aria-label="新建会话" :disabled="sending" @click="select()">＋</button>
     </header>
     <dialog ref="drawer" aria-label="工作空间和历史会话">
@@ -182,10 +382,10 @@ connect()
       <button v-for="j in historyList" :key="j.id" class="history" :aria-pressed="j.id === selected"
         :disabled="sending" @click="select(j.id)">
         <strong>{{ j.goal }}</strong>
-        <small>{{ j.chatRole == null ? '任务' : '对话' }} · {{ labels[j.phase] }} · {{ new Date(j.created).toLocaleDateString() }}</small>
+        <small>{{ historyMeta(j) }}</small>
       </button>
     </dialog>
-    <main ref="thread" @scroll="pinned = !thread || thread.scrollHeight - thread.clientHeight - thread.scrollTop < 80">
+    <main ref="thread" @scroll="onScroll">
       <section v-if="!selected" class="setup">
         <b class="mark">M</b><h1>今天想做什么？</h1>
         <nav>
@@ -214,40 +414,159 @@ connect()
         </template>
         <small v-else>{{ project >= 0 ? '将在所选项目目录全自动执行（可修改代码与部署）。' : '按团队配置发起只读任务，审批请回电脑操作。' }}</small>
       </section>
+
+      <div v-else-if="!detail" class="loading-state" role="status">正在加载会话…</div>
+
       <template v-else-if="detail && job">
-        <small v-if="detail.projectPath">项目直连 · {{ detail.projectPath }}</small>
-        <p class="me" v-if="job.chatRole == null">{{ detail.goal }}</p>
-        <details v-if="detail.plan"><summary>任务计划</summary><p>{{ detail.plan }}</p></details>
-        <p v-for="(m,i) in detail.messages" :key="i">{{ m }}</p>
-        <article v-for="(t,i) in detail.turns" :key="i">
-          <p v-if="t.question" class="me">{{ t.question }}</p>
-          <small v-else>{{ t.request }}</small>
-          <small>{{ detail.roles[t.role] }} · {{ t.name }}</small>
-          <p v-if="t.answer || t.error">{{ t.answer || t.error }}</p>
-        </article>
-        <p v-if="running" aria-live="off">{{ detail.output || '正在处理…' }}</p>
-        <p v-if="detail.review">{{ detail.review }}</p>
-        <p v-if="detail.error" role="alert">{{ detail.error }}</p>
-        <p class="me" v-for="(m,i) in detail.pendingChats" :key="i">排队 {{ i + 1 }} · {{ m.text }}</p>
+        <div v-if="detail.projectPath" class="project-chip">项目直连 · {{ detail.projectPath }}</div>
+
+        <section v-if="job.chatRole == null && (stepStats.total > 0 || running || paused || waitingDecision || failedJob)" class="progress-card">
+          <div class="progress-head">
+            <div class="progress-title">
+              <span class="phase-badge" :data-phase="job.phase">{{ labels[job.phase] }}</span>
+              <span v-if="detail.stage" class="stage-label">{{ stageLabels[detail.stage] || detail.stage }}</span>
+              <span v-if="stepStats.running > 1" class="parallel-badge">并行 {{ stepStats.running }}</span>
+            </div>
+            <button v-if="stepStats.total > 0" type="button" class="toggle-btn" @click="showSteps = !showSteps">
+              {{ showSteps ? '收起步骤' : '展开步骤' }}
+            </button>
+          </div>
+
+          <template v-if="stepStats.total > 0">
+            <div class="progress-bar" role="progressbar" :aria-valuenow="stepStats.done" :aria-valuemin="0" :aria-valuemax="stepStats.total">
+              <span class="seg-done" :style="{ width: stepStats.pctDone + '%' }"></span>
+              <span class="seg-run" :style="{ width: stepStats.pctRun + '%' }"></span>
+              <span class="seg-fail" :style="{ width: stepStats.pctFail + '%' }"></span>
+            </div>
+            <div class="progress-stats">
+              <span>总计 {{ stepStats.total }}</span>
+              <span class="stat-done">完成 {{ stepStats.done }}</span>
+              <span v-if="stepStats.running > 0" class="stat-run">运行 {{ stepStats.running }}</span>
+              <span v-if="stepStats.failed > 0" class="stat-fail">失败 {{ stepStats.failed }}</span>
+              <span v-if="stepStats.pending > 0" class="stat-pending">等待 {{ stepStats.pending }}</span>
+            </div>
+          </template>
+
+          <div v-if="running || paused || waitingDecision || failedJob" class="quick-actions">
+            <button v-if="running" type="button" class="action-btn" :disabled="!online || deciding" @click="decide('pause')">暂停</button>
+            <button v-if="paused || failedJob" type="button" class="action-btn primary" :disabled="!online || deciding" @click="decide('continue')">继续</button>
+            <button v-if="job.phase === 'acceptance'" type="button" class="action-btn primary" :disabled="!online || deciding" @click="decide('accept')">验收完成</button>
+            <button v-if="job.phase === 'approval' || job.phase === 'checkpoint'" type="button" class="action-btn primary" :disabled="!online || deciding" @click="decide('continue')">同意继续</button>
+            <button v-if="!finished" type="button" class="action-btn danger" :disabled="!online || deciding" @click="decide('cancel')">取消</button>
+          </div>
+
+          <ul v-if="showSteps && stepStats.total > 0" class="step-list">
+            <li v-for="(s, i) in detail.steps" :key="i" class="step-item" :data-status="stepStatus(s, i)">
+              <div class="step-top">
+                <span class="step-idx">#{{ i + 1 }}</span>
+                <span class="step-role">{{ detail.roles[s.role] ?? `角色 ${s.role + 1}` }}</span>
+                <span class="step-badge" :data-status="stepStatus(s, i)">{{ stepStatusLabels[stepStatus(s, i)] }}</span>
+              </div>
+              <div class="step-task">{{ s.task }}</div>
+              <div v-if="s.dependsOn?.length" class="step-dep">依赖步骤：{{ s.dependsOn.map(d => '#' + d).join('、') }}</div>
+              <div v-if="s.error" class="step-error" role="alert">{{ s.error }}</div>
+            </li>
+          </ul>
+        </section>
+
+        <div class="bubble me goal-bubble" v-if="job.chatRole == null">
+          <div class="bubble-label">任务目标</div>
+          <div class="md" v-html="renderMarkdown(detail.goal)"></div>
+        </div>
+
+        <details v-if="detail.plan" class="fold-card">
+          <summary>任务计划</summary>
+          <div class="md" v-html="renderMarkdown(detail.plan)"></div>
+        </details>
+
+        <details v-if="detail.messages?.length" class="fold-card">
+          <summary>团队交接记录（{{ detail.messages.length }}）</summary>
+          <ul class="handoff-list">
+            <li v-for="(m, i) in detail.messages" :key="i" class="handoff-item">{{ m }}</li>
+          </ul>
+        </details>
+
+        <div class="timeline">
+          <article v-for="(t, i) in detail.turns" :key="i" class="turn-card">
+            <div v-if="t.question" class="bubble me">
+              <div class="bubble-label">提问 · 给「{{ detail.roles[t.role] ?? `角色 ${t.role + 1}` }}」</div>
+              <div class="md" v-html="renderMarkdown(t.question)"></div>
+            </div>
+
+            <div class="turn-head">
+              <span class="role-badge">{{ detail.roles[t.role] ?? `角色 ${t.role + 1}` }}</span>
+              <span class="turn-meta">{{ t.name }}</span>
+              <span v-if="t.stepIndex != null" class="step-chip">步骤 #{{ t.stepIndex + 1 }}</span>
+              <span v-if="t.at" class="turn-time">{{ formatTime(t.at) }}</span>
+            </div>
+
+            <details v-if="!t.question && t.request" class="turn-req">
+              <summary>查看派发指令</summary>
+              <div class="req-text">{{ t.request }}</div>
+            </details>
+
+            <div v-if="t.answer" class="turn-body md" v-html="renderMarkdown(t.answer)"></div>
+            <div v-if="t.error" class="turn-error" role="alert">{{ t.error }}</div>
+          </article>
+        </div>
+
+        <section v-if="running" class="live-section" aria-live="off">
+          <template v-if="hasSplitOutputs">
+            <div v-for="item in runningStepItems" :key="item.index" class="live-card">
+              <div class="live-head">
+                <span class="pulse-dot"></span>
+                <span>步骤 #{{ item.index + 1 }} · {{ item.roleName }}</span>
+                <span class="live-tag">运行中</span>
+              </div>
+              <div class="live-output">{{ item.output || '正在处理…' }}</div>
+            </div>
+          </template>
+          <div v-else class="live-card">
+            <div class="live-head">
+              <span class="pulse-dot"></span>
+              <span>实时输出</span>
+              <span v-if="stepStats.running > 1" class="live-tag">并行 {{ stepStats.running }}</span>
+            </div>
+            <div class="live-output">{{ detail.output || '正在处理…' }}</div>
+          </div>
+        </section>
+
+        <section v-if="detail.review" class="review-card">
+          <div class="review-head">复核结论</div>
+          <div class="md" v-html="renderMarkdown(detail.review)"></div>
+        </section>
+
+        <div v-if="detail.error" class="error-card" role="alert">{{ detail.error }}</div>
+
+        <div v-for="(m, i) in detail.pendingChats" :key="i" class="bubble me pending-bubble">
+          <div class="bubble-label">排队 {{ i + 1 }} · 给「{{ detail.roles[m.role] ?? `角色 ${m.role + 1}` }}」</div>
+          <div class="md" v-html="renderMarkdown(m.text)"></div>
+        </div>
       </template>
     </main>
     <footer>
+      <button v-if="selected && detail && !pinned" type="button" class="jump-bottom" @click="bottom(true)">
+        回到底部 ↓
+      </button>
       <small v-if="error" role="alert">{{ error }}</small>
-      <small v-if="locked">{{ job?.phase === 'queued' ? '任务等待启动' : '会话已结束' }}</small>
-      <form v-else @submit.prevent="submit">
-        <label v-if="job && job.chatRole == null">单独提问，不推进任务
-          <select v-model="role" aria-label="提问角色" :disabled="sending">
-            <option v-for="(r,i) in roles" :key="i" :value="i">{{ r }}</option>
-          </select>
-        </label>
-        <div class="compose">
-          <textarea v-model="message" rows="2" maxlength="8000" :readonly="sending" aria-label="消息"
-            :placeholder="running ? '回复结束后自动发送…' : task && !job ? '描述任务目标…' : '输入消息…'"></textarea>
-          <button :disabled="!online || !space || sending || !message.trim() || (selected ? !detail : !roles.length)">
-            {{ running ? '排队' : '发送' }}
-          </button>
-        </div>
-      </form>
+      <small v-if="queued">任务等待启动</small>
+      <template v-else>
+        <small v-if="finished">会话已结束，发送消息可继续提问</small>
+        <form @submit.prevent="submit">
+          <label v-if="job && job.chatRole == null">单独提问，不推进任务
+            <select v-model="role" aria-label="提问角色" :disabled="sending">
+              <option v-for="(r,i) in roles" :key="i" :value="i">{{ r }}</option>
+            </select>
+          </label>
+          <div class="compose">
+            <textarea v-model="message" rows="2" maxlength="8000" :readonly="sending" aria-label="消息"
+              :placeholder="running ? '回复结束后自动发送…' : task && !job ? '描述任务目标…' : '输入消息…'"></textarea>
+            <button :disabled="!online || !space || sending || !message.trim() || (selected ? !detail : !roles.length)">
+              {{ running ? '排队' : '发送' }}
+            </button>
+          </div>
+        </form>
+      </template>
     </footer>
   </template>
 </template>

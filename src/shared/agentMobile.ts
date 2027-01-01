@@ -142,6 +142,10 @@ export type MobileJob = Pick<Job, 'id' | 'phase' | 'chatRole' | 'goal' | 'create
   space: string
   directProject?: number
   projectPath?: string
+  stepsTotal?: number
+  stepsDone?: number
+  stepsRunning?: number
+  stepsFailed?: number
 }
 export interface MobileState {
   spaces: MobileSpaceOption[]
@@ -153,14 +157,17 @@ export interface MobileStep {
   task: string
   role: number
   result?: string
+  status?: 'pending' | 'running' | 'done' | 'failed'
+  error?: string
+  dependsOn?: number[]
 }
 export interface MobileDetail
-  extends Pick<Job, 'id' | 'goal' | 'output' | 'error' | 'pendingChats' | 'messages' | 'plan' | 'review' | 'phase' | 'version' | 'stage' | 'chatRole'> {
+  extends Pick<Job, 'id' | 'goal' | 'output' | 'error' | 'pendingChats' | 'messages' | 'plan' | 'review' | 'phase' | 'version' | 'stage' | 'chatRole' | 'activeSteps' | 'stepOutputs'> {
   roles: string[]
   directProject?: number
   projectPath?: string
   steps: MobileStep[]
-  turns: Pick<AgentTurn, 'role' | 'name' | 'question' | 'answer' | 'error' | 'request'>[]
+  turns: Pick<AgentTurn, 'role' | 'name' | 'question' | 'answer' | 'error' | 'request' | 'at' | 'stepIndex'>[]
 }
 export interface MobileSend {
   type: 'send'

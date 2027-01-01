@@ -11,6 +11,7 @@ import { discoverDesktopCodex, discoverDesktopWorkBuddy } from '../services/agen
 import { cliStatus } from '../services/agentCli'
 import { workspaceGit } from '../services/agentGit'
 import { openWorkbench } from '../services/agentService'
+import { sendTaskNotification } from '../services/notificationService'
 import { windowService } from '../services/windowService'
 import { isTrustedSender } from './guard'
 import { mobileServer } from '../services/mobileServer'
@@ -28,6 +29,8 @@ export function registerAgentIpc() {
       mobileServer.output(chunk)
       const window = windowService.getMainWindow()
       if (window && !window.isDestroyed()) window.webContents.send('agents:output', chunk)
+    }, payload => {
+      sendTaskNotification(payload)
     }).then(workbench => {
       workbench.state.spaces.forEach(s => s.projects.forEach(p => roots.add(p)))
       return workbench

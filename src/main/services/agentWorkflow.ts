@@ -155,24 +155,25 @@ function nextOrder(job: Job) {
 
 function finalizeDispatch(job: Job) {
   const base = job.steps.length
-  const reports = new Map<number, number>()
+  const reports = new Map<number, number[]>()
   const queue = job.dispatch!.map((order, i) => ({ order, number: base + i + 1, children: [] as number[] }))
   while (queue.length) {
     const ready = queue.filter(({ order }) => order.dependsOn!.every(n => n <= base || reports.has(n)))
+    if (!ready.length) throw Error('团队依赖存在循环，无法调度')
     for (const item of ready) {
       const { order, children } = item
       const group = job.groups!.find(g => g.lead === order.role || (g.lead == null && g.workers.includes(order.role)))!
-      const parents = order.dependsOn!.map(n => reports.get(n) ?? n)
+      const parents = [...new Set(order.dependsOn!.flatMap(n => reports.get(n) ?? [n]))]
       const worker = order.workers![children.length]
       if (worker) {
-        children.push(job.steps.push({ ...worker, dependsOn: [...parents, ...children] }))
+        children.push(job.steps.push({ ...worker, dependsOn: [...parents] }))
         if (group.lead == null && children.length === order.workers!.length) {
-          reports.set(item.number, children.at(-1)!)
+          reports.set(item.number, [...children])
           queue.splice(queue.indexOf(item), 1)
         }
       } else {
-        reports.set(item.number, job.steps.push({ role: order.role, task: '汇总并核对本队交付 · ' + order.task,
-          brief: order.brief, dependsOn: [...parents, ...children], fileIds: order.fileIds }))
+        reports.set(item.number, [job.steps.push({ role: order.role, task: '汇总并核对本队交付 · ' + order.task,
+          brief: order.brief, dependsOn: [...parents, ...children], fileIds: order.fileIds })])
         queue.splice(queue.indexOf(item), 1)
       }
     }
@@ -198,17 +199,49 @@ function delegate(job: Job, steps: Step[]) {
   finalizeDispatch(job)
 }
 
-export function parallelCount(job: Job) {
-  if (!job.groups || job.mode === 'manual' || job.directProject != null || job.stage !== 'executing') return 1
-  const first = job.steps.findIndex(s => !s.result)
-  const files = new Set<number>()
-  let count = 0
-  for (const step of job.steps.slice(first, first + 4)) {
-    if (step.result || step.contextRequest || step.dependsOn?.some(n => n > first) || step.fileIds?.some(id => files.has(id))) break
-    step.fileIds?.forEach(id => files.add(id))
-    count++
+export function stepSessionScope(job: Job, role: number, direct: boolean, step?: Step, isQuestion = false): string {
+  if (direct) return 'project'
+  if (isQuestion) return 'chat'
+  if ((hasJobLead(job) && role === 0) || Boolean(nextOrder(job))) return 'lead'
+  return JSON.stringify(step?.fileIds?.slice().sort((a, b) => a - b) ?? 'all')
+}
+
+function hasFileConflict(job: Job, a: Step, b: Step): boolean {
+  const memberA = job.space.roles[a.role]
+  const memberB = job.space.roles[b.role]
+  if (!job.write || memberA?.readOnly || memberB?.readOnly) return false
+  if (job.directProject != null && (!a.fileIds?.length || !b.fileIds?.length)) return true
+  if (a.fileIds === undefined || b.fileIds === undefined) return true
+  const setA = new Set(a.fileIds)
+  return b.fileIds.some(id => setA.has(id))
+}
+
+export function readySteps(job: Job, maxConcurrency = 4): number[] {
+  if (job.stage !== 'executing') return []
+  const picked: number[] = []
+  const sessionKeys = new Set<string>()
+  for (let i = 0; i < job.steps.length && picked.length < maxConcurrency; i++) {
+    const step = job.steps[i]
+    if (step.result) continue
+    if (step.dependsOn?.some(n => !job.steps[n - 1]?.result)) continue
+    if (step.contextRequest) {
+      if (!picked.length) return [i]
+      continue
+    }
+    const role = step.role
+    const member = job.space.roles[role]
+    const direct = job.directProject != null && isWorkerRole(job, role) && !member?.readOnly
+    const sessionKey = role + '::' + stepSessionScope(job, role, direct, step, false)
+    if (sessionKeys.has(sessionKey)) continue
+    if (picked.some(idx => hasFileConflict(job, job.steps[idx], step))) continue
+    sessionKeys.add(sessionKey)
+    picked.push(i)
   }
-  return Math.max(1, count)
+  return picked
+}
+
+export function parallelCount(job: Job) {
+  return Math.max(1, readySteps(job).length)
 }
 
 // Approval may change the task and role, never the stored allocation or request counters.
@@ -222,9 +255,9 @@ export function updateAssignments(job: Job, edits: Step[]) {
   return pending.map((step, i) => ({ ...step, ...assignment(job, edits[i]) }))
 }
 
-export function currentRole(job: Job) {
+export function currentRole(job: Job, index?: number) {
   if (job.stage !== 'executing') return nextOrder(job)?.role ?? 0
-  const step = job.steps.find(s => !s.result)!
+  const step = (index != null && index >= 0 ? job.steps[index] : undefined) ?? job.steps.find(s => !s.result)!
   return step.contextRequest ? (ownerLead(job, step.role) ?? step.role) : step.role
 }
 
@@ -375,9 +408,9 @@ export function prepareTurn(job: Job, role: number, engine: string, name: string
   const question = job.chat?.text
   // Never resume a writable project session for a private question, or reuse a
   // worker thread after its file allocation changes.
-  const scope = direct ? 'project' : question ? 'chat' : (hasJobLead(job) && role === 0) || Boolean(nextOrder(job)) ? 'lead' :
-    JSON.stringify(step?.fileIds?.slice().sort((a,b) => a - b) ?? 'all')
+  const scope = stepSessionScope(job, role, direct, step, Boolean(question))
   const history = (job.turns ?? []).filter(t => t.role === role && t.scope === scope)
+  const completedHistory = history.filter(t => t.answer != null)
   const last = history.at(-1)
   const thread = engine === 'codex' && last?.engine === engine ? last.thread : undefined
   const model = member.choice?.model ?? (engine === 'codex' || engine === 'agy' ? job.models?.[engine] : undefined)
@@ -388,11 +421,14 @@ export function prepareTurn(job: Job, role: number, engine: string, name: string
       JSON.stringify(chatContext(job, role, question))
     : agentPrompt(job, role, index)
   const request = question ?? (job.stage === 'executing' ? step?.contextRequest || step?.task : job.goal) ?? job.goal
-  const turn: AgentTurn = { at: Date.now(), role, engine, name, model, scope, thread, prompt, question, request }
+  const turn: AgentTurn = {
+    at: Date.now(), role, engine, name, model, scope, thread, prompt, question, request,
+    stepIndex: !question && job.stage === 'executing' && index >= 0 ? index : undefined
+  }
   const retry = last?.error ? '上次调用未完成，请基于已有进度继续，避免重复操作。' + last.error.slice(0, 500) + '\n' : ''
   turn.prompt = retry + prompt
-  if (!thread && history.length) {
-    const context = history.slice(-8).map(t => ({
+  if (!thread && completedHistory.length) {
+    const context = completedHistory.slice(-8).map(t => ({
       请求: t.request.slice(-1500), 回复: t.answer?.slice(0, 2500)
     }))
     turn.prompt = '本角色历史记录，仅供参考，以本轮要求和快照为准。\n' + JSON.stringify(context) + '\n本轮请求\n' + turn.prompt
@@ -492,6 +528,8 @@ export function receive(job: Job, raw: string, index = job.steps.findIndex(s => 
     }
     pending.forEach((content, id) => { job.sources[id].content = content })
     step.result = result
+    step.status = 'done'
+    delete step.error
     step.handoffs = handoff
     job.messages.push(sender.name + ' · ' + result, ...handoff.map(({ to, text }) =>
       sender.name + ' 发给 ' + job.space.roles[to].name + ' · ' + text))

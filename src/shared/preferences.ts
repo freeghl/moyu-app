@@ -8,6 +8,8 @@ export interface AppSettings {
   closeToTray: boolean
   /** 启动时恢复上次打开的标签页 */
   restoreSession: boolean
+  /** 任务完成或失败时发送桌面消息提醒 */
+  taskNotify: boolean
   /** 快速隐藏（隐藏 / 显示主窗口），空字符串表示不启用 */
   hideKey: string
   /** 全局唤出（显示窗口并打开命令面板） */
@@ -73,6 +75,7 @@ export function createDefaultPreferences(): AppPreferences {
     settings: {
       closeToTray: false,
       restoreSession: true,
+      taskNotify: true,
       hideKey: 'Alt+H',
       summonKey: 'CommandOrControl+Shift+K',
       videoSummonKey: 'CommandOrControl+Alt+V',
@@ -197,6 +200,7 @@ export function normalizePreferences(raw: unknown): AppPreferences {
     settings: {
       closeToTray: readBoolean(settings.closeToTray, defaults.settings.closeToTray),
       restoreSession: readBoolean(settings.restoreSession, defaults.settings.restoreSession),
+      taskNotify: readBoolean(settings.taskNotify, defaults.settings.taskNotify),
       hideKey: readText(settings.hideKey, defaults.settings.hideKey),
       summonKey: readText(settings.summonKey, defaults.settings.summonKey),
       videoSummonKey: readText(settings.videoSummonKey, defaults.settings.videoSummonKey),
