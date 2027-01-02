@@ -40,6 +40,17 @@ import {
 
 type Workbench = Awaited<ReturnType<typeof openWorkbench>>
 type Settings = Extract<MobileCommand, { action: 'start' }>
+type MobileNotifyMessage = {
+  type: 'notify'
+  id: string
+  taskId: string
+  spaceId: string
+  status: TaskNotifyPayload['status']
+  isChat: boolean
+  title: string
+  body: string
+  at: number
+}
 type Device = {
   id: string
   ip: string
@@ -52,6 +63,8 @@ type Device = {
   lastSeen: number
   pairedAt?: number
   customName?: boolean
+  supportsNotifyAck?: boolean
+  pendingNotifications?: MobileNotifyMessage[]
 }
 type PersistedDevice = Pick<
   Device,
@@ -83,6 +96,8 @@ const HEARTBEAT_INTERVAL_MS = 30_000
 const HEARTBEAT_SKIP_RECENT_MS = 25_000
 const HEARTBEAT_MAX_MISSED = 6
 const TCP_KEEPALIVE_DELAY_MS = 15_000
+const MAX_PENDING_NOTIFICATIONS = 20
+const PENDING_NOTIFICATION_TTL_MS = 24 * 60 * 60 * 1000
 const option = ({ id, name }: { id: string; name: string }) => ({ id, name })
 const decideActions = new Set<MobileDecideAction>(['continue', 'revise', 'pause', 'cancel', 'accept'])
 const ideaAiModes = new Set<IdeaAiMode>(['expand', 'tasks', 'tags'])
@@ -787,6 +802,7 @@ export class MobileServer {
                 device.platform = sanitizeText(msg.platform, 20, existing.platform)
                 device.lastSeen = now
                 device.pairedAt = existing.pairedAt || now
+                device.supportsNotifyAck = Boolean(msg.supportsNotifyAck)
                 if (!existing.customName && typeof msg.name === 'string' && msg.name.trim()) {
                   device.name = sanitizeText(msg.name, 40, existing.name)
                 }
@@ -802,12 +818,14 @@ export class MobileServer {
                   socket,
                   job: '',
                   lastSeen: now,
-                  pairedAt: now
+                  pairedAt: now,
+                  supportsNotifyAck: Boolean(msg.supportsNotifyAck)
                 }
                 this.devices.set(id, device)
               }
               this.saveStore()
               this.sync(device, true)
+              this.flushPendingNotifications(device)
               void refreshAllSubscriptions(false)
               return
             }
@@ -831,6 +849,7 @@ export class MobileServer {
           device.socket = socket
           device.ip = ip
           device.lastSeen = Date.now()
+          device.supportsNotifyAck = Boolean(msg.supportsNotifyAck)
           if (!known.customName && typeof msg.name === 'string' && msg.name.trim()) {
             device.name = sanitizeText(msg.name, 40, device.name)
           }
@@ -843,6 +862,7 @@ export class MobileServer {
           }
           this.saveStore()
           this.sync(device, true)
+          this.flushPendingNotifications(device)
           void refreshAllSubscriptions(false)
           return
         }
@@ -887,6 +907,8 @@ export class MobileServer {
           void this.startIdeaAi(device, msg)
         } else if (msg.type === 'idea:ai:abort') {
           this.abortIdeaAi(device, msg)
+        } else if (msg.type === 'notify:ack') {
+          this.ackNotifications(device, msg.ids)
         } else if (msg.type === 'quota:refresh') {
           const now = Date.now()
           if (now - this.lastQuotaManualRefresh < 3000) {
@@ -1284,14 +1306,56 @@ export class MobileServer {
     }
   }
 
+  private prunePendingNotifications(device: Device) {
+    if (!device.pendingNotifications?.length) return
+    const cutoff = Date.now() - PENDING_NOTIFICATION_TTL_MS
+    device.pendingNotifications = device.pendingNotifications.filter(item => item.at >= cutoff)
+  }
+
+  private enqueueNotification(device: Device, message: MobileNotifyMessage) {
+    this.prunePendingNotifications(device)
+    const list = device.pendingNotifications ?? []
+    const next = message.status === 'chat'
+      ? list
+      : list.filter(item => !(item.taskId === message.taskId && item.status === message.status))
+    next.push(message)
+    if (next.length > MAX_PENDING_NOTIFICATIONS) {
+      next.splice(0, next.length - MAX_PENDING_NOTIFICATIONS)
+    }
+    device.pendingNotifications = next
+  }
+
+  private flushPendingNotifications(device: Device) {
+    if (!device.token || !device.socket || device.socket.readyState !== WebSocket.OPEN) return
+    this.prunePendingNotifications(device)
+    const list = device.pendingNotifications
+    if (!list?.length) return
+    const deliverable = list.filter(item => !item.spaceId || this.canAccess(item.spaceId))
+    device.pendingNotifications = deliverable
+    for (const item of deliverable) {
+      send(device.socket, { ...item, replay: true })
+    }
+    if (!device.supportsNotifyAck) {
+      device.pendingNotifications = []
+    }
+  }
+
+  private ackNotifications(device: Device, ids: unknown) {
+    if (!device.pendingNotifications?.length || !Array.isArray(ids)) return
+    const acked = new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0))
+    if (!acked.size) return
+    device.pendingNotifications = device.pendingNotifications.filter(item => !acked.has(item.id))
+  }
+
   changed() { this.devices.forEach(device => this.sync(device)) }
   notify(payload: TaskNotifyPayload) {
     if (!this.server || !this.workbench) return
     const job = this.workbench.state.jobs.find(j => j.id === payload.taskId)
     const spaceId = payload.spaceId ?? job?.space.id
     if (spaceId && !this.canAccess(spaceId)) return
-    const message = {
+    const message: MobileNotifyMessage = {
       type: 'notify',
+      id: randomBytes(6).toString('hex'),
       taskId: payload.taskId,
       spaceId: spaceId ?? '',
       status: payload.status,
@@ -1301,8 +1365,15 @@ export class MobileServer {
       at: payload.at ?? Date.now()
     }
     this.devices.forEach(d => {
-      if (d.token && d.socket) {
+      if (!d.token) return
+      const isOnline = d.socket?.readyState === WebSocket.OPEN
+      if (isOnline) {
+        if (d.supportsNotifyAck) {
+          this.enqueueNotification(d, message)
+        }
         send(d.socket, message)
+      } else {
+        this.enqueueNotification(d, message)
       }
     })
   }

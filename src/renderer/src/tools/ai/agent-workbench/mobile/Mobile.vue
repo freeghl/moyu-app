@@ -21,11 +21,30 @@ const message = computed({
   get: () => drafts.value[draftKey.value] ?? '',
   set: value => { drafts.value[draftKey.value] = value }
 })
+interface MobileNotifyItem {
+  id?: string
+  title: string
+  body: string
+  taskId: string
+  spaceId?: string
+  status?: string
+  isChat?: boolean
+  at?: number
+  replay?: boolean
+}
+
 const sending = ref(false)
 const deciding = ref(false)
 const progressOpen = ref(false)
-const toastNotify = ref<{ title: string; body: string; taskId: string; spaceId?: string }>()
+const toastNotify = ref<MobileNotifyItem>()
+const unreadNotifies = ref<MobileNotifyItem[]>([])
+const notifySoundEnabled = ref(localStorage.getItem('mobile-notify-sound') !== '0')
+const extraUnreadCount = computed(() => Math.max(0, unreadNotifies.value.length - (toastNotify.value ? 1 : 0)))
 let toastNotifyTimer: number | undefined
+const seenNotifyIds = new Set<string>()
+let audioCtx: AudioContext | undefined
+let lastSoundAt = 0
+const BASE_TITLE = 'Agent 工作台'
 const drawer = ref<HTMLDialogElement>()
 const quotaDialog = ref<HTMLDialogElement>()
 const thread = ref<HTMLElement>()
@@ -351,8 +370,78 @@ function ensureConnected() {
     sendPing(socket, true)
   }
 }
+function updateDocumentTitle() {
+  const count = unreadNotifies.value.length
+  document.title = document.hidden && count > 0 ? `(${count}) ${BASE_TITLE}` : BASE_TITLE
+}
+function unlockAudio() {
+  try {
+    const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtor) return
+    if (!audioCtx) audioCtx = new AudioCtor()
+    if (audioCtx.state === 'suspended') void audioCtx.resume()
+  } catch {
+    // ignore audio init errors
+  }
+}
+function playNotifyCue(status?: string) {
+  if (!notifySoundEnabled.value) return
+  const now = Date.now()
+  if (now - lastSoundAt < 1000) return
+  lastSoundAt = now
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(status === 'failed' ? [180, 80, 180] : [100, 50, 100])
+    }
+  } catch {
+    // ignore vibrate errors
+  }
+  try {
+    unlockAudio()
+    if (!audioCtx || audioCtx.state !== 'running') return
+    const t0 = audioCtx.currentTime
+    const freqs = status === 'failed' ? [440, 330] : [587.33, 880]
+    freqs.forEach((freq, idx) => {
+      if (!audioCtx) return
+      const osc = audioCtx.createOscillator()
+      const gain = audioCtx.createGain()
+      osc.type = 'sine'
+      osc.frequency.setValueAtTime(freq, t0 + idx * 0.11)
+      gain.gain.setValueAtTime(0.0001, t0 + idx * 0.11)
+      gain.gain.exponentialRampToValueAtTime(0.12, t0 + idx * 0.11 + 0.02)
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + idx * 0.11 + 0.14)
+      osc.connect(gain)
+      gain.connect(audioCtx.destination)
+      osc.start(t0 + idx * 0.11)
+      osc.stop(t0 + idx * 0.11 + 0.15)
+    })
+  } catch {
+    // ignore web audio errors
+  }
+}
+function toggleNotifySound() {
+  notifySoundEnabled.value = !notifySoundEnabled.value
+  try {
+    localStorage.setItem('mobile-notify-sound', notifySoundEnabled.value ? '1' : '0')
+  } catch {
+    // ignore storage errors
+  }
+  if (notifySoundEnabled.value) {
+    unlockAudio()
+    lastSoundAt = 0
+    playNotifyCue('done')
+    if (typeof window !== 'undefined' && 'Notification' in window && window.isSecureContext && Notification.permission === 'default') {
+      try {
+        void Notification.requestPermission()
+      } catch {
+        // ignore permission errors
+      }
+    }
+  }
+}
 function onVisibilityChange() {
   if (!document.hidden) {
+    updateDocumentTitle()
     ensureConnected()
   }
 }
@@ -399,7 +488,8 @@ function connect() {
       type: pair ? 'pair' : 'auth',
       key: pair || token,
       name: '手机浏览器',
-      platform: 'web'
+      platform: 'web',
+      supportsNotifyAck: true
     }))
   }
   ws.onmessage = event => {
@@ -451,11 +541,28 @@ function connect() {
     } else if (msg.type === 'decided') {
       deciding.value = false
     } else if (msg.type === 'notify') {
+      const id = typeof msg.id === 'string' && msg.id ? msg.id : undefined
+      if (id) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'notify:ack', ids: [id] }))
+        }
+        if (seenNotifyIds.has(id)) return
+        seenNotifyIds.add(id)
+        if (seenNotifyIds.size > 200) {
+          const oldest = seenNotifyIds.values().next().value
+          if (oldest) seenNotifyIds.delete(oldest)
+        }
+      }
       handleNotify({
+        id,
         title: String(msg.title ?? 'Agent 通知'),
         body: String(msg.body ?? ''),
         taskId: String(msg.taskId ?? ''),
-        spaceId: typeof msg.spaceId === 'string' ? msg.spaceId : undefined
+        spaceId: typeof msg.spaceId === 'string' ? msg.spaceId : undefined,
+        status: typeof msg.status === 'string' ? msg.status : undefined,
+        isChat: Boolean(msg.isChat),
+        at: typeof msg.at === 'number' ? msg.at : Date.now(),
+        replay: Boolean(msg.replay)
       })
     } else if (msg.type === 'error') {
       sending.value = false
@@ -486,7 +593,7 @@ function connect() {
   }
 }
 
-function handleNotify(item: { title: string; body: string; taskId: string; spaceId?: string }) {
+function handleNotify(item: MobileNotifyItem) {
   if (document.hidden && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
     try {
       const n = new Notification(item.title, { body: item.body })
@@ -499,21 +606,46 @@ function handleNotify(item: { title: string; body: string; taskId: string; space
       // ignore web notification errors
     }
   }
-  if (!document.hidden && selected.value === item.taskId) return
+  const rest = unreadNotifies.value.filter(n => !(n.taskId && n.taskId === item.taskId && n.status === item.status))
+  unreadNotifies.value = [...rest.slice(-19), item]
   toastNotify.value = item
+  updateDocumentTitle()
+  playNotifyCue(item.status)
   window.clearTimeout(toastNotifyTimer)
+  const stayMs = item.status === 'failed' || item.status === 'approval' || item.status === 'acceptance' || item.status === 'checkpoint' || item.status === 'question'
+    ? 12_000
+    : 8_000
   toastNotifyTimer = window.setTimeout(() => {
     toastNotify.value = undefined
-  }, 5000)
+  }, stayMs)
 }
 
-function openNotifiedJob(item: { taskId: string; spaceId?: string }) {
+function dismissToastNotify() {
+  if (toastNotify.value) {
+    const target = toastNotify.value
+    unreadNotifies.value = unreadNotifies.value.filter(n => n !== target && !(target.id && n.id === target.id))
+  }
   toastNotify.value = undefined
+  window.clearTimeout(toastNotifyTimer)
+  updateDocumentTitle()
+}
+
+function openNotifiedJob(item: MobileNotifyItem) {
+  toastNotify.value = undefined
+  window.clearTimeout(toastNotifyTimer)
+  unreadNotifies.value = unreadNotifies.value.filter(n => n.taskId !== item.taskId)
+  updateDocumentTitle()
   if (item.spaceId && state.value?.spaces.some(s => s.id === item.spaceId) && space.value !== item.spaceId) {
     space.value = item.spaceId
     syncDefaultProject()
   }
-  if (item.taskId) select(item.taskId)
+  if (item.taskId) {
+    if (selected.value === item.taskId) {
+      bottom(true)
+    } else {
+      select(item.taskId)
+    }
+  }
 }
 
 watch(team, () => { if (!selected.value) role.value = 0 })
@@ -540,6 +672,8 @@ function submit() {
 onMounted(() => {
   disposed = false
   document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('pointerdown', unlockAudio, { passive: true })
+  window.addEventListener('keydown', unlockAudio, { passive: true })
   window.addEventListener('pageshow', ensureConnected)
   window.addEventListener('focus', ensureConnected)
   window.addEventListener('online', ensureConnected)
@@ -552,6 +686,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('pointerdown', unlockAudio)
+  window.removeEventListener('keydown', unlockAudio)
   window.removeEventListener('pageshow', ensureConnected)
   window.removeEventListener('focus', ensureConnected)
   window.removeEventListener('online', ensureConnected)
@@ -561,6 +697,10 @@ onBeforeUnmount(() => {
   window.clearTimeout(toastNotifyTimer)
   stopHeartbeat()
   socket?.close()
+  if (audioCtx) {
+    void audioCtx.close().catch(() => {})
+    audioCtx = undefined
+  }
 })
 </script>
 
@@ -576,6 +716,14 @@ onBeforeUnmount(() => {
         <small :class="{ 'status-live': online && running, 'status-warn': !online || failedJob }">{{ headerStatus }}</small>
       </div>
       <div class="header-actions">
+        <button
+          type="button"
+          class="notify-toggle-btn"
+          :class="{ 'is-muted': !notifySoundEnabled }"
+          :aria-label="notifySoundEnabled ? '已开启完成提醒提示音，点击静音' : '已静音，点击开启完成提醒提示音'"
+          :title="notifySoundEnabled ? '完成提醒音：开启' : '完成提醒音：静音'"
+          @click="toggleNotifySound"
+        >{{ notifySoundEnabled ? '🔔' : '🔕' }}</button>
         <button
           v-if="subscriptions.length"
           type="button"
@@ -602,12 +750,21 @@ onBeforeUnmount(() => {
       <button type="button" class="quota-alert-btn" @click="quotaDialog?.showModal()">查看</button>
       <button type="button" class="notify-banner-close" aria-label="关闭额度提醒" @click="dismissQuotaAlert">×</button>
     </div>
-    <div v-if="toastNotify" class="notify-banner" role="status" @click="openNotifiedJob(toastNotify)">
+    <div
+      v-if="toastNotify"
+      class="notify-banner"
+      :class="{ 'is-warn': toastNotify.status === 'failed', 'is-done': toastNotify.status === 'done' || toastNotify.status === 'chat' }"
+      role="status"
+      @click="openNotifiedJob(toastNotify)"
+    >
       <div class="notify-banner-text">
-        <strong>{{ toastNotify.title }}</strong>
+        <strong>
+          {{ toastNotify.title }}
+          <span v-if="extraUnreadCount > 0" class="notify-banner-extra">· 另有 {{ extraUnreadCount }} 条</span>
+        </strong>
         <small>{{ toastNotify.body }}</small>
       </div>
-      <button type="button" class="notify-banner-close" aria-label="关闭通知" @click.stop="toastNotify = undefined">×</button>
+      <button type="button" class="notify-banner-close" aria-label="关闭通知" @click.stop="dismissToastNotify">×</button>
     </div>
     <dialog ref="drawer" aria-label="工作空间和历史会话">
       <header><strong>工作空间</strong><button aria-label="关闭" @click="drawer?.close()">×</button></header>
