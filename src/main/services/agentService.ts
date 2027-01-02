@@ -5,6 +5,7 @@ import { app } from 'electron'
 import initSqlJs from 'sql.js'
 import type { GitRequest, AgentDefaults, AgentTeam, AgentCall, AgentEngine, AgentState, Decision, DispatchMode, Job, Mission, TaskNotifyPayload, TaskNotifyStatus, TeamGroup, Workspace } from '../../shared/agent'
 import { hasJobLead, isWorkerRole, normalizeAgentDefaults, normalizeBranchPrefix } from '../../shared/agent'
+import { validateModelChoice } from '../../shared/agentModels'
 import { readySteps, composeTeams, initDirectExecution, hasPendingOrder, prepareTurn, currentRole, receive, updateAssignments, exclusiveProjectPath, hasExclusiveConflict, nextQueuedJob } from './agentWorkflow'
 import { applySources, hasWritableSource, snapshot } from './agentFiles'
 import { availableAgents, engineById, runAgent } from './agentRunner'
@@ -48,7 +49,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     for (const step of job.steps ?? []) {
       if (step.status === 'running' && !step.result) step.status = 'pending'
     }
-    const partialOutput = job.chat && job.output?.trim() ? job.output.trim() : ''
+    const partialOutput = job.output?.trim() ?? ''
     let attachedPartial = false
     for (let i = (job.turns?.length ?? 0) - 1; i >= 0; i--) {
       const turn = job.turns![i]
@@ -223,9 +224,9 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     if (gitBusy.has(path)) throw Error('项目正在执行 Git 操作，请稍后重试')
   }
 
-  function ensureExclusiveFree(job: Job) {
+  function ensureExclusiveFree(job: Job, parallel = job.parallelMobileSession) {
     const exclPath = exclusiveProjectPath(job)
-    if (exclPath && hasExclusiveConflict(state.jobs, exclPath, job)) {
+    if (exclPath && hasExclusiveConflict(state.jobs, exclPath, job, parallel)) {
       throw Error('项目有未结束的直连或 Git 自动化任务，请先处理该任务')
     }
   }
@@ -436,7 +437,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
                   }
                 } catch { /* Ignore non-JSON CLI diagnostics. */ }
               }
-            }, activity, choice, turn.thread)
+            }, activity, choice, turn.thread, job.chat ? job.chat.images : job.images, job.parallelMobileSession)
             clearTimeout(timer)
             if (active.get(job.id) !== control) return
             stepControl.signal.throwIfAborted()
@@ -639,7 +640,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
           }
           await prepareExecution(next)
           if (next.chatRole != null) {
-            next.chat = { role: next.chatRole, text: next.goal, previous: 'chatReady', error: '' }
+            next.chat = { role: next.chatRole, text: next.goal, images: next.images, previous: 'chatReady', error: '' }
             next.phase = 'chatting'
           } else if (next.dispatchMode === 'direct' && !hasJobLead(next)) {
             initDirectExecution(next)
@@ -681,11 +682,19 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     const team = structuredClone({ ...space, roles })
     const mergedRules = [state.defaults?.globalRules?.trim(), space.rules?.trim()].filter(Boolean).join('\n\n')
     team.rules = mergedRules
-    if (mission.chatRole != null && mission.chatEngine) {
+    if (mission.chatRole != null) {
       const member = team.roles[mission.chatRole]
-      if (member.backup === mission.chatEngine) member.backup = member.engine
-      if (member.engine !== mission.chatEngine) delete member.choice
-      member.engine = mission.chatEngine
+      if (mission.chatEngine) {
+        if (member.backup === mission.chatEngine) member.backup = member.engine
+        if (member.engine !== mission.chatEngine) delete member.choice
+        member.engine = mission.chatEngine
+      }
+      if (mission.chatChoice === null) {
+        delete member.choice
+      } else if (mission.chatChoice !== undefined) {
+        validateModelChoice(member.engine, mission.chatChoice)
+        member.choice = { ...mission.chatChoice }
+      }
     }
     const engines = resolveTeam(team, mission.directProject, groups, mission.dispatchMode, mission.chatRole)
     const task = mission.gitTask
@@ -703,7 +712,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       throw Error('当前为受控写入模式，但未指定可修改的授权文件（AGENTS.md 仅作只读规范）。请填写授权文件路径、改用「项目直连」模式，或切换为「只读分析」。')
     }
     const exclPath = exclusiveProjectPath({ gitTask: task, directProject: mission.directProject, space: team })
-    if (exclPath && (gitBusy.has(exclPath) || hasExclusiveConflict(state.jobs, exclPath))) {
+    if (exclPath && (gitBusy.has(exclPath) || hasExclusiveConflict(state.jobs, exclPath, undefined, !task && mission.parallelMobileSession))) {
       const job: Job = {
         ...mission, gitTask: task ? { ...task } : undefined, git: undefined, space: team, engines, groups, dispatch: undefined, turns: [], chat: undefined,
         id: randomUUID(), version: 0, created: Date.now(),
@@ -724,7 +733,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     await prepareExecution(job)
     if (!state.spaces.includes(space)) throw Error('工作空间已更新，请重新发布')
     if (mission.chatRole != null) {
-      job.chat = { role: mission.chatRole, text: mission.goal, previous: 'chatReady', error: '' }
+      job.chat = { role: mission.chatRole, text: mission.goal, images: mission.images, previous: 'chatReady', error: '' }
       job.phase = 'chatting'
     } else if (job.dispatchMode === 'direct' && !hasJobLead(job)) {
       initDirectExecution(job)
@@ -735,14 +744,14 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     return job.id
   }
 
-  function beginChat(job: Job, role: number, text: string, previous: Job['phase'] = job.phase) {
-    job.chat = { role, text, previous, error: job.error }
+  function beginChat(job: Job, role: number, text: string, previous: Job['phase'] = job.phase, images?: Mission['images']) {
+    job.chat = { role, text, images, previous, error: job.error }
     job.phase = 'chatting'
     job.error = ''
     void drive(job)
   }
 
-  async function decide({ id, version, action, note, assignments, engines, role }: Decision) {
+  async function decide({ id, version, action, note, assignments, engines, role, engine, choice, images, parallelMobileSession }: Decision) {
     const job = state.jobs.find(j => j.id === id)
     if (!job || job.version !== version) throw Error('任务状态已变化，请检查最新进度')
     if (job.phase === 'done' || job.phase === 'cancelled') {
@@ -753,7 +762,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
         void drainQueue()
         return
       }
-      if (action !== 'chat') throw Error('任务已结束')
+      if (action !== 'chat' && action !== 'set-model') throw Error('任务已结束')
     }
     if (job.phase === 'queued') {
       if (action !== 'cancel') throw Error('任务排队中，等待前序任务完成后自动开始（可先取消）')
@@ -777,7 +786,37 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       return
     }
     if (running(job) && action !== 'chat') throw Error('请先暂停任务')
-    ensureExclusiveFree(job)
+    if (action === 'set-model') {
+      const member = role != null && Number.isInteger(role) ? job.space.roles[role] : undefined
+      if (!member || (job.chatRole != null && role !== job.chatRole)) throw Error('请选择有效角色')
+      const nextEngineId = typeof engine === 'string' && engine.trim() ? engine.trim() : member.engine
+      const nextEngine = engineById(nextEngineId, [...state.engines, ...(job.engines ?? [])])
+      const needsCli = job.directProject != null && role != null && !member.readOnly &&
+        (job.chatRole != null ? role === job.chatRole : isWorkerRole(job, role))
+      if (needsCli && nextEngine.kind !== 'cli') throw Error('项目直连需要 CLI 类型的 Agent')
+      const engineChanged = member.engine !== nextEngine.id
+      if (engineChanged) {
+        member.engine = nextEngine.id
+        delete member.choice
+        const customEngine = state.engines.find(e => e.id === nextEngine.id)
+        if (customEngine) {
+          const list = job.engines ??= []
+          if (!list.some(e => e.id === customEngine.id)) {
+            list.push(structuredClone(customEngine))
+          }
+        }
+      }
+      if (choice === null) {
+        delete member.choice
+      } else if (choice !== undefined) {
+        validateModelChoice(member.engine, choice)
+        member.choice = { model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) }
+      }
+      const modelLabel = [nextEngine.name, member.choice?.model, member.choice?.effort].filter(Boolean).join(' · ')
+      log(job, `${member.name} 切换模型为 ${modelLabel}`)
+      return persist(true)
+    }
+    ensureExclusiveFree(job, job.parallelMobileSession || (action === 'chat' && parallelMobileSession))
     if (action === 'backup') {
       const member = role != null && Number.isInteger(role) ? job.space.roles[role] : undefined
       if (!member?.backup || member.backup === member.engine) throw Error('请先指定备用 Agent')
@@ -802,7 +841,8 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       } else {
         const previous: Job['phase'] = job.chatRole != null && (job.phase === 'done' || job.phase === 'cancelled')
           ? 'chatReady' : job.phase
-        beginChat(job, role, note.trim(), previous)
+        if (parallelMobileSession) job.parallelMobileSession = true
+        beginChat(job, role, note.trim(), previous, images)
       }
       return
     }

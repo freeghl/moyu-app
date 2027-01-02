@@ -102,6 +102,7 @@ export interface AiConfigState {
 }
 
 export interface AiMessage {
+  images?: Array<{ mime: string; data: string }>
   role: 'system' | 'user' | 'assistant'
   content: string
 }

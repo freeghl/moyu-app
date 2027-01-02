@@ -5,8 +5,7 @@ import { writeFile } from 'node:fs/promises'
 import type { GitRequest, AgentDefaults, AgentTeam, AgentEngine, Decision, Mission, Workspace } from '../../shared/agent'
 import { validateEngine } from '../services/agentProtocol'
 import { runAgent } from '../services/agentRunner'
-import { readSnapshot, readSubscription } from '../services/agentSubscription'
-import type { AgentModel } from '../../shared/agent'
+import { readModelCatalog, readSubscription } from '../services/agentSubscription'
 import { discoverDesktopCodex, discoverDesktopWorkBuddy } from '../services/agentProgram'
 import { cliStatus } from '../services/agentCli'
 import { workspaceGit } from '../services/agentGit'
@@ -55,11 +54,7 @@ export function registerAgentIpc() {
   ipcMain.handle('agents:load', async event => (await service(event)).state)
   ipcMain.handle('agents:catalog', async (event, id: string) => {
     await service(event)
-    if (id === 'codex') return readSnapshot(id)
-    if (id !== 'agy' && id !== 'opencode' && id !== 'workbuddy') throw Error('不支持查询该模型列表')
-    const models: AgentModel[] = []
-    const status = await cliStatus(id, models)
-    return { models, status }
+    return readModelCatalog(id, true)
   })
   ipcMain.handle('agents:cli-status', async (event, id: string) => {
     await service(event)

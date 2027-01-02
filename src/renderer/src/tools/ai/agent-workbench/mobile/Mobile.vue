@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { MobileAttachment, MobileDecide, MobileDecideAction, MobileDetail, MobileJob, MobileSend, MobileState, MobileStep, MobileSubscriptionQuota } from '../../../../../../shared/agentMobile'
+import type { AgentModel, ModelChoice } from '../../../../../../shared/agent'
+import { supportsModelChoice } from '../../../../../../shared/agentModels'
+import type { MobileAttachment, MobileDecide, MobileDecideAction, MobileDetail, MobileJob, MobileQuotaWindow, MobileSend, MobileSetModel, MobileState, MobileStep, MobileSubscriptionQuota } from '../../../../../../shared/agentMobile'
 import { labels } from '../labels'
 
 const MOBILE_PREFS_KEY = 'mobile-chat-prefs-v1'
@@ -11,6 +13,7 @@ interface MobilePrefs {
   role?: number
   engine?: string
   task?: boolean
+  modelChoices?: Record<string, ModelChoice | null>
 }
 function loadMobilePrefs(): MobilePrefs {
   try {
@@ -46,6 +49,9 @@ const team = ref(typeof savedPrefs.team === 'string' ? savedPrefs.team : '')
 const role = ref(typeof savedPrefs.role === 'number' && savedPrefs.role >= 0 ? savedPrefs.role : 0)
 const engine = ref(typeof savedPrefs.engine === 'string' ? savedPrefs.engine : '')
 const task = ref(Boolean(savedPrefs.task))
+const setupChoices = ref<Record<string, ModelChoice | null>>(
+  savedPrefs.modelChoices && typeof savedPrefs.modelChoices === 'object' ? { ...savedPrefs.modelChoices } : {}
+)
 const drafts = ref<Record<string, string>>({})
 const draftKey = computed(() => selected.value || space.value + (task.value ? ':task' : ':chat'))
 const message = computed({
@@ -210,7 +216,13 @@ let lastSoundAt = 0
 const BASE_TITLE = 'Agent 工作台'
 const drawer = ref<HTMLDialogElement>()
 const quotaDialog = ref<HTMLDialogElement>()
+const modelDialog = ref<HTMLDialogElement>()
 const thread = ref<HTMLElement>()
+const modelDialogEngine = ref('')
+const modelDialogModel = ref('')
+const modelDialogEffort = ref('')
+const modelSaving = ref(false)
+const requestedCatalogs = new Set<string>()
 const pinned = ref(true)
 const nowTs = ref(Date.now())
 let nowTimer: number | undefined
@@ -264,6 +276,333 @@ const job = computed(() => historyList.value.find(j => j.id === selected.value))
 const currentSpace = computed(() => state.value?.spaces.find(s => s.id === space.value))
 const projects = computed(() => currentSpace.value?.projects ?? [])
 const roster = computed(() => state.value?.teams.find(t => t.id === team.value))
+const catalogs = computed<Record<string, AgentModel[]>>(() => state.value?.catalogs ?? {})
+const catalogLoading = computed<Record<string, boolean>>(() => state.value?.catalogLoading ?? {})
+
+function engineLabel(engineId?: string) {
+  if (!engineId) return ''
+  return state.value?.engines.find(e => e.id === engineId)?.name ?? engineId
+}
+function modelDisplayName(engineId?: string, modelId?: string) {
+  if (!modelId) return ''
+  if (engineId) {
+    const found = catalogs.value[engineId]?.find(m => m.id === modelId)
+    if (found?.name) return found.name
+  }
+  return modelId
+}
+function formatChoiceLabel(engineId?: string, choice?: ModelChoice | null) {
+  if (choice?.model) {
+    const name = modelDisplayName(engineId, choice.model)
+    return choice.effort ? `${name} · ${choice.effort}` : name
+  }
+  if (engineId && supportsModelChoice(engineId)) return 'CLI 默认模型'
+  return ''
+}
+function requestCatalog(engineId?: string, force = false) {
+  if (!online.value || socket?.readyState !== WebSocket.OPEN) return
+  if (engineId && !supportsModelChoice(engineId)) return
+  if (!force && engineId) {
+    if ((catalogs.value[engineId]?.length ?? 0) > 0 || catalogLoading.value[engineId] || requestedCatalogs.has(engineId)) return
+    requestedCatalogs.add(engineId)
+  }
+  socket.send(JSON.stringify({ type: 'model:catalog', ...(engineId ? { engine: engineId } : {}), force }))
+}
+
+const setupEffectiveEngine = computed(() => engine.value || roster.value?.roleEngines?.[role.value] || '')
+const setupSupportsModel = computed(() => supportsModelChoice(setupEffectiveEngine.value))
+const setupModels = computed(() => catalogs.value[setupEffectiveEngine.value] ?? [])
+const setupCatalogLoading = computed(() => Boolean(catalogLoading.value[setupEffectiveEngine.value]))
+const setupRoleDefaultChoice = computed(() =>
+  !engine.value || engine.value === roster.value?.roleEngines?.[role.value]
+    ? roster.value?.roleChoices?.[role.value]
+    : undefined
+)
+const hasSetupChoiceOverride = computed(() =>
+  Boolean(setupEffectiveEngine.value) && Object.prototype.hasOwnProperty.call(setupChoices.value, setupEffectiveEngine.value)
+)
+const setupActiveChoice = computed<ModelChoice | undefined>(() => {
+  if (!setupSupportsModel.value) return undefined
+  if (hasSetupChoiceOverride.value) return setupChoices.value[setupEffectiveEngine.value] ?? undefined
+  return setupRoleDefaultChoice.value
+})
+const setupSelectedModel = computed(() =>
+  setupModels.value.find(m => m.id === setupActiveChoice.value?.model)
+)
+const setupEffectiveSummary = computed(() => {
+  const eng = setupEffectiveEngine.value
+  if (!eng) return ''
+  const engName = engineLabel(eng)
+  const choiceText = formatChoiceLabel(eng, setupActiveChoice.value)
+  return choiceText ? `${engName} · ${choiceText}` : engName
+})
+
+function onSetupModelChange(event: Event) {
+  const eng = setupEffectiveEngine.value
+  if (!eng) return
+  const model = (event.target as HTMLSelectElement).value
+  if (!model) {
+    setupChoices.value = { ...setupChoices.value, [eng]: null }
+    return
+  }
+  const item = setupModels.value.find(m => m.id === model)
+  const effort = eng === 'agy' ? item?.efforts[0] : undefined
+  setupChoices.value = { ...setupChoices.value, [eng]: effort ? { model, effort } : { model } }
+}
+function onSetupEffortChange(event: Event) {
+  const eng = setupEffectiveEngine.value
+  const current = setupActiveChoice.value
+  if (!eng || !current?.model) return
+  const effort = (event.target as HTMLSelectElement).value || undefined
+  setupChoices.value = {
+    ...setupChoices.value,
+    [eng]: effort ? { model: current.model, effort } : { model: current.model }
+  }
+}
+
+const activeDetailRole = computed(() => job.value?.chatRole != null ? job.value.chatRole : role.value)
+const detailRoleName = computed(() => detail.value?.roles[activeDetailRole.value] ?? '')
+const detailRoleEngine = computed(() => detail.value?.roleEngines?.[activeDetailRole.value] ?? '')
+const detailRoleChoice = computed(() => detail.value?.roleChoices?.[activeDetailRole.value])
+const detailRoleEngineName = computed(() => engineLabel(detailRoleEngine.value))
+const detailRoleModelText = computed(() => formatChoiceLabel(detailRoleEngine.value, detailRoleChoice.value))
+const detailNeedsCli = computed(() =>
+  Boolean(detail.value && detail.value.directProject != null && !detail.value.roleReadOnly?.[activeDetailRole.value])
+)
+
+function normalizeQuotaToken(text?: string) {
+  return (text ?? '')
+    .toLowerCase()
+    .replace(/\((low|medium|high|xhigh|max|ultra)\)/gi, '')
+    .replace(/[-_\s]+(low|medium|high|xhigh|max|ultra)$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function resolveLastTurnModel(engineId: string) {
+  const turns = detail.value?.turns
+  if (!turns?.length || !engineId) return ''
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const t = turns[i]
+    if (t.role === activeDetailRole.value && t.engine === engineId && t.model) return t.model
+  }
+  return ''
+}
+
+const activeQuotaContext = computed(() => {
+  if (selected.value && detail.value) {
+    const engineId = detailRoleEngine.value
+    const modelId = detailRoleChoice.value?.model
+      || resolveLastTurnModel(engineId)
+      || catalogs.value[engineId]?.find(m => m.default)?.id
+      || ''
+    return {
+      engineId,
+      modelId,
+      modelName: modelDisplayName(engineId, modelId)
+    }
+  }
+  if (!task.value) {
+    const engineId = setupEffectiveEngine.value
+    const modelId = setupActiveChoice.value?.model
+      || setupModels.value.find(m => m.default)?.id
+      || ''
+    return {
+      engineId,
+      modelId,
+      modelName: modelDisplayName(engineId, modelId)
+    }
+  }
+  const engineId = roster.value?.roleEngines?.[0] || ''
+  const modelId = roster.value?.roleChoices?.[0]?.model
+    || catalogs.value[engineId]?.find(m => m.default)?.id
+    || ''
+  return {
+    engineId,
+    modelId,
+    modelName: modelDisplayName(engineId, modelId)
+  }
+})
+
+function windowMatchesModel(subId: string, win: MobileQuotaWindow, modelId: string, modelName: string): boolean {
+  if (subId === 'codex') return true
+  if (subId !== 'agy') return true
+  const normId = normalizeQuotaToken(modelId)
+  const normName = normalizeQuotaToken(modelName)
+  if (!normId && !normName) return true
+
+  if (win.models?.length) {
+    for (const candidate of win.models) {
+      const normCandidate = normalizeQuotaToken(candidate)
+      if (!normCandidate) continue
+      if ((normName && (normCandidate === normName || normName.startsWith(normCandidate) || normCandidate.startsWith(normName)))
+        || (normId && normCandidate === normId)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  const groupText = normalizeQuotaToken(win.group || win.label)
+  const target = `${normId} ${normName}`.trim()
+  if (/\b(claude|gpt|openai|o1|o3|o4|sonnet|opus|haiku)\b/.test(target)) {
+    return groupText.includes('claude') || groupText.includes('gpt')
+  }
+  if (/\b(gemini|orchestrator|neon|carbon|helium|hydrogen)\b/.test(target)) {
+    return groupText.includes('gemini')
+  }
+  return false
+}
+
+function shortQuotaPillLabel(sub: MobileSubscriptionQuota, matchedWin: MobileQuotaWindow | undefined, modelId: string, modelName: string) {
+  if (sub.id === 'codex') return 'Codex'
+  const group = matchedWin?.group?.trim() || ''
+  const target = `${modelId} ${modelName}`.toLowerCase()
+  if (group) {
+    if (/gemini/i.test(group)) return 'Gemini'
+    if (/claude/i.test(group) && /gpt/i.test(group)) {
+      if (target.includes('claude') || target.includes('sonnet') || target.includes('opus') || target.includes('haiku')) return 'Claude'
+      if (target.includes('gpt') || target.includes('openai')) return 'GPT'
+      return 'Claude/GPT'
+    }
+    return group.length > 10 ? group.slice(0, 10) : group
+  }
+  if (target.includes('claude') || target.includes('sonnet') || target.includes('opus') || target.includes('haiku')) return 'Claude'
+  if (target.includes('gemini') || target.includes('orchestrator')) return 'Gemini'
+  return 'AGY'
+}
+
+function isCurrentQuotaSub(sub: MobileSubscriptionQuota) {
+  return Boolean(activeQuotaContext.value.engineId && sub.id === activeQuotaContext.value.engineId)
+}
+
+function isCurrentQuotaWindow(sub: MobileSubscriptionQuota, win: MobileQuotaWindow) {
+  if (!isCurrentQuotaSub(sub)) return false
+  const { modelId, modelName } = activeQuotaContext.value
+  return windowMatchesModel(sub.id, win, modelId, modelName)
+}
+
+const orderedSubscriptions = computed(() => {
+  const engineId = activeQuotaContext.value.engineId
+  if (!engineId) return subscriptions.value
+  return [...subscriptions.value].sort((a, b) => {
+    const aCurrent = a.id === engineId ? 0 : 1
+    const bCurrent = b.id === engineId ? 0 : 1
+    return aCurrent - bCurrent
+  })
+})
+
+const headerQuota = computed(() => {
+  const { engineId, modelId, modelName } = activeQuotaContext.value
+  const matchedSub = engineId ? subscriptions.value.find(s => s.id === engineId) : undefined
+  if (matchedSub) {
+    const activeWindows = matchedSub.windows.filter(w => !w.resetsAt || w.resetsAt > nowTs.value)
+    const modelWindows = activeWindows.filter(w => windowMatchesModel(matchedSub.id, w, modelId, modelName))
+    const pool = modelWindows.length ? modelWindows : activeWindows
+    let minWin: MobileQuotaWindow | undefined
+    for (const w of pool) {
+      if (!minWin || w.remaining < minWin.remaining) minWin = w
+    }
+    const label = shortQuotaPillLabel(matchedSub, minWin, modelId, modelName)
+    const remaining = minWin ? minWin.remaining : null
+    const subject = modelName || matchedSub.name
+    const title = remaining !== null
+      ? `当前模型（${subject}）剩余额度 ${formatPercent(remaining)}%（${minWin!.label}），点击查看全部额度`
+      : matchedSub.loading
+        ? `正在查询 ${subject} 的剩余额度…`
+        : `${subject} 暂无可用额度数据，点击查看全部额度`
+    return {
+      label,
+      remaining,
+      loading: Boolean(matchedSub.loading),
+      low: remaining !== null && remaining < 20,
+      matchedCurrent: true,
+      title
+    }
+  }
+
+  const remaining = lowestQuota.value
+  const engineText = engineId ? engineLabel(engineId) : ''
+  const title = remaining !== null
+    ? (engineText
+        ? `当前引擎（${engineText}）无订阅额度统计，显示全部订阅最低剩余 ${formatPercent(remaining)}%`
+        : `订阅剩余额度最低 ${formatPercent(remaining)}%，点击查看详情`)
+    : '查看订阅剩余额度'
+  return {
+    label: '额度',
+    remaining,
+    loading: quotaRefreshing.value,
+    low: remaining !== null && remaining < 20,
+    matchedCurrent: false,
+    title
+  }
+})
+const modelDialogSupportsModel = computed(() => supportsModelChoice(modelDialogEngine.value))
+const modelDialogModels = computed(() => catalogs.value[modelDialogEngine.value] ?? [])
+const modelDialogCatalogLoading = computed(() => Boolean(catalogLoading.value[modelDialogEngine.value]))
+const modelDialogSelectedModel = computed(() =>
+  modelDialogModels.value.find(m => m.id === modelDialogModel.value)
+)
+
+function openModelDialog() {
+  if (!detail.value || !job.value || running.value || !online.value) return
+  modelDialogEngine.value = detailRoleEngine.value || state.value?.engines[0]?.id || ''
+  modelDialogModel.value = detailRoleChoice.value?.model ?? ''
+  modelDialogEffort.value = detailRoleChoice.value?.effort ?? ''
+  error.value = ''
+  if (supportsModelChoice(modelDialogEngine.value)) {
+    requestCatalog(modelDialogEngine.value, false)
+  }
+  modelDialog.value?.showModal()
+}
+function onModelDialogClick(event: MouseEvent) {
+  if (event.target === modelDialog.value && !modelSaving.value) modelDialog.value?.close()
+}
+function onModelDialogEngineChange() {
+  if (modelDialogEngine.value === detailRoleEngine.value) {
+    modelDialogModel.value = detailRoleChoice.value?.model ?? ''
+    modelDialogEffort.value = detailRoleChoice.value?.effort ?? ''
+  } else {
+    modelDialogModel.value = ''
+    modelDialogEffort.value = ''
+  }
+  if (supportsModelChoice(modelDialogEngine.value)) {
+    requestCatalog(modelDialogEngine.value, false)
+  }
+}
+function onModelDialogModelChange() {
+  const item = modelDialogModels.value.find(m => m.id === modelDialogModel.value)
+  if (!modelDialogModel.value) {
+    modelDialogEffort.value = ''
+  } else if (modelDialogEngine.value === 'agy') {
+    modelDialogEffort.value = item?.efforts[0] ?? ''
+  } else if (modelDialogEffort.value && !item?.efforts.includes(modelDialogEffort.value)) {
+    modelDialogEffort.value = ''
+  }
+}
+function saveSessionModel() {
+  if (!online.value || modelSaving.value || !detail.value || !job.value || socket?.readyState !== WebSocket.OPEN) return
+  const targetEngine = modelDialogEngine.value
+  if (!targetEngine) return
+  const choice: ModelChoice | null = supportsModelChoice(targetEngine)
+    ? (modelDialogModel.value
+        ? {
+            model: modelDialogModel.value,
+            ...(modelDialogEffort.value ? { effort: modelDialogEffort.value } : {})
+          }
+        : null)
+    : null
+  const payload: MobileSetModel = {
+    type: 'model:set',
+    job: job.value.id,
+    role: activeDetailRole.value,
+    engine: targetEngine,
+    choice
+  }
+  modelSaving.value = true
+  error.value = ''
+  socket.send(JSON.stringify(payload))
+}
 const running = computed(() => Boolean(job.value && ['planning', 'executing', 'reviewing', 'chatting'].includes(job.value.phase)))
 const queued = computed(() => job.value?.phase === 'queued')
 const paused = computed(() => job.value?.phase === 'paused')
@@ -488,11 +827,13 @@ function abortReply() {
 
 const HEARTBEAT_INTERVAL = 20_000
 const PONG_TIMEOUT = 5_000
+const BG_PONG_TIMEOUT = 10_000
 
 let socket: WebSocket | undefined
 let retry: number | undefined
 let heartbeatTimer: number | undefined
 let pongTimer: number | undefined
+let pongDeadline = 0
 let disposed = false
 let pair = location.hash.slice(1)
 if (pair) history.replaceState(null, '', location.pathname)
@@ -503,25 +844,44 @@ function stopHeartbeat() {
   heartbeatTimer = undefined
   window.clearTimeout(pongTimer)
   pongTimer = undefined
+  pongDeadline = 0
+}
+
+function schedulePongTimeout(ws: WebSocket, timeoutMs: number) {
+  window.clearTimeout(pongTimer)
+  pongDeadline = Date.now() + timeoutMs
+  pongTimer = window.setTimeout(() => {
+    pongTimer = undefined
+    pongDeadline = 0
+    if (ws === socket && ws.readyState === WebSocket.OPEN) {
+      ws.close()
+    }
+  }, timeoutMs)
 }
 
 function sendPing(ws: WebSocket, requirePong = false) {
   if (ws !== socket || ws.readyState !== WebSocket.OPEN) return
+  const timeoutMs = requirePong || !document.hidden ? PONG_TIMEOUT : BG_PONG_TIMEOUT
+  if (pongTimer !== undefined) {
+    const now = Date.now()
+    if (pongDeadline > 0 && now >= pongDeadline) {
+      pongTimer = undefined
+      pongDeadline = 0
+      ws.close()
+      return
+    }
+    if (now + timeoutMs < pongDeadline) {
+      schedulePongTimeout(ws, timeoutMs)
+    }
+    return
+  }
   try {
     ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }))
   } catch {
     ws.close()
     return
   }
-  if (!document.hidden || requirePong) {
-    window.clearTimeout(pongTimer)
-    pongTimer = window.setTimeout(() => {
-      pongTimer = undefined
-      if (ws === socket && ws.readyState === WebSocket.OPEN && !document.hidden) {
-        ws.close()
-      }
-    }, PONG_TIMEOUT)
-  }
+  schedulePongTimeout(ws, timeoutMs)
 }
 
 function startHeartbeat(ws: WebSocket) {
@@ -695,6 +1055,7 @@ function connect() {
     if (socket !== ws) return
     window.clearTimeout(pongTimer)
     pongTimer = undefined
+    pongDeadline = 0
     const msg = JSON.parse(event.data)
     if (msg.type === 'pong') return
     if (msg.type === 'pending') {
@@ -742,11 +1103,15 @@ function connect() {
         team: team.value,
         role: selected.value ? (savedPrefs.role ?? 0) : role.value,
         engine: engine.value,
-        task: task.value
+        task: task.value,
+        modelChoices: setupChoices.value
       })
       detail.value = msg.detail?.id === selected.value ? msg.detail : undefined
       if (selected.value && !job.value) select()
       else if (reconnect && selected.value) ws.send(JSON.stringify({ type: 'watch', job: selected.value }))
+      if (!selected.value && !task.value && setupSupportsModel.value) {
+        requestCatalog(setupEffectiveEngine.value, false)
+      }
       bottom()
     } else if (msg.type === 'output' && detail.value?.id === msg.id && detail.value) {
       detail.value.output = msg.output
@@ -771,6 +1136,9 @@ function connect() {
       bottom(true)
     } else if (msg.type === 'decided') {
       deciding.value = false
+    } else if (msg.type === 'model:updated') {
+      modelSaving.value = false
+      modelDialog.value?.close()
     } else if (msg.type === 'notify') {
       const id = typeof msg.id === 'string' && msg.id ? msg.id : undefined
       if (id) {
@@ -798,6 +1166,7 @@ function connect() {
     } else if (msg.type === 'error') {
       sending.value = false
       deciding.value = false
+      modelSaving.value = false
       error.value = msg.text
     }
   }
@@ -807,6 +1176,8 @@ function connect() {
     const wasOnline = online.value
     online.value = false
     deciding.value = false
+    modelSaving.value = false
+    requestedCatalogs.clear()
     if (sending.value) error.value = '连接中断，请查看记录后再决定是否重发。'
     sending.value = false
     if (event.code === 4003 || (event.code === 4001 && !wasOnline) || (!token && !pair)) {
@@ -815,6 +1186,7 @@ function connect() {
       state.value = detail.value = undefined
       drawer.value?.close()
       quotaDialog.value?.close()
+      modelDialog.value?.close()
       notice.value = '授权已失效，请重新扫码配对。'
       return
     }
@@ -886,7 +1258,12 @@ watch(project, value => {
     if (matched && matched.cli === false) engine.value = ''
   }
 })
-watch([space, project, team, role, engine, task], () => {
+watch([setupEffectiveEngine, online, selected, task], ([eng, isOnline, sel, isTask]) => {
+  if (isOnline && !sel && !isTask && eng && supportsModelChoice(eng)) {
+    requestCatalog(eng, false)
+  }
+})
+watch([space, project, team, role, engine, task, setupChoices], () => {
   if (!prefsHydrated) return
   saveMobilePrefs({
     space: space.value,
@@ -894,12 +1271,16 @@ watch([space, project, team, role, engine, task], () => {
     team: team.value,
     role: selected.value ? loadMobilePrefs().role : role.value,
     engine: engine.value,
-    task: task.value
+    task: task.value,
+    modelChoices: setupChoices.value
   })
-})
+}, { deep: true })
 function submit() {
   if (!canSubmitMessage.value || socket?.readyState !== WebSocket.OPEN) return
   const attachments = readyAttachments.value
+  const choice = !selected.value && !task.value && setupSupportsModel.value && hasSetupChoiceOverride.value
+    ? setupChoices.value[setupEffectiveEngine.value]
+    : undefined
   const request: MobileSend = {
     type: 'send',
     job: selected.value,
@@ -907,6 +1288,7 @@ function submit() {
     team: team.value,
     role: role.value,
     engine: engine.value,
+    ...(choice !== undefined ? { choice } : {}),
     task: task.value,
     text: message.value.trim(),
     directProject: project.value >= 0 ? project.value : undefined,
@@ -982,13 +1364,15 @@ onBeforeUnmount(() => {
           v-if="subscriptions.length"
           type="button"
           class="quota-pill"
-          :class="{ 'is-low': lowestQuota !== null && lowestQuota < 20, 'is-loading': quotaRefreshing }"
-          aria-label="查看订阅剩余额度"
+          :class="{ 'is-current': headerQuota.matchedCurrent, 'is-low': headerQuota.low, 'is-loading': headerQuota.loading }"
+          :title="headerQuota.title"
+          :aria-label="headerQuota.title"
           @click="quotaDialog?.showModal()"
         >
-          <span>额度</span>
-          <strong v-if="lowestQuota !== null">{{ formatPercent(lowestQuota) }}%</strong>
-          <strong v-else-if="quotaRefreshing">…</strong>
+          <span>{{ headerQuota.label }}</span>
+          <strong v-if="headerQuota.remaining !== null">{{ formatPercent(headerQuota.remaining) }}%</strong>
+          <strong v-else-if="headerQuota.loading">…</strong>
+          <strong v-else>--</strong>
         </button>
         <button aria-label="新建会话" :disabled="sending" @click="select()">＋</button>
       </div>
@@ -1045,11 +1429,12 @@ onBeforeUnmount(() => {
           </div>
         </header>
         <div class="quota-dialog-body">
-          <p v-if="!subscriptions.length" class="quota-empty">暂无订阅额度信息</p>
-          <section v-for="item in subscriptions" :key="item.id" class="quota-card">
+          <p v-if="!orderedSubscriptions.length" class="quota-empty">暂无订阅额度信息</p>
+          <section v-for="item in orderedSubscriptions" :key="item.id" class="quota-card" :class="{ 'is-current': isCurrentQuotaSub(item) }">
             <div class="quota-card-head">
               <div class="quota-card-title">
                 <strong>{{ item.name }}</strong>
+                <span v-if="isCurrentQuotaSub(item)" class="quota-current-badge">当前使用</span>
                 <span v-if="item.plan" class="quota-plan-badge">{{ item.plan }}</span>
               </div>
               <small v-if="item.loading">查询中…</small>
@@ -1058,9 +1443,17 @@ onBeforeUnmount(() => {
             <p v-if="!item.loading && !item.windows.length" class="quota-empty">
               {{ item.error || '当前账号未返回订阅额度' }}
             </p>
-            <div v-for="(quota, i) in item.windows" :key="i" class="quota-item">
+            <div
+              v-for="(quota, i) in item.windows"
+              :key="i"
+              class="quota-item"
+              :class="{ 'is-current': isCurrentQuotaWindow(item, quota) }"
+            >
               <div class="quota-row">
-                <span>{{ quota.label }}</span>
+                <span class="quota-label-wrap">
+                  <span>{{ quota.label }}</span>
+                  <span v-if="isCurrentQuotaWindow(item, quota)" class="quota-window-badge">当前模型</span>
+                </span>
                 <strong :class="{ 'is-low': quota.remaining < 20 }">剩余 {{ formatPercent(quota.remaining) }}%</strong>
               </div>
               <div class="quota-bar" role="progressbar" :aria-label="quota.label + '剩余额度'" :aria-valuenow="quota.remaining" :aria-valuemin="0" :aria-valuemax="100">
@@ -1069,6 +1462,68 @@ onBeforeUnmount(() => {
               <small v-if="quota.resetsAt">{{ formatResetTime(quota.resetsAt) }} 预计恢复</small>
             </div>
           </section>
+        </div>
+      </div>
+    </dialog>
+    <dialog ref="modelDialog" class="quota-dialog model-dialog" aria-label="切换模型" @click="onModelDialogClick">
+      <div class="quota-dialog-sheet">
+        <header>
+          <strong>切换模型{{ detailRoleName ? ` · ${detailRoleName}` : '' }}</strong>
+          <div class="quota-dialog-actions">
+            <button
+              v-if="modelDialogSupportsModel"
+              type="button"
+              class="quota-refresh-btn"
+              :disabled="!online || modelDialogCatalogLoading"
+              @click="requestCatalog(modelDialogEngine, true)"
+            >
+              {{ modelDialogCatalogLoading ? '读取中…' : '刷新列表' }}
+            </button>
+            <button type="button" aria-label="关闭" :disabled="modelSaving" @click="modelDialog?.close()">×</button>
+          </div>
+        </header>
+        <div class="quota-dialog-body model-dialog-body">
+          <label>Agent 引擎
+            <select v-model="modelDialogEngine" :disabled="modelSaving" @change="onModelDialogEngineChange">
+              <option
+                v-for="e in state.engines"
+                :key="e.id"
+                :value="e.id"
+                :disabled="detailNeedsCli && e.cli === false"
+              >
+                {{ e.name }}{{ detailNeedsCli && e.cli === false ? '（直连需 CLI）' : '' }}
+              </option>
+            </select>
+          </label>
+          <template v-if="modelDialogSupportsModel">
+            <label>模型
+              <select v-model="modelDialogModel" :disabled="modelSaving" @change="onModelDialogModelChange">
+                <option value="">使用 CLI 默认模型</option>
+                <option v-if="modelDialogModel && !modelDialogSelectedModel" :value="modelDialogModel">{{ modelDialogModel }}（当前）</option>
+                <option v-for="m in modelDialogModels" :key="m.id" :value="m.id">{{ m.name }}</option>
+              </select>
+            </label>
+            <label v-if="modelDialogModel && modelDialogSelectedModel?.efforts.length">推理强度
+              <select v-model="modelDialogEffort" :disabled="modelSaving">
+                <option v-if="modelDialogEngine !== 'agy'" value="">使用 CLI 默认强度</option>
+                <option v-for="level in modelDialogSelectedModel.efforts" :key="level" :value="level">{{ level }}</option>
+              </select>
+            </label>
+            <small v-if="modelDialogCatalogLoading" role="status">正在读取可用模型列表…</small>
+            <small v-else-if="!modelDialogModels.length" role="status">暂未读取到模型列表，可点击上方「刷新列表」重试。</small>
+          </template>
+          <small v-else>当前引擎由所选配置直接决定模型，无需单独指定子模型。</small>
+          <div class="model-dialog-footer">
+            <button type="button" class="action-btn" :disabled="modelSaving" @click="modelDialog?.close()">取消</button>
+            <button
+              type="button"
+              class="action-btn primary"
+              :disabled="!online || modelSaving || !modelDialogEngine"
+              @click="saveSessionModel"
+            >
+              {{ modelSaving ? '应用中…' : '应用模型' }}
+            </button>
+          </div>
         </div>
       </div>
     </dialog>
@@ -1192,9 +1647,36 @@ onBeforeUnmount(() => {
             <option v-for="(r,i) in roles" :key="i" :value="i">{{ r }}</option>
           </select></label>
           <label>Agent<select v-model="engine" :disabled="sending">
-            <option value="">跟随角色配置</option>
+            <option value="">跟随角色配置{{ roster?.roleEngines?.[role] ? `（${engineLabel(roster.roleEngines[role])}）` : '' }}</option>
             <option v-for="e in state.engines" :key="e.id" :value="e.id" :disabled="project >= 0 && e.cli === false">{{ e.name }}{{ project >= 0 && e.cli === false ? '（仅纯对话）' : '' }}</option>
           </select></label>
+          <template v-if="setupSupportsModel">
+            <div class="setup-model-row">
+              <label class="setup-model-field">模型
+                <select :value="setupActiveChoice?.model ?? ''" :disabled="sending" @change="onSetupModelChange">
+                  <option value="">使用 CLI 默认模型</option>
+                  <option v-if="setupActiveChoice?.model && !setupSelectedModel" :value="setupActiveChoice.model">{{ setupActiveChoice.model }}（已保存）</option>
+                  <option v-for="m in setupModels" :key="m.id" :value="m.id">{{ m.name }}</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                class="model-refresh-btn"
+                :disabled="!online || sending || setupCatalogLoading"
+                :title="setupCatalogLoading ? '正在读取模型…' : '刷新模型列表'"
+                @click="requestCatalog(setupEffectiveEngine, true)"
+              >{{ setupCatalogLoading ? '…' : '刷新' }}</button>
+            </div>
+            <label v-if="setupActiveChoice?.model && setupSelectedModel?.efforts.length">推理强度
+              <select :value="setupActiveChoice.effort ?? ''" :disabled="sending" @change="onSetupEffortChange">
+                <option v-if="setupEffectiveEngine !== 'agy'" value="">使用 CLI 默认强度</option>
+                <option v-for="level in setupSelectedModel.efforts" :key="level" :value="level">{{ level }}</option>
+              </select>
+            </label>
+            <small v-if="setupCatalogLoading" role="status">正在读取 {{ engineLabel(setupEffectiveEngine) }} 可用模型…</small>
+            <small v-else-if="!setupModels.length" role="status">未读取到模型列表，点击右侧「刷新」获取，或直接使用 CLI 默认模型。</small>
+          </template>
+          <small v-if="setupEffectiveSummary" class="setup-model-hint">当前生效：{{ setupEffectiveSummary }}</small>
         </template>
         <small v-else>{{ project >= 0 ? '将在所选项目目录全自动执行（可修改代码与部署）。' : '按团队配置发起只读任务，审批请回电脑操作。' }}</small>
       </section>
@@ -1203,6 +1685,22 @@ onBeforeUnmount(() => {
 
       <template v-else-if="detail && job">
         <div v-if="detail.projectPath" class="project-chip">项目直连 · {{ detail.projectPath }}</div>
+
+        <div v-if="detailRoleEngine" class="session-model-bar">
+          <div class="session-model-info">
+            <span class="session-model-label">{{ detailRoleName || '当前模型' }}</span>
+            <strong class="session-model-value">
+              {{ detailRoleEngineName }}<template v-if="detailRoleModelText"> · {{ detailRoleModelText }}</template>
+            </strong>
+          </div>
+          <button
+            type="button"
+            class="session-model-btn"
+            :disabled="!online || running || sending"
+            :title="running ? '回复进行中，暂不可切换模型' : '更换当前角色的引擎或模型'"
+            @click="openModelDialog"
+          >换模型</button>
+        </div>
 
         <div class="bubble me goal-bubble" v-if="job.chatRole == null">
           <div class="bubble-label">任务目标</div>
@@ -1231,6 +1729,7 @@ onBeforeUnmount(() => {
             <div class="turn-head">
               <span class="role-badge">{{ detail.roles[t.role] ?? `角色 ${t.role + 1}` }}</span>
               <span class="turn-meta">{{ t.name }}</span>
+              <span v-if="t.model" class="model-chip">{{ modelDisplayName(t.engine, t.model) }}</span>
               <span v-if="t.stepIndex != null" class="step-chip">步骤 #{{ t.stepIndex + 1 }}</span>
               <template v-if="i === streamingTurnIndex">
                 <span class="streaming-badge"><span class="pulse-dot"></span>正在回复…</span>

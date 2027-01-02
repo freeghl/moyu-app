@@ -1,17 +1,40 @@
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
-import type { AgentModel, AgentSubscription, SubscriptionProvider } from '../../shared/agent'
+import type { AgentCliStatus, AgentModel, AgentSubscription, SubscriptionProvider } from '../../shared/agent'
 import type { MobileSubscriptionQuota } from '../../shared/agentMobile'
-import { codexModels } from '../../shared/agentModels'
-import { resolveAgentCommand, stopCli } from './agentCli'
+import { codexModels, supportsModelChoice } from '../../shared/agentModels'
+import { cliStatus, resolveAgentCommand, stopCli } from './agentCli'
 
 type Windows = AgentSubscription['windows']
-function add(windows: Windows, label: string, remaining: number, resetsAt: number) {
+function add(
+  windows: Windows,
+  label: string,
+  remaining: number,
+  resetsAt: number,
+  extra?: { group?: string; models?: string[] }
+) {
   if (!Number.isFinite(remaining)) return
   windows.push({
-    label, remaining: Math.max(0, Math.min(100, remaining)),
-    resetsAt: resetsAt > 0 && Number.isFinite(new Date(resetsAt).getTime()) ? resetsAt : undefined
+    label,
+    remaining: Math.max(0, Math.min(100, remaining)),
+    resetsAt: resetsAt > 0 && Number.isFinite(new Date(resetsAt).getTime()) ? resetsAt : undefined,
+    ...(extra?.group ? { group: extra.group } : {}),
+    ...(extra?.models?.length ? { models: extra.models } : {})
   })
+}
+
+function parseAgyGroupModels(group: { description?: unknown; models?: unknown }): string[] {
+  if (Array.isArray(group.models)) {
+    return group.models.filter((m): m is string => typeof m === 'string' && Boolean(m.trim())).map(m => m.trim())
+  }
+  if (typeof group.description !== 'string') return []
+  const match = group.description.match(/models\s+within\s+this\s+group\s*:\s*(.+)$/i)
+  if (!match) return []
+  return match[1]
+    .replace(/\.$/, '')
+    .split(',')
+    .map(item => item.trim())
+    .filter(Boolean)
 }
 
 interface CodexLimits {
@@ -45,11 +68,15 @@ function agyLimits(raw: string): AgentSubscription {
   const windows: Windows = []
   if (data.status !== 'SUCCESS') throw Error()
   for (const group of data.command.data.groups) {
+    const groupModels = parseAgyGroupModels(group)
     for (const bucket of group.buckets ?? []) {
       if (!Number.isFinite(bucket.remaining_fraction)) continue
       const family = group.name?.trim().replace(/ models$/i, '') || bucket.id
       const period = bucket.window === 'weekly' ? '每周' : bucket.window === '5h' ? '5 小时' : bucket.name || bucket.window || ''
-      add(windows, [family, period].join(' ').trim(), bucket.remaining_fraction * 100, Date.parse(bucket.reset_time))
+      add(windows, [family, period].join(' ').trim(), bucket.remaining_fraction * 100, Date.parse(bucket.reset_time), {
+        group: family,
+        models: groupModels
+      })
     }
   }
   return { windows }
@@ -143,6 +170,8 @@ export const SUBSCRIPTION_PROVIDERS: ReadonlyArray<{ id: SubscriptionProvider; n
 
 const pending = new Map<SubscriptionProvider, Promise<Snapshot>>()
 const cache = new Map<SubscriptionProvider, { data: AgentSubscription; updatedAt: number }>()
+const catalogCache = new Map<string, { models: AgentModel[]; status?: AgentCliStatus; updatedAt: number }>()
+const catalogPending = new Map<string, Promise<{ models: AgentModel[]; status?: AgentCliStatus; subscription?: AgentSubscription }>>()
 const listeners = new Set<() => void>()
 
 function emitSubscriptionChange() {
@@ -177,12 +206,31 @@ export function getCachedSubscriptions(): MobileSubscriptionQuota[] {
   })
 }
 
+export function getCachedCatalogs(): Record<string, AgentModel[]> {
+  const out: Record<string, AgentModel[]> = {}
+  for (const [id, entry] of catalogCache) {
+    if (entry.models.length) out[id] = entry.models
+  }
+  return out
+}
+
+export function getCatalogLoading(): Record<string, boolean> {
+  const out: Record<string, boolean> = {}
+  for (const id of catalogPending.keys()) out[id] = true
+  if (pending.has('codex')) out.codex = true
+  return out
+}
+
 export function readSnapshot(provider: SubscriptionProvider) {
   const current = pending.get(provider)
   if (current) return current
   const request = query(provider)
     .then(snapshot => {
-      cache.set(provider, { data: snapshot.subscription, updatedAt: Date.now() })
+      const now = Date.now()
+      cache.set(provider, { data: snapshot.subscription, updatedAt: now })
+      if (provider === 'codex' && snapshot.models.length) {
+        catalogCache.set('codex', { models: snapshot.models, updatedAt: now })
+      }
       return snapshot
     })
     .finally(() => {
@@ -190,6 +238,44 @@ export function readSnapshot(provider: SubscriptionProvider) {
       emitSubscriptionChange()
     })
   pending.set(provider, request)
+  emitSubscriptionChange()
+  return request
+}
+
+export function readModelCatalog(
+  id: string,
+  force = false,
+  maxAgeMs = 300_000
+): Promise<{ models: AgentModel[]; status?: AgentCliStatus; subscription?: AgentSubscription }> {
+  if (!supportsModelChoice(id)) throw Error('不支持查询该模型列表')
+  const cached = catalogCache.get(id)
+  if (!force && cached && cached.models.length && Date.now() - cached.updatedAt < maxAgeMs) {
+    return Promise.resolve({
+      models: cached.models,
+      status: cached.status,
+      ...(id === 'codex' ? { subscription: cache.get('codex')?.data } : {})
+    })
+  }
+  const existing = catalogPending.get(id)
+  if (existing) return existing
+  const request = (id === 'codex'
+    ? readSnapshot('codex').then(snapshot => ({
+        models: snapshot.models,
+        subscription: snapshot.subscription
+      }))
+    : (async () => {
+        const models: AgentModel[] = []
+        const status = await cliStatus(id, models)
+        if (models.length || force) {
+          catalogCache.set(id, { models, status, updatedAt: Date.now() })
+        }
+        return { models, status }
+      })()
+  ).finally(() => {
+    catalogPending.delete(id)
+    emitSubscriptionChange()
+  })
+  catalogPending.set(id, request)
   emitSubscriptionChange()
   return request
 }

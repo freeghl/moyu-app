@@ -1,7 +1,22 @@
 import type { AgentModel, ModelChoice } from './agent'
 
+export const MODEL_CHOICE_ENGINES = ['codex', 'agy', 'opencode', 'workbuddy'] as const
+
 const validId = (id: unknown): id is string =>
   typeof id === 'string' && /^[a-zA-Z0-9_][\w./:@+-]{0,199}$/.test(id)
+
+export function supportsModelChoice(engine: string): boolean {
+  return (MODEL_CHOICE_ENGINES as readonly string[]).includes(engine)
+}
+
+export function validateModelChoice(engine: string, choice?: ModelChoice): void {
+  if (!choice) return
+  const { model, effort } = choice
+  if (!validId(model) || (effort !== undefined && !/^[a-z]{1,24}$/.test(effort)) ||
+      !supportsModelChoice(engine) || (engine === 'opencode' && effort)) {
+    throw Error('模型或推理强度无效，请重新选择')
+  }
+}
 
 interface CodexModel {
   model?: string
@@ -56,11 +71,8 @@ export function workbuddyModels(text: string): AgentModel[] {
 
 export function withModel(engine: string, args: string[], choice?: ModelChoice) {
   if (!choice) return args
+  validateModelChoice(engine, choice)
   const { model, effort } = choice
-  if (!validId(model) || (effort !== undefined && !/^[a-z]{1,24}$/.test(effort)) ||
-      !['codex', 'agy', 'opencode', 'workbuddy'].includes(engine) || (engine === 'opencode' && effort)) {
-    throw Error('模型或推理强度无效，请重新选择')
-  }
   const selected = engine === 'agy' && effort ? model + '-' + effort : model
   const flags = ['--model', selected]
   if (engine === 'codex' && effort) flags.push('-c', 'model_reasoning_effort="' + effort + '"')

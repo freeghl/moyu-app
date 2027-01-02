@@ -581,9 +581,10 @@ export function exclusiveProjectPath(job: Pick<Job, 'gitTask' | 'directProject' 
   return undefined
 }
 
-export function hasExclusiveConflict(jobs: Job[], path: string, self?: Job): boolean {
+export function hasExclusiveConflict(jobs: Job[], path: string, self?: Job, parallel = self?.parallelMobileSession): boolean {
   return jobs.some(j => {
     if (j === self || exclusiveProjectPath(j) !== path) return false
+    if (parallel && j.parallelMobileSession && !j.gitTask && !self?.gitTask) return false
     if (j.chatRole != null) return j.phase === 'chatting'
     return !['done', 'cancelled', 'queued'].includes(j.phase)
   })

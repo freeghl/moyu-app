@@ -1,4 +1,4 @@
-import type { AgentTurn, Job, SubscriptionProvider } from './agent'
+import type { AgentModel, AgentTurn, Job, ModelChoice, SubscriptionProvider } from './agent'
 
 export type MobileTunnelProvider = 'none' | 'sakurafrp' | 'ngrok' | 'custom' | 'frp' | 'devtunnel' | 'cloudflare'
 export type MobileTunnelPhase = 'idle' | 'installing' | 'starting' | 'running' | 'error'
@@ -66,11 +66,13 @@ export interface MobileSpaceOption extends Option {
 }
 export interface MobileEngineOption extends Option {
   cli?: boolean
+  supportsModel?: boolean
 }
 export interface MobileTeamOption extends Option {
   roles: string[]
   hasLead?: boolean
   roleEngines?: string[]
+  roleChoices?: (ModelChoice | undefined)[]
   roleReadOnly?: boolean[]
 }
 export type MobileCommand =
@@ -151,6 +153,8 @@ export interface MobileQuotaWindow {
   label: string
   remaining: number
   resetsAt?: number
+  group?: string
+  models?: string[]
 }
 
 export interface MobileSubscriptionQuota {
@@ -169,6 +173,8 @@ export interface MobileState {
   engines: MobileEngineOption[]
   jobs: MobileJob[]
   subscriptions?: MobileSubscriptionQuota[]
+  catalogs?: Record<string, AgentModel[]>
+  catalogLoading?: Record<string, boolean>
 }
 export interface MobileStep {
   task: string
@@ -181,10 +187,13 @@ export interface MobileStep {
 export interface MobileDetail
   extends Pick<Job, 'id' | 'goal' | 'output' | 'error' | 'pendingChats' | 'messages' | 'plan' | 'review' | 'phase' | 'version' | 'stage' | 'chatRole' | 'activeSteps' | 'stepOutputs'> {
   roles: string[]
+  roleEngines?: string[]
+  roleChoices?: (ModelChoice | undefined)[]
+  roleReadOnly?: boolean[]
   directProject?: number
   projectPath?: string
   steps: MobileStep[]
-  turns: Pick<AgentTurn, 'role' | 'name' | 'question' | 'answer' | 'error' | 'request' | 'at' | 'stepIndex'>[]
+  turns: Pick<AgentTurn, 'role' | 'name' | 'engine' | 'model' | 'question' | 'answer' | 'error' | 'request' | 'at' | 'stepIndex'>[]
 }
 export interface MobileAttachment {
   id: string
@@ -194,17 +203,26 @@ export interface MobileAttachment {
   isText?: boolean
 }
 export interface MobileSend {
+  parallelSession?: boolean
   type: 'send'
   job: string
   space: string
   team: string
   engine: string
+  choice?: ModelChoice | null
   task: boolean
   role: number
   text: string
   directProject?: number
   mode?: 'review' | 'auto'
   attachments?: MobileAttachment[]
+}
+export interface MobileSetModel {
+  type: 'model:set'
+  job: string
+  role: number
+  engine?: string
+  choice?: ModelChoice | null
 }
 export type MobileDecideAction = 'continue' | 'revise' | 'pause' | 'cancel' | 'accept'
 export interface MobileDecide {

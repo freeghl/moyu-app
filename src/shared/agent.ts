@@ -144,7 +144,13 @@ export interface GitRequest {
 
 export type Difficulty = 'simple' | 'normal' | 'complex'
 
+export interface AgentImage {
+  path: string
+  mime: string
+}
+
 export interface Mission {
+  images?: AgentImage[]
   dispatchMode?: DispatchMode
   commanderChoice?: ModelChoice
   commander?: string
@@ -154,7 +160,9 @@ export interface Mission {
   chatTeam?: string
   chatRole?: number
   chatEngine?: string
+  chatChoice?: ModelChoice | null
   gitTask?: GitTask
+  parallelMobileSession?: boolean
   directProject?: number
   space: Workspace
   goal: string
@@ -237,7 +245,7 @@ export interface Job extends Mission {
   groups?: TeamGroup[]
   dispatch?: (Step & { workers?: Step[] })[]
   turns?: AgentTurn[]
-  chat?: { role: number; text: string; previous: Phase; error: string }
+  chat?: { role: number; text: string; images?: AgentImage[]; previous: Phase; error: string }
   git?: ProjectGit[]
   engines?: AgentEngine[]
   output?: string
@@ -258,9 +266,13 @@ export interface Job extends Mission {
   revisions: number
 }
 
-export type Action = 'backup' | 'chat' | 'continue' | 'cancel' | 'pause' | 'revise' | 'accept' | 'remove'
+export type Action = 'backup' | 'chat' | 'set-model' | 'continue' | 'cancel' | 'pause' | 'revise' | 'accept' | 'remove'
 export interface Decision {
+  parallelMobileSession?: boolean
+  images?: AgentImage[]
   role?: number
+  engine?: string
+  choice?: ModelChoice | null
   engines?: string[]
   id: string
   version: number
@@ -289,10 +301,18 @@ export interface SubscriptionItem {
   updated?: string
 }
 
+export interface AgentQuotaWindow {
+  label: string
+  remaining: number
+  resetsAt?: number
+  group?: string
+  models?: string[]
+}
+
 export interface AgentSubscription {
   models?: string[]
   plan?: string
-  windows: { label: string; remaining: number; resetsAt?: number }[]
+  windows: AgentQuotaWindow[]
   error?: string
 }
 

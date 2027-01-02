@@ -179,11 +179,39 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
       let parsedCursor = 0
       let err = ''
       let failure: Error | undefined
+      let settled = false
+      let exitTimer: ReturnType<typeof setTimeout> | undefined
+      let abortTimer: ReturnType<typeof setTimeout> | undefined
       const streamState: CliStreamState = { lastSnapshot: '', itemSnapshots: new Map() }
-      const stop = () => stopCli(child)
+      const settle = (code: number | null) => {
+        if (settled) return
+        settled = true
+        if (exitTimer) { clearTimeout(exitTimer); exitTimer = undefined }
+        if (abortTimer) { clearTimeout(abortTimer); abortTimer = undefined }
+        signal.removeEventListener('abort', stop)
+        child.stdout.destroy()
+        child.stderr.destroy()
+        child.stdin.destroy()
+        if (config.output === 'stream' || config.args.includes('--json') && config.output === 'text') {
+          for (const line of out.slice(observed).split(/\r?\n/)) observe?.(line)
+        } else if (config.output === 'json') observe?.(out)
+        if (signal.aborted || failure) reject(failure ?? signal.reason)
+        else if (code === 0) resolve({ raw: out, err })
+        else reject(Error(config.name + ' 退出 ' + code + ' ' + (err || out.slice(-500))))
+      }
+      const stop = () => {
+        stopCli(child)
+        if (child.exitCode !== null || child.signalCode !== null) {
+          settle(child.exitCode)
+        } else if (!abortTimer) {
+          abortTimer = setTimeout(() => settle(child.exitCode), 2000)
+        }
+      }
       signal.addEventListener('abort', stop, { once: true })
+      child.stdout.on('error', () => {})
+      child.stderr.on('error', () => {})
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-        if (failure) return
+        if (settled || failure) return
         activity?.()
         out += chunk
         if (config.id === 'codex') {
@@ -208,19 +236,18 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
         } else if (!isStructuredCli) emit(chunk)
       })
       child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+        if (settled) return
         err = (err + chunk).slice(-1200)
         if (!isStructuredCli) emit(chunk)
       })
-      child.on('error', e => { failure = e })
-      child.on('close', code => {
-        signal.removeEventListener('abort', stop)
-        if (config.output === 'stream' || config.args.includes('--json') && config.output === 'text') {
-          for (const line of out.slice(observed).split(/\r?\n/)) observe?.(line)
-        } else if (config.output === 'json') observe?.(out)
-        if (signal.aborted || failure) reject(failure ?? signal.reason)
-        else if (code === 0) resolve({ raw: out, err })
-        else reject(Error(config.name + ' 退出 ' + code + ' ' + (err || out.slice(-500))))
+      child.on('error', e => { failure = e; settle(null) })
+      child.on('exit', code => {
+        if (settled) return
+        // 若子进程派生了继承 stdio 句柄的后台进程（如 GradleDaemon），Windows 上可能永不触发 close；
+        // 保留短暂缓冲窗口等待正常输出刷完，随后强制结束等待并释放管道。
+        if (!exitTimer) exitTimer = setTimeout(() => settle(code), 1500)
       })
+      child.on('close', code => settle(code))
       child.stdin.on('error', () => { /* Some commands close stdin after reading one line. */ })
       child.stdin.end(config.input === 'agy'
         ? JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n'
@@ -266,6 +293,6 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
     }
     return raw
   } finally {
-    await rm(temp, { recursive: true, force: true, maxRetries: 3 })
+    await rm(temp, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
   }
 }

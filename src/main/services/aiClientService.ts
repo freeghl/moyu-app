@@ -78,14 +78,27 @@ function extractAnthropicContent(data: unknown): string {
     .join('')
 }
 
-function splitAnthropicMessages(messages: AiMessage[]): { system?: string; messages: Array<{ role: 'user' | 'assistant'; content: string }> } {
+function openAiMessages(messages: AiMessage[]) {
+  return messages.map(({ role, content, images }) => ({
+    role,
+    content: images?.length ? [
+      { type: 'text', text: content },
+      ...images.map(image => ({ type: 'image_url', image_url: { url: 'data:' + image.mime + ';base64,' + image.data } }))
+    ] : content
+  }))
+}
+
+function splitAnthropicMessages(messages: AiMessage[]) {
   const systemParts: string[] = []
-  const chatMessages: Array<{ role: 'user' | 'assistant'; content: string }> = []
+  const chatMessages: Array<{ role: 'user' | 'assistant'; content: string | object[] }> = []
   for (const msg of messages) {
     if (msg.role === 'system') {
       systemParts.push(msg.content)
     } else {
-      chatMessages.push({ role: msg.role, content: msg.content })
+      chatMessages.push({ role: msg.role, content: msg.images?.length ? [
+        { type: 'text', text: msg.content },
+        ...msg.images.map(image => ({ type: 'image', source: { type: 'base64', media_type: image.mime, data: image.data } }))
+      ] : msg.content })
     }
   }
   return {
@@ -142,7 +155,7 @@ async function requestCompletion(
     headers: buildHeaders(profile, true),
     body: JSON.stringify({
       model: profile.model,
-      messages,
+      messages: openAiMessages(messages),
       temperature,
       stream: false
     })
@@ -461,7 +474,7 @@ export const aiClientService = {
         headers: buildHeaders(profile, true),
         body: JSON.stringify({
           model: profile.model,
-          messages: request.messages,
+          messages: openAiMessages(request.messages),
           temperature,
           stream: true,
           ...(observe && profile.provider === 'openai-compatible' ? { stream_options: { include_usage: true } } : {})

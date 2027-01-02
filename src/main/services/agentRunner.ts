@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import type { AgentEngine, ModelChoice } from '../../shared/agent'
+import { readFile } from 'node:fs/promises'
+import { join, relative, isAbsolute, sep } from 'node:path'
+import { app } from 'electron'
+import type { AgentEngine, AgentImage, ModelChoice } from '../../shared/agent'
 import { withModel } from '../../shared/agentModels'
 import { blankEngine, projectArgs, templates } from '../../shared/agentEngines'
 import { aiClientService } from './aiClientService'
+import { streamDirectCodex } from './agentCodexStream'
 import { callCli, resolveAgentCommand } from './agentCli'
 import { extract, httpBody } from './agentProtocol'
 
@@ -25,8 +29,17 @@ export function engineById(id: string, engines: AgentEngine[]): AgentEngine {
 
 export async function runAgent(config: AgentEngine, prompt: string, signal: AbortSignal,
   emit: (text: string) => void, project?: string, observe?: (data: unknown) => void, activity?: () => void,
-  choice?: ModelChoice, thread?: string) {
+  choice?: ModelChoice, thread?: string, images: AgentImage[] = [], mobileStream = false) {
   signal.throwIfAborted()
+  const imageFiles = images.map(image => {
+    const path = realpathSync.native(image.path)
+    const local = relative(realpathSync.native(join(app.getPath('userData'), 'mobile-uploads')), path)
+    if (!local || local === '..' || local.startsWith('..' + sep) || isAbsolute(local)) throw Error('图片路径无效')
+    return { path, mime: image.mime }
+  })
+  if (imageFiles.length && config.kind !== 'api' && config.id !== 'codex') {
+    throw Error('当前引擎不支持图片输入，请选择 Codex 或支持图片的全局 AI 模型')
+  }
   let result = ''
   let emitted = false
   const emitChunk = (text: string) => {
@@ -38,8 +51,12 @@ export async function runAgent(config: AgentEngine, prompt: string, signal: Abor
     if (project && realpathSync.native(project) !== project) throw Error('项目路径已发生变化')
     const direct = project && templates.some(t => t.id === config.id)
     const args = withModel(config.id, direct ? projectArgs(config.id) : [...config.args], choice)
+    if (mobileStream && project && config.id === 'codex') {
+      return streamDirectCodex(config, project, prompt, signal, emitChunk, observe, activity, choice, thread, imageFiles)
+    }
     // Keep sandbox and tool restrictions on the parent exec command.
     if (config.id === 'codex' && thread) args.splice(-1, 0, 'resume', thread)
+    for (const image of imageFiles) args.splice(-1, 0, '--image', image.path)
     result = await callCli({ ...config, args }, prompt, signal, emitChunk, project, observe, activity)
   } else if (config.kind === 'http') {
     const stream = config.output === 'stream'
@@ -61,7 +78,9 @@ export async function runAgent(config: AgentEngine, prompt: string, signal: Abor
     signal.addEventListener('abort', cancel, { once: true })
     try {
       const request = { requestId, profileId: config.profile, temperature: 0.2,
-        messages: [{ role: 'user' as const, content: prompt }] }
+        messages: [{ role: 'user' as const, content: prompt, images: await Promise.all(imageFiles.map(async file => ({
+          mime: file.mime, data: (await readFile(file.path)).toString('base64')
+        }))) }] }
       if (config.output === 'stream') {
         let error = ''
         await aiClientService.chatStream(request, chunk => {

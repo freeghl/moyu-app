@@ -19,7 +19,8 @@ import {
   type IdeaUpdateInput
 } from '../../shared/idea'
 import { templates } from '../../shared/agentEngines'
-import type { TaskNotifyPayload } from '../../shared/agent'
+import { supportsModelChoice } from '../../shared/agentModels'
+import type { ModelChoice, TaskNotifyPayload } from '../../shared/agent'
 import type {
   MobileAttachment,
   MobileCommand,
@@ -34,7 +35,10 @@ import type {
 } from '../../shared/agentMobile'
 import { MobileTunnelService, resolveBinary } from './mobileTunnelService'
 import {
+  getCachedCatalogs,
   getCachedSubscriptions,
+  getCatalogLoading,
+  readModelCatalog,
   refreshAllSubscriptions,
   subscribeSubscriptionChanges
 } from './agentSubscription'
@@ -116,7 +120,7 @@ const TEXT_FILE_EXTS = new Set([
 ])
 const MOBILE_CAPABILITIES = [
   'agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel',
-  'direct-workspace', 'task-notify', 'quota-sync', 'streaming-output', 'file-upload', 'abort-reply'
+  'direct-workspace', 'task-notify', 'quota-sync', 'streaming-output', 'file-upload', 'abort-reply', 'model-switch'
 ]
 
 function sanitizeUploadFileName(raw: string): string {
@@ -156,9 +160,9 @@ function formatUploadSize(bytes: number): string {
 }
 
 const secret = () => randomBytes(32).toString('hex')
-const HEARTBEAT_INTERVAL_MS = 30_000
-const HEARTBEAT_SKIP_RECENT_MS = 25_000
-const HEARTBEAT_MAX_MISSED = 6
+const HEARTBEAT_INTERVAL_MS = 20_000
+const HEARTBEAT_SKIP_RECENT_MS = 18_000
+const HEARTBEAT_MAX_MISSED = 3
 const TCP_KEEPALIVE_DELAY_MS = 15_000
 const MAX_PENDING_NOTIFICATIONS = 20
 const PENDING_NOTIFICATION_TTL_MS = 24 * 60 * 60 * 1000
@@ -586,14 +590,14 @@ export class MobileServer {
     }
     const pairValid = Date.now() < this.expires
     const sortedDevices = Array.from(this.devices.values())
-      .sort((a, b) => Number(!!b.socket) - Number(!!a.socket) || b.lastSeen - a.lastSeen)
+      .sort((a, b) => Number(b.socket?.readyState === WebSocket.OPEN) - Number(a.socket?.readyState === WebSocket.OPEN) || b.lastSeen - a.lastSeen)
       .map(d => ({
         id: d.id,
         ip: d.ip,
         name: d.name,
         platform: d.platform,
         pending: !d.token,
-        online: !!d.socket,
+        online: d.socket?.readyState === WebSocket.OPEN,
         lastSeen: d.lastSeen,
         ...(d.pairedAt ? { pairedAt: d.pairedAt } : {}),
         ...(d.customName ? { customName: true } : {})
@@ -897,6 +901,7 @@ export class MobileServer {
               this.sync(device, true)
               this.flushPendingNotifications(device)
               void refreshAllSubscriptions(false)
+              this.warmModelCatalogs()
               return
             }
             if (Date.now() < this.expires && (this.pair || this.pairCode)) {
@@ -934,6 +939,7 @@ export class MobileServer {
           this.sync(device, true)
           this.flushPendingNotifications(device)
           void refreshAllSubscriptions(false)
+          this.warmModelCatalogs()
           return
         }
         if (socket.readyState !== WebSocket.OPEN || !device.token || device.socket !== socket ||
@@ -990,6 +996,40 @@ export class MobileServer {
             this.lastQuotaManualRefresh = now
             void refreshAllSubscriptions(true)
           }
+        } else if (msg.type === 'model:catalog') {
+          const engineId = typeof msg.engine === 'string' ? msg.engine.trim() : ''
+          const force = Boolean(msg.force)
+          const targets = engineId
+            ? (supportsModelChoice(engineId) ? [engineId] : [])
+            : this.getAvailableEngines().filter(e => e.supportsModel).map(e => e.id)
+          if (targets.length) {
+            void Promise.allSettled(targets.map(id => readModelCatalog(id, force)))
+          } else {
+            this.sync(device)
+          }
+        } else if (msg.type === 'model:set' && !busy) {
+          busy = true
+          try {
+            if (typeof msg.job !== 'string' || !Number.isInteger(msg.role)) {
+              throw Error('无效的模型切换请求')
+            }
+            const job = this.workbench.state.jobs.find(j => j.id === msg.job && this.canAccess(j.space.id))
+            if (!job) throw Error('会话不存在或无访问权限')
+            const nextEngine = typeof msg.engine === 'string' ? msg.engine.trim() : undefined
+            if (nextEngine && !this.getAvailableEngines().some(e => e.id === nextEngine)) {
+              throw Error('所选 Agent 不可用，请重新选择')
+            }
+            const choice = this.normalizeChoice(msg.choice)
+            await this.workbench.decide({
+              id: job.id,
+              version: job.version,
+              action: 'set-model',
+              role: msg.role,
+              engine: nextEngine || undefined,
+              choice
+            })
+            send(socket, { type: 'model:updated', id: job.id, role: msg.role })
+          } finally { busy = false }
         }
       } catch (e) {
         send(socket, { type: 'error', text: e instanceof Error ? e.message : '操作失败' })
@@ -999,6 +1039,23 @@ export class MobileServer {
 
   private canAccess(id: string) {
     return !this.config.spaces.length || this.config.spaces.includes(id)
+  }
+
+  private normalizeChoice(raw: unknown): ModelChoice | null | undefined {
+    if (raw === undefined) return undefined
+    if (raw === null) return null
+    if (!raw || typeof raw !== 'object') throw Error('模型参数格式无效')
+    const rec = raw as { model?: unknown; effort?: unknown }
+    const model = typeof rec.model === 'string' ? rec.model.trim() : ''
+    if (!model) return null
+    const effort = typeof rec.effort === 'string' && rec.effort.trim() ? rec.effort.trim() : undefined
+    return effort ? { model, effort } : { model }
+  }
+
+  private warmModelCatalogs() {
+    const targets = this.getAvailableEngines().filter(e => e.supportsModel).map(e => e.id)
+    if (!targets.length) return
+    void Promise.allSettled(targets.map(id => readModelCatalog(id, false)))
   }
 
   private getAvailableEngines(): MobileEngineOption[] {
@@ -1012,13 +1069,19 @@ export class MobileServer {
       out.push({
         id: e.id,
         name: configuredNames.get(e.id) || `${e.name} · CLI`,
-        cli: true
+        cli: true,
+        supportsModel: supportsModelChoice(e.id)
       })
     }
     for (const e of this.config.engines) {
       if (seen.has(e.id)) continue
       seen.add(e.id)
-      out.push({ id: e.id, name: e.name, cli: Boolean(e.cli) })
+      out.push({
+        id: e.id,
+        name: e.name,
+        cli: Boolean(e.cli),
+        supportsModel: supportsModelChoice(e.id)
+      })
     }
     return out
   }
@@ -1167,6 +1230,10 @@ export class MobileServer {
     const rawText = typeof msg.text === 'string' ? msg.text.trim() : ''
     if (rawText.length > 8000) throw Error('消息内容过长，请精简后再发送')
     const attachmentBlock = this.resolveAttachmentsText(msg.attachments, device)
+    // resolveAttachmentsText has already verified ownership and existence.
+    const images = msg.attachments?.map(item => this.uploadedFiles.get(item.id)!)
+      .filter(file => file.mime.startsWith('image/'))
+      .map(({ path, mime }) => ({ path, mime }))
     const goal = [rawText || (attachmentBlock ? '请查看上传的文件' : ''), attachmentBlock].filter(Boolean).join('\n\n')
     const { state, start, decide } = this.workbench
     const target = state.spaces.find(s => s.id === space && this.canAccess(s.id))
@@ -1174,7 +1241,13 @@ export class MobileServer {
     if (msg.job) {
       const job = state.jobs.find(j => j.id === msg.job && j.space.id === space)
       if (!job) throw Error('会话不存在')
-      await decide({ id: job.id, version: job.version, action: 'chat', note: goal, role })
+      if (msg.parallelSession && ['planning', 'executing', 'reviewing', 'chatting'].includes(job.phase)) {
+        throw Error('当前会话正在运行，可切换或新建会话')
+      }
+      await decide({
+        id: job.id, version: job.version, action: 'chat', note: goal, role, images,
+        parallelMobileSession: msg.parallelSession === true
+      })
       return job.id
     }
     const roster = state.teams?.find(t => t.id === team)
@@ -1187,7 +1260,10 @@ export class MobileServer {
     }
     const directProject = hasDirect ? msg.directProject! : undefined
     const taskMode = msg.mode === 'auto' ? 'auto' : 'review'
+    const chatChoice = !task ? this.normalizeChoice(msg.choice) : undefined
     return start({
+      images,
+      parallelMobileSession: msg.parallelSession === true,
       space: target,
       goal,
       write: directProject != null,
@@ -1196,7 +1272,12 @@ export class MobileServer {
       directProject,
       mode: task ? taskMode : 'manual',
       dispatchMode: 'direct',
-      ...(task ? { orders: [{ id: team }] } : { chatRole: role, chatTeam: team, chatEngine: engine || undefined })
+      ...(task ? { orders: [{ id: team }] } : {
+        chatRole: role,
+        chatTeam: team,
+        chatEngine: engine || undefined,
+        ...(chatChoice !== undefined ? { chatChoice } : {})
+      })
     })
   }
 
@@ -1214,6 +1295,7 @@ export class MobileServer {
         hasLead: t.hasLead !== false,
         roles: t.roles.map(r => r.name),
         roleEngines: t.roles.map(r => r.engine),
+        roleChoices: t.roles.map(r => r.choice),
         roleReadOnly: t.roles.map(r => Boolean(r.readOnly))
       })),
       jobs: allowed.map(j => {
@@ -1242,7 +1324,9 @@ export class MobileServer {
           stepsFailed
         }
       }),
-      subscriptions: getCachedSubscriptions()
+      subscriptions: getCachedSubscriptions(),
+      catalogs: getCachedCatalogs(),
+      catalogLoading: getCatalogLoading()
     }
     const job = allowed.find(j => j.id === device.job)
     const activeSet = new Set(job?.activeSteps ?? [])
@@ -1256,6 +1340,9 @@ export class MobileServer {
       directProject: job.directProject,
       projectPath: job.directProject != null ? job.space.projects[job.directProject] : undefined,
       roles: job.space.roles.map(r => r.name),
+      roleEngines: job.space.roles.map(r => r.engine),
+      roleChoices: job.space.roles.map(r => r.choice),
+      roleReadOnly: job.space.roles.map(r => Boolean(r.readOnly)),
       activeSteps: job.activeSteps,
       stepOutputs: job.stepOutputs,
       steps: (job.steps ?? []).map(({ task, role, result, status, error, dependsOn }, i) => ({
@@ -1272,8 +1359,8 @@ export class MobileServer {
       plan: job.plan,
       review: job.review,
       messages: job.messages,
-      turns: (job.turns ?? []).map(({ role, name, question, answer, error, request, at, stepIndex }) =>
-        ({ role, name, question, answer, error, request, at, stepIndex }))
+      turns: (job.turns ?? []).map(({ role, name, engine, model, question, answer, error, request, at, stepIndex }) =>
+        ({ role, name, engine, model, question, answer, error, request, at, stepIndex }))
     }
     send(device.socket, {
       type: 'state',
