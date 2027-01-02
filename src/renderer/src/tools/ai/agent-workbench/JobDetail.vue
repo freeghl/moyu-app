@@ -102,6 +102,60 @@ const finished = computed(() => ['cancelled', 'done'].includes(props.job.phase))
 const editable = computed(() => !running.value && !queued.value && !finished.value && props.job.stage === 'executing')
 const changed = computed(() => props.job.sources.filter(f => f.content !== (f.original ?? '')))
 const completed = computed(() => props.job.steps.filter(s => s.result).length)
+const progressOpen = ref(false)
+const stepStatusLabels: Record<'pending' | 'running' | 'done' | 'failed', string> = {
+  pending: '等待中',
+  running: '进行中',
+  done: '已完成',
+  failed: '失败'
+}
+const activeStepSet = computed(() => new Set(props.job.activeSteps ?? []))
+function stepStatus(step: Step, index: number): 'pending' | 'running' | 'done' | 'failed' {
+  if (step.status) return step.status
+  if (step.result) return 'done'
+  if (activeStepSet.value.has(index) || (index === completed.value && props.job.phase === 'executing')) return 'running'
+  return 'pending'
+}
+const stepStats = computed(() => {
+  const list = props.job.steps
+  let done = 0
+  let run = 0
+  let fail = 0
+  list.forEach((s, i) => {
+    const st = stepStatus(s, i)
+    if (st === 'done') done++
+    else if (st === 'running') run++
+    else if (st === 'failed') fail++
+  })
+  const total = list.length
+  const pctDone = total ? Math.round((done / total) * 100) : 0
+  const pctRun = total ? Math.round((run / total) * 100) : 0
+  const pctFail = total ? Math.round((fail / total) * 100) : 0
+  return { total, done, running: run, failed: fail, pctDone, pctRun, pctFail }
+})
+const currentStepSummary = computed(() => {
+  const runningList = props.job.steps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step, index }) => stepStatus(step, index) === 'running')
+  if (runningList.length === 1) {
+    const { step, index } = runningList[0]
+    const roleName = props.job.space.roles[step.role]?.name ?? `角色 ${step.role + 1}`
+    return `当前 #${index + 1} · ${roleName}：${step.task}`
+  }
+  if (runningList.length > 1) {
+    return `并行执行 ${runningList.length} 步（${runningList.map(item => `#${item.index + 1}`).join('、')}）`
+  }
+  if (stepStats.value.failed > 0) {
+    return `${stepStats.value.failed} 步执行失败`
+  }
+  if (stepStats.value.total > 0 && stepStats.value.done === stepStats.value.total) {
+    return `已完成全部 ${stepStats.value.total} 步`
+  }
+  return ''
+})
+watch(() => props.job.id, () => {
+  progressOpen.value = false
+})
 watch(() => props.job.space.roles.map(r => r.engine).join('\n'), () => {
   selection.value = props.job.space.roles.map(r => r.engine)
   refresh.value = false
@@ -180,13 +234,56 @@ function diff(source: Source) {
       <span v-else class="badge">直接指派</span>
       <span v-for="g in job.groups" :key="g.id" class="badge">{{ g.name }} · {{ g.workers.length + (g.lead != null ? 1 : 0) }} 人{{ g.lead == null ? ' · 纯执行' : '' }}</span>
     </div>
-    <p v-if="!standalone">{{ hasTopCommander(job) ? job.space.roles[0].name : hasJobLead(job) ? job.space.roles[0].name + '（直接指派）' : '直接指派团队' }} · {{ { manual: '手动', review: '半自动', auto: '全自动' }[job.mode] }} · 已完成 {{ completed }} / {{ job.steps.length }} 步</p>
-    <progress v-if="job.steps.length" :value="completed" :max="job.steps.length" aria-label="任务进度" />
+    <div v-if="!standalone" class="job-sticky-bar">
+      <div class="job-sticky-top">
+        <div class="job-sticky-info">
+          <span class="badge" :class="{ 'is-running': running }">{{ labels[job.phase] }}</span>
+          <span class="job-sticky-meta">
+            {{ hasTopCommander(job) ? job.space.roles[0].name : hasJobLead(job) ? job.space.roles[0].name + '（直接指派）' : '直接指派团队' }}
+            · {{ { manual: '手动', review: '半自动', auto: '全自动' }[job.mode] }}
+            · 已完成 {{ stepStats.done }} / {{ stepStats.total }} 步
+          </span>
+          <span v-if="stepStats.running > 1" class="job-sticky-pill is-run">并行 {{ stepStats.running }}</span>
+          <span v-if="stepStats.failed > 0" class="job-sticky-pill is-fail">失败 {{ stepStats.failed }}</span>
+        </div>
+        <button
+          v-if="stepStats.total > 0"
+          type="button"
+          class="job-sticky-toggle"
+          :aria-expanded="progressOpen"
+          @click="progressOpen = !progressOpen"
+        >
+          {{ progressOpen ? '收起步骤 ▴' : '步骤进度 ▾' }}
+        </button>
+      </div>
+      <p v-if="currentStepSummary" class="job-sticky-current">{{ currentStepSummary }}</p>
+      <div
+        v-if="stepStats.total > 0"
+        class="job-progress-track"
+        role="progressbar"
+        :aria-label="'任务进度 ' + stepStats.done + '/' + stepStats.total"
+        :aria-valuenow="stepStats.done"
+        :aria-valuemin="0"
+        :aria-valuemax="stepStats.total"
+      >
+        <span class="seg-done" :style="{ width: stepStats.pctDone + '%' }" />
+        <span class="seg-run" :style="{ width: stepStats.pctRun + '%' }" />
+        <span class="seg-fail" :style="{ width: stepStats.pctFail + '%' }" />
+      </div>
+      <ul v-if="progressOpen && stepStats.total > 0" class="job-sticky-steps">
+        <li v-for="(step, i) in job.steps" :key="i" class="job-sticky-step" :data-status="stepStatus(step, i)">
+          <span class="job-step-idx">#{{ i + 1 }}</span>
+          <span class="job-step-role">{{ job.space.roles[step.role]?.name ?? `角色 ${step.role + 1}` }}</span>
+          <span class="job-step-task">{{ step.task }}</span>
+          <span class="job-step-state" :data-status="stepStatus(step, i)">{{ stepStatusLabels[stepStatus(step, i)] }}</span>
+        </li>
+      </ul>
+      <nav class="job-tabs" aria-label="任务视图">
+        <button v-for="v in views" :key="v" :aria-pressed="v === view" @click="view = v">{{ v }}{{ v === '变更' ? ' · ' + changed.length : '' }}</button>
+      </nav>
+    </div>
     <MarkdownContent v-if="job.plan" class="md-panel" :content="job.plan" />
     <MarkdownContent v-if="job.review" class="md-panel" :content="job.review" />
-    <nav v-if="!standalone" class="job-tabs" aria-label="任务视图">
-      <button v-for="v in views" :key="v" :aria-pressed="v === view" @click="view = v">{{ v }}{{ v === '变更' ? ' · ' + changed.length : '' }}</button>
-    </nav>
     <div v-if="view === '看板'" class="columns">
       <section v-for="(name, col) in ['待执行', '进行中', '已交付']" :key="name" class="lane">
         <h3>{{ name }}</h3>

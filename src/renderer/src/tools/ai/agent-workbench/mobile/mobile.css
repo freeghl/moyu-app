@@ -45,6 +45,24 @@ body, dialog { margin: 0; background: var(--bg); color: var(--ink) }
 header, .compose, nav, label { display: flex; align-items: center; justify-content: space-between; gap: .5rem }
 header { padding: .4rem .5rem; border-bottom: 1px solid var(--line); text-align: center; flex: none }
 .header-title { flex: 1; min-width: 0; overflow: hidden; text-align: center }
+.header-actions { display: flex; align-items: center; gap: .25rem; flex: none }
+.quota-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .28rem;
+  min-height: 32px;
+  min-width: auto;
+  padding: .2rem .55rem;
+  border-radius: 999px;
+  font-size: .76rem;
+  background: var(--soft);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.quota-pill strong { font-size: .76rem; color: var(--brand); font-weight: 600 }
+.quota-pill.is-low { background: var(--warn-soft); border-color: var(--warn); color: var(--warn) }
+.quota-pill.is-low strong { color: var(--warn) }
+.quota-pill.is-loading { opacity: .8 }
 header strong, .history strong { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 header small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .status-live { color: var(--brand); font-weight: 500 }
@@ -97,18 +115,107 @@ nav button[aria-pressed=true] { background: var(--bg); box-shadow: 0 2px 6px #10
   word-break: break-all;
 }
 
-/* 进度卡片与并行步骤 */
-.progress-card {
+/* 顶部固定任务进度条与可展开详情 */
+.progress-dock {
+  flex: none;
   background: var(--card);
+  border-bottom: 1px solid var(--line);
+  position: relative;
+  z-index: 10;
+}
+.progress-dock.is-open {
+  box-shadow: 0 8px 24px #00000022;
+}
+.progress-dock-bar {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .45rem .75rem;
+}
+.progress-dock-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0;
+  border-radius: .5rem;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: .2rem;
+}
+.progress-dock-main:active { background: transparent }
+.progress-dock-top {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  flex-wrap: wrap;
+}
+.progress-count {
+  font-size: .76rem;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.fail-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: .72rem;
+  font-weight: 600;
+  padding: .12rem .45rem;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.progress-dock-summary {
+  display: block;
+  font-size: .76rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.progress-dock-actions {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  flex: none;
+}
+.dock-quick-btn {
+  min-height: 30px;
+  min-width: auto;
+  padding: .2rem .6rem;
+  font-size: .76rem;
+  border-radius: .5rem;
   border: 1px solid var(--line);
-  border-radius: .9rem;
-  padding: .75rem;
+  background: var(--bg);
+}
+.dock-quick-btn.primary {
+  background: var(--brand);
+  color: #fff;
+  border-color: var(--brand);
+}
+.progress-dock-bar-track {
+  height: 4px;
+  border-radius: 0;
+}
+.progress-dock-panel {
+  border-top: 1px solid var(--line);
+  padding: .65rem .75rem .75rem;
+  max-height: 55dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: .6rem;
+  background: var(--card);
 }
-.progress-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap }
-.progress-title { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; min-width: 0 }
+.progress-panel-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  flex-wrap: wrap;
+}
 .phase-badge, .parallel-badge, .step-badge, .role-badge, .step-chip, .live-tag {
   display: inline-flex;
   align-items: center;
@@ -399,4 +506,202 @@ p { white-space: pre-wrap; margin: .4rem 0 }
   background: transparent;
   color: var(--muted);
   border: 0;
+}
+
+/* 订阅剩余额度展示 */
+.quota-alert-banner {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .5rem .75rem;
+  background: var(--warn-soft);
+  border-bottom: 1px solid var(--warn);
+  color: var(--warn);
+}
+.quota-alert-text {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.quota-alert-text strong, .quota-alert-text small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quota-alert-text strong { font-size: .82rem }
+.quota-alert-text small { font-size: .75rem; color: var(--warn); opacity: .9 }
+.quota-alert-btn {
+  min-height: 28px;
+  min-width: auto;
+  padding: .15rem .55rem;
+  font-size: .76rem;
+  border-radius: .5rem;
+  background: var(--bg);
+  color: var(--warn);
+  border: 1px solid var(--warn);
+}
+
+.quota-dialog {
+  width: min(92vw, 26rem);
+  height: auto;
+  max-height: 82dvh;
+  margin: auto;
+  padding: 0;
+  border-radius: 1rem;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  overflow: hidden;
+}
+.quota-dialog-sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: 82dvh;
+}
+.quota-dialog header {
+  padding: .65rem .85rem;
+  text-align: left;
+}
+.quota-dialog header strong { font-size: .96rem }
+.quota-dialog-actions {
+  display: flex;
+  align-items: center;
+  gap: .25rem;
+}
+.quota-dialog-actions button {
+  width: auto;
+  min-height: 34px;
+  min-width: 34px;
+  font-size: 1.05rem;
+}
+.quota-refresh-btn {
+  font-size: .78rem !important;
+  padding: .2rem .6rem;
+  background: var(--brand-soft);
+  color: var(--brand);
+  border-radius: .55rem;
+}
+.quota-dialog-body {
+  padding: .75rem .85rem 1rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: .65rem;
+}
+.quota-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: .85rem;
+  padding: .7rem .8rem;
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+}
+.quota-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+.quota-card-title {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  min-width: 0;
+}
+.quota-plan-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: .7rem;
+  font-weight: 600;
+  padding: .1rem .42rem;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  text-transform: uppercase;
+}
+.quota-empty {
+  margin: 0;
+  font-size: .82rem;
+  color: var(--muted);
+}
+.quota-item {
+  display: flex;
+  flex-direction: column;
+  gap: .25rem;
+}
+.quota-item.compact { gap: .2rem }
+.quota-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  font-size: .82rem;
+}
+.quota-row strong { font-size: .82rem; color: var(--brand) }
+.quota-row strong.is-low { color: var(--warn) }
+.quota-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.quota-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand);
+  transition: width .25s ease;
+}
+.quota-bar-fill.is-low { background: var(--warn) }
+
+.quota-summary-card {
+  margin-top: 1rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: .9rem;
+  padding: .7rem .8rem;
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+}
+.quota-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+.quota-summary-head strong { font-size: .86rem }
+.quota-summary-actions {
+  display: flex;
+  align-items: center;
+  gap: .3rem;
+}
+.quota-mini-btn {
+  min-height: 28px;
+  min-width: auto;
+  padding: .15rem .5rem;
+  font-size: .75rem;
+  background: var(--bg);
+  color: var(--brand);
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+}
+.quota-summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: .6rem;
+}
+.quota-summary-group {
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+}
+.quota-summary-name {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  font-size: .8rem;
+  font-weight: 600;
+  color: var(--ink);
 }

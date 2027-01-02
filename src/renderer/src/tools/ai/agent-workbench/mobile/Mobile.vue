@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { MobileDecide, MobileDecideAction, MobileDetail, MobileJob, MobileSend, MobileState, MobileStep } from '../../../../../../shared/agentMobile'
+import type { MobileDecide, MobileDecideAction, MobileDetail, MobileJob, MobileSend, MobileState, MobileStep, MobileSubscriptionQuota } from '../../../../../../shared/agentMobile'
 import { labels } from '../labels'
 
 const state = ref<MobileState>()
@@ -23,12 +23,61 @@ const message = computed({
 })
 const sending = ref(false)
 const deciding = ref(false)
-const showSteps = ref(true)
+const progressOpen = ref(false)
 const toastNotify = ref<{ title: string; body: string; taskId: string; spaceId?: string }>()
 let toastNotifyTimer: number | undefined
 const drawer = ref<HTMLDialogElement>()
+const quotaDialog = ref<HTMLDialogElement>()
 const thread = ref<HTMLElement>()
 const pinned = ref(true)
+const nowTs = ref(Date.now())
+let nowTimer: number | undefined
+const subscriptions = computed<MobileSubscriptionQuota[]>(() => state.value?.subscriptions ?? [])
+const quotaRefreshing = computed(() => subscriptions.value.some(s => s.loading))
+const activeQuotaItems = computed(() => subscriptions.value.filter(s => s.windows.length > 0))
+const lowestQuota = computed<number | null>(() => {
+  let min: number | null = null
+  for (const item of subscriptions.value) {
+    for (const w of item.windows) {
+      if (w.resetsAt && w.resetsAt <= nowTs.value) continue
+      if (min === null || w.remaining < min) min = w.remaining
+    }
+  }
+  return min
+})
+const quotaAlerts = computed(() =>
+  subscriptions.value.flatMap(item =>
+    item.windows
+      .filter(w => w.remaining < 20 && (!w.resetsAt || w.resetsAt > nowTs.value))
+      .map(w => ({ ...w, id: item.id, name: item.name }))
+  )
+)
+const dismissedQuotaSig = ref('')
+const currentQuotaSig = computed(() =>
+  quotaAlerts.value.map(w => `${w.id}:${w.label}:${w.remaining > 0 ? 1 : 0}`).join('|')
+)
+const visibleQuotaAlerts = computed(() =>
+  quotaAlerts.value.length && dismissedQuotaSig.value !== currentQuotaSig.value ? quotaAlerts.value : []
+)
+const percentFmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
+const resetTimeFmt = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+function formatPercent(value: number) {
+  return percentFmt.format(value)
+}
+function formatResetTime(ts?: number) {
+  return ts ? resetTimeFmt.format(ts) : ''
+}
+function dismissQuotaAlert() {
+  dismissedQuotaSig.value = currentQuotaSig.value
+}
+function refreshQuota() {
+  dismissedQuotaSig.value = ''
+  if (!online.value || socket?.readyState !== WebSocket.OPEN) return
+  socket.send(JSON.stringify({ type: 'quota:refresh' }))
+}
+function onQuotaDialogClick(event: MouseEvent) {
+  if (event.target === quotaDialog.value) quotaDialog.value?.close()
+}
 const historyList = computed(() => state.value?.jobs.filter(j => j.space === space.value) ?? [])
 const job = computed(() => historyList.value.find(j => j.id === selected.value))
 const currentSpace = computed(() => state.value?.spaces.find(s => s.id === space.value))
@@ -99,6 +148,38 @@ const runningStepItems = computed(() => {
 })
 
 const hasSplitOutputs = computed(() => runningStepItems.value.some(item => item.output.length > 0))
+
+const hasProgressDock = computed(() =>
+  Boolean(
+    selected.value &&
+    detail.value &&
+    job.value &&
+    job.value.chatRole == null &&
+    (stepStats.value.total > 0 || running.value || paused.value || waitingDecision.value || failedJob.value)
+  )
+)
+
+const progressSummary = computed(() => {
+  if (!detail.value || !job.value) return ''
+  const runItems = runningStepItems.value
+  if (runItems.length === 1) {
+    return `进行中 #${runItems[0].index + 1} · ${runItems[0].roleName}：${runItems[0].task}`
+  }
+  if (runItems.length > 1) {
+    const nums = runItems.map(item => `#${item.index + 1}`).join('、')
+    return `并行执行 ${runItems.length} 步（${nums}）`
+  }
+  if (stepStats.value.failed > 0) {
+    return `${stepStats.value.failed} 步失败 · 已完成 ${stepStats.value.done}/${stepStats.value.total}`
+  }
+  if (stepStats.value.total > 0 && stepStats.value.done === stepStats.value.total) {
+    return `已完成全部 ${stepStats.value.total} 步`
+  }
+  if (detail.value.stage) {
+    return stageLabels[detail.value.stage] || detail.value.stage
+  }
+  return labels[job.value.phase] ?? job.value.phase
+})
 
 const headerStatus = computed(() => {
   if (!online.value) return '正在重连…'
@@ -284,7 +365,7 @@ function select(id = '') {
   role.value = target?.chatRole ?? 0
   detail.value = undefined
   error.value = ''
-  showSteps.value = true
+  progressOpen.value = false
   pinned.value = true
   if (online.value && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'watch', job: id }))
   bottom(true)
@@ -340,6 +421,7 @@ function connect() {
         token = msg.token
         localStorage.setItem('device', msg.token)
       }
+      nowTs.value = Date.now()
       state.value = msg.state
       if (!msg.state.spaces.some((s: { id: string }) => s.id === space.value)) {
         space.value = msg.state.spaces[0]?.id ?? ''
@@ -394,6 +476,7 @@ function connect() {
       token = null
       state.value = detail.value = undefined
       drawer.value?.close()
+      quotaDialog.value?.close()
       notice.value = '授权已失效，请重新扫码配对。'
       return
     }
@@ -461,6 +544,9 @@ onMounted(() => {
   window.addEventListener('focus', ensureConnected)
   window.addEventListener('online', ensureConnected)
   window.visualViewport?.addEventListener('resize', onViewportResize)
+  nowTimer = window.setInterval(() => {
+    nowTs.value = Date.now()
+  }, 30_000)
   connect()
 })
 onBeforeUnmount(() => {
@@ -470,6 +556,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', ensureConnected)
   window.removeEventListener('online', ensureConnected)
   window.visualViewport?.removeEventListener('resize', onViewportResize)
+  window.clearInterval(nowTimer)
   window.clearTimeout(retry)
   window.clearTimeout(toastNotifyTimer)
   stopHeartbeat()
@@ -488,8 +575,33 @@ onBeforeUnmount(() => {
         <strong>{{ title || '未选择空间' }}</strong>
         <small :class="{ 'status-live': online && running, 'status-warn': !online || failedJob }">{{ headerStatus }}</small>
       </div>
-      <button aria-label="新建会话" :disabled="sending" @click="select()">＋</button>
+      <div class="header-actions">
+        <button
+          v-if="subscriptions.length"
+          type="button"
+          class="quota-pill"
+          :class="{ 'is-low': lowestQuota !== null && lowestQuota < 20, 'is-loading': quotaRefreshing }"
+          aria-label="查看订阅剩余额度"
+          @click="quotaDialog?.showModal()"
+        >
+          <span>额度</span>
+          <strong v-if="lowestQuota !== null">{{ formatPercent(lowestQuota) }}%</strong>
+          <strong v-else-if="quotaRefreshing">…</strong>
+        </button>
+        <button aria-label="新建会话" :disabled="sending" @click="select()">＋</button>
+      </div>
     </header>
+    <div v-if="visibleQuotaAlerts.length" class="quota-alert-banner" role="alert">
+      <div class="quota-alert-text" @click="quotaDialog?.showModal()">
+        <strong>{{ visibleQuotaAlerts[0].name }} · {{ visibleQuotaAlerts[0].label }}</strong>
+        <small>
+          {{ visibleQuotaAlerts[0].remaining > 0 ? `剩余 ${formatPercent(visibleQuotaAlerts[0].remaining)}%` : '额度耗尽，建议切换 Agent' }}
+          <template v-if="visibleQuotaAlerts.length > 1">（另有 {{ visibleQuotaAlerts.length - 1 }} 项偏低）</template>
+        </small>
+      </div>
+      <button type="button" class="quota-alert-btn" @click="quotaDialog?.showModal()">查看</button>
+      <button type="button" class="notify-banner-close" aria-label="关闭额度提醒" @click="dismissQuotaAlert">×</button>
+    </div>
     <div v-if="toastNotify" class="notify-banner" role="status" @click="openNotifiedJob(toastNotify)">
       <div class="notify-banner-text">
         <strong>{{ toastNotify.title }}</strong>
@@ -510,7 +622,143 @@ onBeforeUnmount(() => {
         <small>{{ historyMeta(j) }}</small>
       </button>
     </dialog>
-    <main ref="thread" @scroll="onScroll">
+    <dialog ref="quotaDialog" class="quota-dialog" aria-label="订阅剩余额度" @click="onQuotaDialogClick">
+      <div class="quota-dialog-sheet">
+        <header>
+          <strong>订阅剩余额度</strong>
+          <div class="quota-dialog-actions">
+            <button type="button" class="quota-refresh-btn" :disabled="!online || quotaRefreshing" @click="refreshQuota">
+              {{ quotaRefreshing ? '刷新中…' : '刷新' }}
+            </button>
+            <button type="button" aria-label="关闭" @click="quotaDialog?.close()">×</button>
+          </div>
+        </header>
+        <div class="quota-dialog-body">
+          <p v-if="!subscriptions.length" class="quota-empty">暂无订阅额度信息</p>
+          <section v-for="item in subscriptions" :key="item.id" class="quota-card">
+            <div class="quota-card-head">
+              <div class="quota-card-title">
+                <strong>{{ item.name }}</strong>
+                <span v-if="item.plan" class="quota-plan-badge">{{ item.plan }}</span>
+              </div>
+              <small v-if="item.loading">查询中…</small>
+              <small v-else-if="item.updatedAt">{{ formatTime(item.updatedAt) }} 更新</small>
+            </div>
+            <p v-if="!item.loading && !item.windows.length" class="quota-empty">
+              {{ item.error || '当前账号未返回订阅额度' }}
+            </p>
+            <div v-for="(quota, i) in item.windows" :key="i" class="quota-item">
+              <div class="quota-row">
+                <span>{{ quota.label }}</span>
+                <strong :class="{ 'is-low': quota.remaining < 20 }">剩余 {{ formatPercent(quota.remaining) }}%</strong>
+              </div>
+              <div class="quota-bar" role="progressbar" :aria-label="quota.label + '剩余额度'" :aria-valuenow="quota.remaining" :aria-valuemin="0" :aria-valuemax="100">
+                <span class="quota-bar-fill" :class="{ 'is-low': quota.remaining < 20 }" :style="{ width: Math.max(0, Math.min(100, quota.remaining)) + '%' }"></span>
+              </div>
+              <small v-if="quota.resetsAt">{{ formatResetTime(quota.resetsAt) }} 预计恢复</small>
+            </div>
+          </section>
+        </div>
+      </div>
+    </dialog>
+    <section v-if="hasProgressDock && detail && job" class="progress-dock" :class="{ 'is-open': progressOpen }" aria-label="任务进度">
+      <div class="progress-dock-bar">
+        <button
+          type="button"
+          class="progress-dock-main"
+          :aria-expanded="progressOpen"
+          @click="progressOpen = !progressOpen"
+        >
+          <div class="progress-dock-top">
+            <span class="phase-badge" :data-phase="job.phase">{{ labels[job.phase] }}</span>
+            <span v-if="stepStats.total > 0" class="progress-count">{{ stepStats.done }}/{{ stepStats.total }}</span>
+            <span v-if="stepStats.running > 1" class="parallel-badge">并行 {{ stepStats.running }}</span>
+            <span v-if="stepStats.failed > 0" class="fail-badge">失败 {{ stepStats.failed }}</span>
+          </div>
+          <span class="progress-dock-summary">{{ progressSummary }}</span>
+        </button>
+        <div class="progress-dock-actions">
+          <button
+            v-if="!progressOpen && (paused || failedJob)"
+            type="button"
+            class="dock-quick-btn primary"
+            :disabled="!online || deciding"
+            @click.stop="decide('continue')"
+          >继续</button>
+          <button
+            v-else-if="!progressOpen && job.phase === 'acceptance'"
+            type="button"
+            class="dock-quick-btn primary"
+            :disabled="!online || deciding"
+            @click.stop="decide('accept')"
+          >验收</button>
+          <button
+            v-else-if="!progressOpen && (job.phase === 'approval' || job.phase === 'checkpoint')"
+            type="button"
+            class="dock-quick-btn primary"
+            :disabled="!online || deciding"
+            @click.stop="decide('continue')"
+          >同意</button>
+          <button
+            type="button"
+            class="toggle-btn"
+            :aria-expanded="progressOpen"
+            @click="progressOpen = !progressOpen"
+          >
+            {{ progressOpen ? '收起 ▴' : '详情 ▾' }}
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="stepStats.total > 0"
+        class="progress-bar progress-dock-bar-track"
+        role="progressbar"
+        :aria-label="'任务进度 ' + stepStats.done + '/' + stepStats.total"
+        :aria-valuenow="stepStats.done"
+        :aria-valuemin="0"
+        :aria-valuemax="stepStats.total"
+      >
+        <span class="seg-done" :style="{ width: stepStats.pctDone + '%' }"></span>
+        <span class="seg-run" :style="{ width: stepStats.pctRun + '%' }"></span>
+        <span class="seg-fail" :style="{ width: stepStats.pctFail + '%' }"></span>
+      </div>
+
+      <div v-if="progressOpen" class="progress-dock-panel">
+        <div class="progress-panel-meta">
+          <span v-if="detail.stage" class="stage-label">{{ stageLabels[detail.stage] || detail.stage }}</span>
+          <div v-if="stepStats.total > 0" class="progress-stats">
+            <span>总计 {{ stepStats.total }}</span>
+            <span class="stat-done">完成 {{ stepStats.done }}</span>
+            <span v-if="stepStats.running > 0" class="stat-run">运行 {{ stepStats.running }}</span>
+            <span v-if="stepStats.failed > 0" class="stat-fail">失败 {{ stepStats.failed }}</span>
+            <span v-if="stepStats.pending > 0" class="stat-pending">等待 {{ stepStats.pending }}</span>
+          </div>
+        </div>
+
+        <div v-if="running || paused || waitingDecision || failedJob" class="quick-actions">
+          <button v-if="running" type="button" class="action-btn" :disabled="!online || deciding" @click="decide('pause')">暂停</button>
+          <button v-if="paused || failedJob" type="button" class="action-btn primary" :disabled="!online || deciding" @click="decide('continue')">继续</button>
+          <button v-if="job.phase === 'acceptance'" type="button" class="action-btn primary" :disabled="!online || deciding" @click="decide('accept')">验收完成</button>
+          <button v-if="job.phase === 'approval' || job.phase === 'checkpoint'" type="button" class="action-btn primary" :disabled="!online || deciding" @click="decide('continue')">同意继续</button>
+          <button v-if="!finished" type="button" class="action-btn danger" :disabled="!online || deciding" @click="decide('cancel')">取消</button>
+        </div>
+
+        <ul v-if="stepStats.total > 0" class="step-list">
+          <li v-for="(s, i) in detail.steps" :key="i" class="step-item" :data-status="stepStatus(s, i)">
+            <div class="step-top">
+              <span class="step-idx">#{{ i + 1 }}</span>
+              <span class="step-role">{{ detail.roles[s.role] ?? `角色 ${s.role + 1}` }}</span>
+              <span class="step-badge" :data-status="stepStatus(s, i)">{{ stepStatusLabels[stepStatus(s, i)] }}</span>
+            </div>
+            <div class="step-task">{{ s.task }}</div>
+            <div v-if="s.dependsOn?.length" class="step-dep">依赖步骤：{{ s.dependsOn.map(d => '#' + d).join('、') }}</div>
+            <div v-if="s.error" class="step-error" role="alert">{{ s.error }}</div>
+          </li>
+        </ul>
+      </div>
+    </section>
+    <main ref="thread" @scroll="onScroll" @click="progressOpen = false">
       <section v-if="!selected" class="setup">
         <b class="mark">M</b><h1>今天想做什么？</h1>
         <nav>
@@ -538,61 +786,42 @@ onBeforeUnmount(() => {
           </select></label>
         </template>
         <small v-else>{{ project >= 0 ? '将在所选项目目录全自动执行（可修改代码与部署）。' : '按团队配置发起只读任务，审批请回电脑操作。' }}</small>
+        <section v-if="subscriptions.length" class="quota-summary-card">
+          <div class="quota-summary-head">
+            <strong>订阅剩余额度</strong>
+            <div class="quota-summary-actions">
+              <button type="button" class="quota-mini-btn" :disabled="!online || quotaRefreshing" @click="refreshQuota">
+                {{ quotaRefreshing ? '刷新中…' : '刷新' }}
+              </button>
+              <button type="button" class="quota-mini-btn" @click="quotaDialog?.showModal()">详情</button>
+            </div>
+          </div>
+          <small v-if="quotaRefreshing && !activeQuotaItems.length">正在同步电脑端剩余额度…</small>
+          <div v-else-if="activeQuotaItems.length" class="quota-summary-list">
+            <div v-for="item in activeQuotaItems" :key="item.id" class="quota-summary-group">
+              <div class="quota-summary-name">
+                <span>{{ item.name }}</span>
+                <span v-if="item.plan" class="quota-plan-badge">{{ item.plan }}</span>
+              </div>
+              <div v-for="(quota, i) in item.windows" :key="i" class="quota-item compact">
+                <div class="quota-row">
+                  <span>{{ quota.label }}</span>
+                  <strong :class="{ 'is-low': quota.remaining < 20 }">{{ formatPercent(quota.remaining) }}%</strong>
+                </div>
+                <div class="quota-bar">
+                  <span class="quota-bar-fill" :class="{ 'is-low': quota.remaining < 20 }" :style="{ width: Math.max(0, Math.min(100, quota.remaining)) + '%' }"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <small v-else>暂未获取到可用订阅额度，点击「详情」查看原因或刷新。</small>
+        </section>
       </section>
 
       <div v-else-if="!detail" class="loading-state" role="status">正在加载会话…</div>
 
       <template v-else-if="detail && job">
         <div v-if="detail.projectPath" class="project-chip">项目直连 · {{ detail.projectPath }}</div>
-
-        <section v-if="job.chatRole == null && (stepStats.total > 0 || running || paused || waitingDecision || failedJob)" class="progress-card">
-          <div class="progress-head">
-            <div class="progress-title">
-              <span class="phase-badge" :data-phase="job.phase">{{ labels[job.phase] }}</span>
-              <span v-if="detail.stage" class="stage-label">{{ stageLabels[detail.stage] || detail.stage }}</span>
-              <span v-if="stepStats.running > 1" class="parallel-badge">并行 {{ stepStats.running }}</span>
-            </div>
-            <button v-if="stepStats.total > 0" type="button" class="toggle-btn" @click="showSteps = !showSteps">
-              {{ showSteps ? '收起步骤' : '展开步骤' }}
-            </button>
-          </div>
-
-          <template v-if="stepStats.total > 0">
-            <div class="progress-bar" role="progressbar" :aria-valuenow="stepStats.done" :aria-valuemin="0" :aria-valuemax="stepStats.total">
-              <span class="seg-done" :style="{ width: stepStats.pctDone + '%' }"></span>
-              <span class="seg-run" :style="{ width: stepStats.pctRun + '%' }"></span>
-              <span class="seg-fail" :style="{ width: stepStats.pctFail + '%' }"></span>
-            </div>
-            <div class="progress-stats">
-              <span>总计 {{ stepStats.total }}</span>
-              <span class="stat-done">完成 {{ stepStats.done }}</span>
-              <span v-if="stepStats.running > 0" class="stat-run">运行 {{ stepStats.running }}</span>
-              <span v-if="stepStats.failed > 0" class="stat-fail">失败 {{ stepStats.failed }}</span>
-              <span v-if="stepStats.pending > 0" class="stat-pending">等待 {{ stepStats.pending }}</span>
-            </div>
-          </template>
-
-          <div v-if="running || paused || waitingDecision || failedJob" class="quick-actions">
-            <button v-if="running" type="button" class="action-btn" :disabled="!online || deciding" @click="decide('pause')">暂停</button>
-            <button v-if="paused || failedJob" type="button" class="action-btn primary" :disabled="!online || deciding" @click="decide('continue')">继续</button>
-            <button v-if="job.phase === 'acceptance'" type="button" class="action-btn primary" :disabled="!online || deciding" @click="decide('accept')">验收完成</button>
-            <button v-if="job.phase === 'approval' || job.phase === 'checkpoint'" type="button" class="action-btn primary" :disabled="!online || deciding" @click="decide('continue')">同意继续</button>
-            <button v-if="!finished" type="button" class="action-btn danger" :disabled="!online || deciding" @click="decide('cancel')">取消</button>
-          </div>
-
-          <ul v-if="showSteps && stepStats.total > 0" class="step-list">
-            <li v-for="(s, i) in detail.steps" :key="i" class="step-item" :data-status="stepStatus(s, i)">
-              <div class="step-top">
-                <span class="step-idx">#{{ i + 1 }}</span>
-                <span class="step-role">{{ detail.roles[s.role] ?? `角色 ${s.role + 1}` }}</span>
-                <span class="step-badge" :data-status="stepStatus(s, i)">{{ stepStatusLabels[stepStatus(s, i)] }}</span>
-              </div>
-              <div class="step-task">{{ s.task }}</div>
-              <div v-if="s.dependsOn?.length" class="step-dep">依赖步骤：{{ s.dependsOn.map(d => '#' + d).join('、') }}</div>
-              <div v-if="s.error" class="step-error" role="alert">{{ s.error }}</div>
-            </li>
-          </ul>
-        </section>
 
         <div class="bubble me goal-bubble" v-if="job.chatRole == null">
           <div class="bubble-label">任务目标</div>

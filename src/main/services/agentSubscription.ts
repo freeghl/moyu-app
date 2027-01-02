@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import type { AgentModel, AgentSubscription, SubscriptionProvider } from '../../shared/agent'
+import type { MobileSubscriptionQuota } from '../../shared/agentMobile'
 import { codexModels } from '../../shared/agentModels'
 import { resolveAgentCommand, stopCli } from './agentCli'
 
@@ -135,15 +136,80 @@ function query(provider: SubscriptionProvider): Promise<Snapshot> {
   })
 }
 
+export const SUBSCRIPTION_PROVIDERS: ReadonlyArray<{ id: SubscriptionProvider; name: string }> = [
+  { id: 'codex', name: 'Codex' },
+  { id: 'agy', name: 'Antigravity' }
+]
+
 const pending = new Map<SubscriptionProvider, Promise<Snapshot>>()
+const cache = new Map<SubscriptionProvider, { data: AgentSubscription; updatedAt: number }>()
+const listeners = new Set<() => void>()
+
+function emitSubscriptionChange() {
+  listeners.forEach(fn => {
+    try {
+      fn()
+    } catch {
+      // Ignore listener errors
+    }
+  })
+}
+
+export function subscribeSubscriptionChanges(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+export function getCachedSubscriptions(): MobileSubscriptionQuota[] {
+  return SUBSCRIPTION_PROVIDERS.map(({ id, name }) => {
+    const entry = cache.get(id)
+    return {
+      id,
+      name,
+      plan: entry?.data.plan,
+      windows: entry?.data.windows ?? [],
+      error: entry?.data.error,
+      loading: pending.has(id),
+      updatedAt: entry?.updatedAt
+    }
+  })
+}
+
 export function readSnapshot(provider: SubscriptionProvider) {
   const current = pending.get(provider)
   if (current) return current
-  const request = query(provider).finally(() => pending.delete(provider))
+  const request = query(provider)
+    .then(snapshot => {
+      cache.set(provider, { data: snapshot.subscription, updatedAt: Date.now() })
+      return snapshot
+    })
+    .finally(() => {
+      pending.delete(provider)
+      emitSubscriptionChange()
+    })
   pending.set(provider, request)
+  emitSubscriptionChange()
   return request
 }
 
 export async function readSubscription(provider: SubscriptionProvider) {
   return (await readSnapshot(provider)).subscription
+}
+
+function isProviderStale(provider: SubscriptionProvider, now: number, maxAgeMs: number): boolean {
+  const entry = cache.get(provider)
+  if (!entry) return true
+  if (now - entry.updatedAt >= maxAgeMs) return true
+  return entry.data.windows.some(w => w.resetsAt && w.resetsAt > entry.updatedAt && w.resetsAt <= now)
+}
+
+export async function refreshAllSubscriptions(force = false, maxAgeMs = 300_000): Promise<MobileSubscriptionQuota[]> {
+  const now = Date.now()
+  const targets = SUBSCRIPTION_PROVIDERS.filter(({ id }) => force || isProviderStale(id, now, maxAgeMs))
+  if (targets.length) {
+    await Promise.allSettled(targets.map(({ id }) => readSnapshot(id)))
+  }
+  return getCachedSubscriptions()
 }

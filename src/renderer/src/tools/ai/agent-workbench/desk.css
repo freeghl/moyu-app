@@ -207,6 +207,157 @@
     background: var(--accent);
     animation: chat-pulse 1.4s ease-in-out infinite;
   }
+  & .job-sticky-bar {
+    position: sticky;
+    top: -.5rem;
+    z-index: 15;
+    display: grid;
+    gap: .55rem;
+    padding: .75rem .9rem;
+    border-radius: .75rem;
+    border: 1px solid var(--edge);
+    background: color-mix(in srgb, var(--color-bg-surface) 92%, transparent);
+    backdrop-filter: blur(12px);
+    box-shadow: 0 6px 18px rgb(0 0 0 / 16%);
+  }
+  & .job-sticky-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    flex-wrap: wrap;
+  }
+  & .job-sticky-info {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  & .job-sticky-meta {
+    font-size: .8125rem;
+    color: var(--color-text-secondary);
+  }
+  & .job-sticky-pill {
+    font-size: .72rem;
+    font-weight: 600;
+    padding: .12rem .48rem;
+    border-radius: 999px;
+  }
+  & .job-sticky-pill.is-run {
+    background: var(--color-accent-muted);
+    color: var(--color-accent-hover);
+  }
+  & .job-sticky-pill.is-fail {
+    background: color-mix(in srgb, var(--color-danger, #ef6868) 16%, transparent);
+    color: var(--color-danger, #ef6868);
+  }
+  & .job-sticky-toggle {
+    font-size: .76rem;
+    padding: .24rem .6rem;
+    border-radius: .45rem;
+    color: var(--color-text-secondary);
+  }
+  & .job-sticky-current {
+    margin: 0;
+    font-size: .8rem;
+    color: var(--color-text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  & .job-progress-track {
+    display: flex;
+    height: 6px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--edge) 80%, transparent);
+  }
+  & .job-progress-track span {
+    display: block;
+    height: 100%;
+    transition: width .25s ease;
+  }
+  & .job-progress-track .seg-done {
+    background: var(--color-success, #34d399);
+  }
+  & .job-progress-track .seg-run {
+    background: var(--accent);
+    animation: chat-pulse 1.4s ease-in-out infinite;
+  }
+  & .job-progress-track .seg-fail {
+    background: var(--color-danger, #ef6868);
+  }
+  & .job-sticky-steps {
+    list-style: none;
+    margin: 0;
+    padding: .45rem 0 0;
+    border-top: 1px solid color-mix(in srgb, var(--edge) 70%, transparent);
+    display: grid;
+    gap: .35rem;
+    max-height: 13rem;
+    overflow-y: auto;
+  }
+  & .job-sticky-step {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: .45rem;
+    padding: .38rem .55rem;
+    border-radius: .45rem;
+    border: 1px solid var(--edge);
+    border-left: 3px solid var(--edge);
+    background: var(--panel);
+    font-size: .78rem;
+  }
+  & .job-sticky-step[data-status=done] {
+    border-left-color: var(--color-success, #34d399);
+  }
+  & .job-sticky-step[data-status=running] {
+    border-left-color: var(--accent);
+    background: var(--color-accent-subtle);
+  }
+  & .job-sticky-step[data-status=failed] {
+    border-left-color: var(--color-danger, #ef6868);
+    background: color-mix(in srgb, var(--color-danger, #ef6868) 10%, var(--panel));
+  }
+  & .job-step-idx {
+    font-weight: 600;
+    color: var(--color-text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  & .job-step-role {
+    font-weight: 600;
+    color: var(--color-text-primary);
+    white-space: nowrap;
+  }
+  & .job-step-task {
+    color: var(--color-text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  & .job-step-state {
+    font-size: .72rem;
+    font-weight: 600;
+    padding: .1rem .45rem;
+    border-radius: 999px;
+    background: var(--control-bg);
+    color: var(--color-text-secondary);
+    white-space: nowrap;
+  }
+  & .job-step-state[data-status=done] {
+    background: color-mix(in srgb, var(--color-success, #34d399) 16%, transparent);
+    color: var(--color-success, #34d399);
+  }
+  & .job-step-state[data-status=running] {
+    background: var(--color-accent-muted);
+    color: var(--color-accent-hover);
+  }
+  & .job-step-state[data-status=failed] {
+    background: color-mix(in srgb, var(--color-danger, #ef6868) 16%, transparent);
+    color: var(--color-danger, #ef6868);
+  }
   & .job-tabs {
     display: inline-flex;
     flex-wrap: wrap;

@@ -1,4 +1,4 @@
-import type { AgentTurn, Job } from './agent'
+import type { AgentTurn, Job, SubscriptionProvider } from './agent'
 
 export type MobileTunnelProvider = 'none' | 'sakurafrp' | 'ngrok' | 'custom' | 'frp' | 'devtunnel' | 'cloudflare'
 export type MobileTunnelPhase = 'idle' | 'installing' | 'starting' | 'running' | 'error'
@@ -147,11 +147,28 @@ export type MobileJob = Pick<Job, 'id' | 'phase' | 'chatRole' | 'goal' | 'create
   stepsRunning?: number
   stepsFailed?: number
 }
+export interface MobileQuotaWindow {
+  label: string
+  remaining: number
+  resetsAt?: number
+}
+
+export interface MobileSubscriptionQuota {
+  id: SubscriptionProvider
+  name: string
+  plan?: string
+  windows: MobileQuotaWindow[]
+  error?: string
+  loading?: boolean
+  updatedAt?: number
+}
+
 export interface MobileState {
   spaces: MobileSpaceOption[]
   teams: MobileTeamOption[]
   engines: MobileEngineOption[]
   jobs: MobileJob[]
+  subscriptions?: MobileSubscriptionQuota[]
 }
 export interface MobileStep {
   task: string

@@ -32,6 +32,11 @@ import type {
   MobileTunnelProvider
 } from '../../shared/agentMobile'
 import { MobileTunnelService, resolveBinary } from './mobileTunnelService'
+import {
+  getCachedSubscriptions,
+  refreshAllSubscriptions,
+  subscribeSubscriptionChanges
+} from './agentSubscription'
 
 type Workbench = Awaited<ReturnType<typeof openWorkbench>>
 type Settings = Extract<MobileCommand, { action: 'start' }>
@@ -145,6 +150,8 @@ export class MobileServer {
   private powerBlockerId?: number
   private tunnelCheckTimer?: ReturnType<typeof setTimeout>
   private ideaUnsub?: () => void
+  private subscriptionUnsub?: () => void
+  private lastQuotaManualRefresh = 0
   private ideaAiRequests = new Map<string, Set<string>>()
   private readonly tunnel = new MobileTunnelService({
     onStateChange: () => {
@@ -541,6 +548,8 @@ export class MobileServer {
     this.tunnel.stop()
     this.ideaUnsub?.()
     this.ideaUnsub = undefined
+    this.subscriptionUnsub?.()
+    this.subscriptionUnsub = undefined
     for (const reqIds of this.ideaAiRequests.values()) {
       for (const reqId of reqIds) aiClientService.abort(reqId)
     }
@@ -598,7 +607,7 @@ export class MobileServer {
             hostName: hostname(),
             url: publicUrl || this.url,
             urls: this.getActiveUrls(),
-            capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel', 'direct-workspace', 'task-notify']
+            capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel', 'direct-workspace', 'task-notify', 'quota-sync']
           }))
           return
         }
@@ -677,10 +686,17 @@ export class MobileServer {
     this.ideaUnsub = ideaStore.subscribe((items) => {
       void this.broadcastIdeas(items)
     })
+    this.subscriptionUnsub?.()
+    this.subscriptionUnsub = subscribeSubscriptionChanges(() => {
+      this.changed()
+    })
+    void refreshAllSubscriptions(false)
     this.heartbeat = setInterval(() => {
       const now = Date.now()
+      let hasActiveDevice = false
       ws.clients.forEach(socket => {
         if (socket.readyState !== WebSocket.OPEN) return
+        hasActiveDevice = true
         let health = this.socketHealth.get(socket)
         if (!health) {
           health = { missedPongs: 0, lastActivity: now }
@@ -704,6 +720,9 @@ export class MobileServer {
           socket.terminate()
         }
       })
+      if (hasActiveDevice) {
+        void refreshAllSubscriptions(false)
+      }
     }, HEARTBEAT_INTERVAL_MS)
   }
 
@@ -789,6 +808,7 @@ export class MobileServer {
               }
               this.saveStore()
               this.sync(device, true)
+              void refreshAllSubscriptions(false)
               return
             }
             if (Date.now() < this.expires && (this.pair || this.pairCode)) {
@@ -823,6 +843,7 @@ export class MobileServer {
           }
           this.saveStore()
           this.sync(device, true)
+          void refreshAllSubscriptions(false)
           return
         }
         if (socket.readyState !== WebSocket.OPEN || !device.token || device.socket !== socket ||
@@ -866,6 +887,14 @@ export class MobileServer {
           void this.startIdeaAi(device, msg)
         } else if (msg.type === 'idea:ai:abort') {
           this.abortIdeaAi(device, msg)
+        } else if (msg.type === 'quota:refresh') {
+          const now = Date.now()
+          if (now - this.lastQuotaManualRefresh < 3000) {
+            this.sync(device)
+          } else {
+            this.lastQuotaManualRefresh = now
+            void refreshAllSubscriptions(true)
+          }
         }
       } catch (e) {
         send(socket, { type: 'error', text: e instanceof Error ? e.message : '操作失败' })
@@ -975,7 +1004,8 @@ export class MobileServer {
           stepsRunning,
           stepsFailed
         }
-      })
+      }),
+      subscriptions: getCachedSubscriptions()
     }
     const job = allowed.find(j => j.id === device.job)
     const activeSet = new Set(job?.activeSteps ?? [])
@@ -1014,7 +1044,7 @@ export class MobileServer {
       hostName: hostname(),
       urls: this.getActiveUrls(),
       deviceId: device.id,
-      capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel', 'direct-workspace', 'task-notify'],
+      capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel', 'direct-workspace', 'task-notify', 'quota-sync'],
       state,
       detail,
       token: authenticate ? device.token : undefined
