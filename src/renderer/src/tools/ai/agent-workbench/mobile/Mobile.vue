@@ -3,18 +3,49 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { MobileDecide, MobileDecideAction, MobileDetail, MobileJob, MobileSend, MobileState, MobileStep, MobileSubscriptionQuota } from '../../../../../../shared/agentMobile'
 import { labels } from '../labels'
 
+const MOBILE_PREFS_KEY = 'mobile-chat-prefs-v1'
+interface MobilePrefs {
+  space?: string
+  project?: number
+  team?: string
+  role?: number
+  engine?: string
+  task?: boolean
+}
+function loadMobilePrefs(): MobilePrefs {
+  try {
+    const raw = localStorage.getItem(MOBILE_PREFS_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? (parsed as MobilePrefs) : {}
+  } catch {
+    return {}
+  }
+}
+function saveMobilePrefs(prefs: MobilePrefs) {
+  try {
+    localStorage.setItem(MOBILE_PREFS_KEY, JSON.stringify(prefs))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const savedPrefs = loadMobilePrefs()
+const hasSavedProject = typeof savedPrefs.project === 'number'
+let prefsHydrated = false
+
 const state = ref<MobileState>()
 const detail = ref<MobileDetail>()
 const online = ref(false)
 const notice = ref('正在连接电脑…')
 const error = ref('')
-const space = ref('')
-const project = ref(-1)
+const space = ref(typeof savedPrefs.space === 'string' ? savedPrefs.space : '')
+const project = ref(hasSavedProject ? savedPrefs.project! : -1)
 const selected = ref('')
-const team = ref('')
-const role = ref(0)
-const engine = ref('')
-const task = ref(false)
+const team = ref(typeof savedPrefs.team === 'string' ? savedPrefs.team : '')
+const role = ref(typeof savedPrefs.role === 'number' && savedPrefs.role >= 0 ? savedPrefs.role : 0)
+const engine = ref(typeof savedPrefs.engine === 'string' ? savedPrefs.engine : '')
+const task = ref(Boolean(savedPrefs.task))
 const drafts = ref<Record<string, string>>({})
 const draftKey = computed(() => selected.value || space.value + (task.value ? ':task' : ':chat'))
 const message = computed({
@@ -53,7 +84,6 @@ const nowTs = ref(Date.now())
 let nowTimer: number | undefined
 const subscriptions = computed<MobileSubscriptionQuota[]>(() => state.value?.subscriptions ?? [])
 const quotaRefreshing = computed(() => subscriptions.value.some(s => s.loading))
-const activeQuotaItems = computed(() => subscriptions.value.filter(s => s.windows.length > 0))
 const lowestQuota = computed<number | null>(() => {
   let min: number | null = null
   for (const item of subscriptions.value) {
@@ -356,6 +386,13 @@ function onScroll() {
   pinned.value = thread.value.scrollHeight - thread.value.clientHeight - thread.value.scrollTop < 96
 }
 function onViewportResize() {
+  const viewport = window.visualViewport
+  const style = document.documentElement.style
+  if (viewport?.scale === 1) {
+    style.setProperty('--mobile-visible-height', viewport.height + 'px')
+  } else {
+    style.removeProperty('--mobile-visible-height')
+  }
   if (pinned.value) bottom()
 }
 function ensureConnected() {
@@ -451,7 +488,13 @@ function select(id = '') {
   drawer.value?.close()
   selected.value = id
   const target = historyList.value.find(j => j.id === id)
-  role.value = target?.chatRole ?? 0
+  if (id) {
+    role.value = target?.chatRole ?? 0
+  } else {
+    const savedRole = loadMobilePrefs().role
+    const nextRole = typeof savedRole === 'number' && savedRole >= 0 ? savedRole : role.value
+    role.value = nextRole < (roster.value?.roles.length ?? 0) ? nextRole : 0
+  }
   detail.value = undefined
   error.value = ''
   progressOpen.value = false
@@ -513,13 +556,38 @@ function connect() {
       }
       nowTs.value = Date.now()
       state.value = msg.state
-      if (!msg.state.spaces.some((s: { id: string }) => s.id === space.value)) {
+      const spaceExists = msg.state.spaces.some((s: { id: string }) => s.id === space.value)
+      if (!spaceExists) {
         space.value = msg.state.spaces[0]?.id ?? ''
         syncDefaultProject()
-      } else if (project.value >= (msg.state.spaces.find((s: { id: string }) => s.id === space.value)?.projects?.length ?? 0)) {
-        syncDefaultProject()
+      } else {
+        const spaceProjectsLen = msg.state.spaces.find((s: { id: string }) => s.id === space.value)?.projects?.length ?? 0
+        if ((!prefsHydrated && !hasSavedProject) || project.value < -1 || project.value >= spaceProjectsLen) {
+          syncDefaultProject()
+        }
       }
-      if (!roster.value) team.value = msg.state.teams[0]?.id ?? ''
+      if (!roster.value) {
+        team.value = msg.state.teams[0]?.id ?? ''
+      }
+      if (!selected.value) {
+        const roleCount = roster.value?.roles.length ?? 0
+        if (role.value < 0 || role.value >= roleCount) role.value = 0
+      }
+      if (engine.value) {
+        const matchedEngine = msg.state.engines.find((e: { id: string; cli?: boolean }) => e.id === engine.value)
+        if (!matchedEngine || (project.value >= 0 && matchedEngine.cli === false)) {
+          engine.value = ''
+        }
+      }
+      prefsHydrated = true
+      saveMobilePrefs({
+        space: space.value,
+        project: project.value,
+        team: team.value,
+        role: selected.value ? (savedPrefs.role ?? 0) : role.value,
+        engine: engine.value,
+        task: task.value
+      })
       detail.value = msg.detail?.id === selected.value ? msg.detail : undefined
       if (selected.value && !job.value) select()
       else if (reconnect && selected.value) ws.send(JSON.stringify({ type: 'watch', job: selected.value }))
@@ -649,6 +717,23 @@ function openNotifiedJob(item: MobileNotifyItem) {
 }
 
 watch(team, () => { if (!selected.value) role.value = 0 })
+watch(project, value => {
+  if (value >= 0 && engine.value) {
+    const matched = state.value?.engines.find(e => e.id === engine.value)
+    if (matched && matched.cli === false) engine.value = ''
+  }
+})
+watch([space, project, team, role, engine, task], () => {
+  if (!prefsHydrated) return
+  saveMobilePrefs({
+    space: space.value,
+    project: project.value,
+    team: team.value,
+    role: selected.value ? loadMobilePrefs().role : role.value,
+    engine: engine.value,
+    task: task.value
+  })
+})
 function submit() {
   if (!online.value || sending.value || !message.value.trim() || socket?.readyState !== WebSocket.OPEN) return
   const request: MobileSend = {
@@ -677,6 +762,7 @@ onMounted(() => {
   window.addEventListener('pageshow', ensureConnected)
   window.addEventListener('focus', ensureConnected)
   window.addEventListener('online', ensureConnected)
+  onViewportResize()
   window.visualViewport?.addEventListener('resize', onViewportResize)
   nowTimer = window.setInterval(() => {
     nowTs.value = Date.now()
@@ -692,6 +778,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', ensureConnected)
   window.removeEventListener('online', ensureConnected)
   window.visualViewport?.removeEventListener('resize', onViewportResize)
+  document.documentElement.style.removeProperty('--mobile-visible-height')
   window.clearInterval(nowTimer)
   window.clearTimeout(retry)
   window.clearTimeout(toastNotifyTimer)
@@ -943,36 +1030,6 @@ onBeforeUnmount(() => {
           </select></label>
         </template>
         <small v-else>{{ project >= 0 ? '将在所选项目目录全自动执行（可修改代码与部署）。' : '按团队配置发起只读任务，审批请回电脑操作。' }}</small>
-        <section v-if="subscriptions.length" class="quota-summary-card">
-          <div class="quota-summary-head">
-            <strong>订阅剩余额度</strong>
-            <div class="quota-summary-actions">
-              <button type="button" class="quota-mini-btn" :disabled="!online || quotaRefreshing" @click="refreshQuota">
-                {{ quotaRefreshing ? '刷新中…' : '刷新' }}
-              </button>
-              <button type="button" class="quota-mini-btn" @click="quotaDialog?.showModal()">详情</button>
-            </div>
-          </div>
-          <small v-if="quotaRefreshing && !activeQuotaItems.length">正在同步电脑端剩余额度…</small>
-          <div v-else-if="activeQuotaItems.length" class="quota-summary-list">
-            <div v-for="item in activeQuotaItems" :key="item.id" class="quota-summary-group">
-              <div class="quota-summary-name">
-                <span>{{ item.name }}</span>
-                <span v-if="item.plan" class="quota-plan-badge">{{ item.plan }}</span>
-              </div>
-              <div v-for="(quota, i) in item.windows" :key="i" class="quota-item compact">
-                <div class="quota-row">
-                  <span>{{ quota.label }}</span>
-                  <strong :class="{ 'is-low': quota.remaining < 20 }">{{ formatPercent(quota.remaining) }}%</strong>
-                </div>
-                <div class="quota-bar">
-                  <span class="quota-bar-fill" :class="{ 'is-low': quota.remaining < 20 }" :style="{ width: Math.max(0, Math.min(100, quota.remaining)) + '%' }"></span>
-                </div>
-              </div>
-            </div>
-          </div>
-          <small v-else>暂未获取到可用订阅额度，点击「详情」查看原因或刷新。</small>
-        </section>
       </section>
 
       <div v-else-if="!detail" class="loading-state" role="status">正在加载会话…</div>

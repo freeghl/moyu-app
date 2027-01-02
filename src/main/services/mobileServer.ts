@@ -118,7 +118,7 @@ const isLoopbackAddress = (addr: string | undefined) =>
   addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
 
 const page = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Agent 工作台</title><link rel="stylesheet" href="/mobile.css"></head>
 <body><div id="app"></div><script type="module" src="/mobile.js"></script></body></html>`
 
