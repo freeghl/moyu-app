@@ -7,9 +7,38 @@ const props = defineProps<{
   date: string
 }>()
 
+const TIME_COACH_AI_PROFILE_KEY = 'moyu_time_coach_ai_profile_v1'
+function loadSavedProfileId(): string {
+  try {
+    return localStorage.getItem(TIME_COACH_AI_PROFILE_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
 const { profiles, defaultProfile, isConfigured, loading: aiLoading, error: aiError, askStream, stop, openConfig } = useAi()
 
-const selectedProfileId = ref<string>('')
+const selectedProfileId = ref<string>(loadSavedProfileId())
+
+watch(selectedProfileId, (id) => {
+  try {
+    if (id) localStorage.setItem(TIME_COACH_AI_PROFILE_KEY, id)
+    else localStorage.removeItem(TIME_COACH_AI_PROFILE_KEY)
+  } catch {
+    // ignore storage errors
+  }
+})
+
+watch(
+  profiles,
+  (list) => {
+    if (!selectedProfileId.value || !list.length) return
+    if (!list.some((item) => item.id === selectedProfileId.value)) {
+      selectedProfileId.value = ''
+    }
+  },
+  { immediate: true }
+)
 const note = ref<TimeCoachDailyNote>({ date: props.date, updatedAt: 0 })
 const digestPreview = ref('')
 const showDigest = ref(false)

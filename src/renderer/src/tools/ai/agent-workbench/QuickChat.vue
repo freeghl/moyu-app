@@ -44,8 +44,39 @@ const chatEngine = ref(savedChat?.engine && props.engines.some(e => e.id === sav
 const directProject = ref(props.space.projects.length && savedChat?.direct !== false ? 0 : -1)
 const inputId = useId()
 const formRef = ref<HTMLFormElement | null>(null)
+let userEditedEngine = false
 
 const chatRoster = computed(() => props.teams.find(t => t.id === chatTeam.value) ?? props.teams[0])
+function buildQuickChatPrefs(): NonNullable<AgentDefaults['quickChat']> {
+  return {
+    team: chatRoster.value?.id,
+    role: chatRole.value,
+    engine: chatEngine.value,
+    difficulty: difficulty.value,
+    direct: directProject.value >= 0
+  }
+}
+function persistQuickChat() {
+  const next = buildQuickChatPrefs()
+  const prev = props.defaults.quickChat
+  if (
+    prev &&
+    prev.team === next.team &&
+    prev.role === next.role &&
+    (prev.engine ?? '') === (next.engine ?? '') &&
+    prev.difficulty === next.difficulty &&
+    prev.direct === next.direct
+  ) {
+    return
+  }
+  emit('save-quick-chat', next)
+}
+watch(() => props.engines, (list) => {
+  const savedEngine = props.defaults.quickChat?.engine
+  if (!userEditedEngine && !chatEngine.value && savedEngine && list.some(e => e.id === savedEngine && e.available)) {
+    chatEngine.value = savedEngine
+  }
+})
 watch(() => [props.space.id, props.space.projects.length], ([, len], [oldId]) => {
   if (!len) {
     directProject.value = -1
@@ -63,6 +94,9 @@ watch(() => chatRoster.value?.id, () => {
 })
 watch(chatRole, () => {
   if (chatEngine.value && !props.engines.some(e => e.id === chatEngine.value && e.available)) chatEngine.value = ''
+})
+watch([chatTeam, chatRole, chatEngine, difficulty, directProject], () => {
+  persistQuickChat()
 })
 
 const level = computed(() => difficulty.value === 'auto'
@@ -164,7 +198,7 @@ function submit() {
           <label>角色<select v-model="chatRole" required>
             <option v-for="(r, i) in chatRoster?.roles" :key="i" :value="i">{{ r.name }}</option>
           </select></label>
-          <label>本次对话使用的 Agent<select v-model="chatEngine">
+          <label>本次对话使用的 Agent<select v-model="chatEngine" @change="userEditedEngine = true">
             <option value="">角色默认 · {{ engines.find(e => e.id === chatRoster?.roles[chatRole]?.engine)?.name }}</option>
             <option v-for="e in engines" :key="e.id" :value="e.id" :disabled="!e.available || (directProject >= 0 && !e.cli)">{{ e.name }}{{ directProject >= 0 && !e.cli ? '（仅纯对话）' : '' }}</option>
           </select></label>
