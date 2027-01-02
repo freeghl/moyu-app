@@ -80,6 +80,10 @@ export function stopCli(child: ChildProcess) {
 interface CliStreamState {
   lastSnapshot: string
   itemSnapshots: Map<string, string>
+  sawStreamDelta: boolean
+  streamedText: string
+  needSeparator: boolean
+  agyStepIndex?: number
 }
 
 function extractTextFromContent(content: unknown): string {
@@ -90,6 +94,7 @@ function extractTextFromContent(content: unknown): string {
         if (typeof block === 'string') return block
         if (block && typeof block === 'object') {
           const item = block as Record<string, unknown>
+          if (item.type === 'thinking' || item.type === 'tool_use' || item.type === 'tool_result') return ''
           if (typeof item.text === 'string') return item.text
           if (typeof item.content === 'string') return item.content
         }
@@ -106,6 +111,19 @@ function diffSnapshot(prev: string, next: string): string {
   return next
 }
 
+function parseJsonLine(line: string): Record<string, unknown> | undefined {
+  const trimmed = line.trim()
+  if (!trimmed || !trimmed.startsWith('{')) return undefined
+  try {
+    const parsed = JSON.parse(trimmed)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function extractStreamDelta(config: AgentEngine, line: string, state: CliStreamState): string {
   const trimmed = line.trim()
   if (!trimmed || !trimmed.startsWith('{')) return ''
@@ -113,7 +131,64 @@ function extractStreamDelta(config: AgentEngine, line: string, state: CliStreamS
     if (config.id === 'opencode' && config.field) {
       return extract(trimmed, config.field, true)
     }
-    const event = JSON.parse(trimmed) as Record<string, unknown>
+    const event = parseJsonLine(trimmed)
+    if (!event) return ''
+    if (config.id === 'claude' || config.id === 'workbuddy') {
+      const type = typeof event.type === 'string' ? event.type : ''
+      if (type === 'stream_event' && event.event && typeof event.event === 'object') {
+        const inner = event.event as Record<string, unknown>
+        const innerType = typeof inner.type === 'string' ? inner.type : ''
+        if (innerType === 'content_block_start') {
+          const block = inner.content_block as Record<string, unknown> | undefined
+          if (block?.type === 'text' && state.needSeparator && state.streamedText && !state.streamedText.endsWith('\n')) {
+            state.needSeparator = false
+            state.streamedText += '\n'
+            return '\n'
+          }
+          return ''
+        }
+        if (innerType === 'content_block_delta' && inner.delta && typeof inner.delta === 'object') {
+          const delta = inner.delta as Record<string, unknown>
+          if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text) {
+            state.sawStreamDelta = true
+            state.needSeparator = false
+            state.streamedText += delta.text
+            return delta.text
+          }
+          return ''
+        }
+        if ((innerType === 'content_block_stop' || innerType === 'message_stop') && state.streamedText) {
+          state.needSeparator = true
+        }
+        return ''
+      }
+      if (type === 'assistant' && !state.sawStreamDelta) {
+        const msg = event.message as Record<string, unknown> | undefined
+        const text = extractTextFromContent(msg?.content ?? event.content)
+        if (!text) return ''
+        const delta = diffSnapshot(state.lastSnapshot, text)
+        state.lastSnapshot = text
+        if (delta) state.streamedText += delta
+        return delta
+      }
+      return ''
+    }
+    if (config.id === 'gemini') {
+      if (event.type === 'message' && event.role === 'assistant') {
+        const text = typeof event.content === 'string' ? event.content : extractTextFromContent(event.content)
+        if (!text) return ''
+        if (event.delta === true) {
+          state.sawStreamDelta = true
+          state.streamedText += text
+          return text
+        }
+        const delta = diffSnapshot(state.lastSnapshot, text)
+        state.lastSnapshot = text
+        if (delta) state.streamedText += delta
+        return delta
+      }
+      return ''
+    }
     if (config.id === 'codex') {
       const type = typeof event.type === 'string' ? event.type : ''
       if ((type === 'response.output_text.delta' || type === 'agent_message_delta') && typeof event.delta === 'string') {
@@ -136,13 +211,31 @@ function extractStreamDelta(config: AgentEngine, line: string, state: CliStreamS
     if (config.input === 'agy') {
       const kind = typeof event.event === 'string' ? event.event : (typeof event.type === 'string' ? event.type : '')
       if (kind === 'result') return ''
+      if (kind === 'step_update' && event.step_update && typeof event.step_update === 'object') {
+        const step = event.step_update as Record<string, unknown>
+        if (step.step_type === 'agent_response' && typeof step.text_delta === 'string' && step.text_delta) {
+          const stepIndex = typeof step.step_index === 'number' ? step.step_index : undefined
+          const prefix =
+            stepIndex != null && state.agyStepIndex != null && stepIndex !== state.agyStepIndex &&
+            state.streamedText && !state.streamedText.endsWith('\n')
+              ? '\n'
+              : ''
+          if (stepIndex != null) state.agyStepIndex = stepIndex
+          state.sawStreamDelta = true
+          state.streamedText += prefix + step.text_delta
+          return prefix + step.text_delta
+        }
+        return ''
+      }
       if (kind === 'delta' || kind === 'text' || kind === 'content_block_delta') {
         const delta = event.delta
-        if (typeof delta === 'string') return delta
+        if (typeof delta === 'string') { state.streamedText += delta; return delta }
         if (delta && typeof delta === 'object' && typeof (delta as Record<string, unknown>).text === 'string') {
-          return (delta as Record<string, unknown>).text as string
+          const text = (delta as Record<string, unknown>).text as string
+          state.streamedText += text
+          return text
         }
-        if (typeof event.text === 'string') return event.text
+        if (typeof event.text === 'string') { state.streamedText += event.text; return event.text }
       }
       if (kind === 'assistant' || kind === 'message' || kind === 'model') {
         const msg = event.message as Record<string, unknown> | undefined
@@ -150,6 +243,7 @@ function extractStreamDelta(config: AgentEngine, line: string, state: CliStreamS
         if (!text) return ''
         const delta = diffSnapshot(state.lastSnapshot, text)
         state.lastSnapshot = text
+        if (delta) state.streamedText += delta
         return delta
       }
       return ''
@@ -169,9 +263,16 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
   const output = join(temp, 'result.txt')
   const args = prefix.concat(expandArgs(config.args, prompt, cwd, output))
   const isStructuredCli = config.input === 'agy' || ['claude', 'gemini', 'codex', 'workbuddy', 'opencode'].includes(config.id)
-  const parseJsonlStream = config.input === 'agy' || config.id === 'codex' || config.id === 'opencode'
+  const parseJsonlStream = isStructuredCli && (config.output === 'stream' || config.id === 'codex')
   try {
     signal.throwIfAborted()
+    const streamState: CliStreamState = {
+      lastSnapshot: '',
+      itemSnapshots: new Map(),
+      sawStreamDelta: false,
+      streamedText: '',
+      needSeparator: false
+    }
     const { raw, err } = await new Promise<{ raw: string; err: string }>((resolve, reject) => {
       const child = spawn(exe, args, { env, cwd, windowsHide: true, shell: false })
       let out = ''
@@ -182,7 +283,6 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
       let settled = false
       let exitTimer: ReturnType<typeof setTimeout> | undefined
       let abortTimer: ReturnType<typeof setTimeout> | undefined
-      const streamState: CliStreamState = { lastSnapshot: '', itemSnapshots: new Map() }
       const settle = (code: number | null) => {
         if (settled) return
         settled = true
@@ -192,6 +292,12 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
         child.stdout.destroy()
         child.stderr.destroy()
         child.stdin.destroy()
+        if (parseJsonlStream && parsedCursor < out.length) {
+          const tail = out.slice(parsedCursor)
+          parsedCursor = out.length
+          const delta = extractStreamDelta(config, tail, streamState)
+          if (delta) emit(delta)
+        }
         if (config.output === 'stream' || config.args.includes('--json') && config.output === 'text') {
           for (const line of out.slice(observed).split(/\r?\n/)) observe?.(line)
         } else if (config.output === 'json') observe?.(out)
@@ -265,20 +371,82 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
     if (config.output === 'stream') {
       if (config.input === 'agy') {
         for (const line of raw.split(/\r?\n/)) {
-          if (!line.trim()) continue
-          const event = JSON.parse(line)
-          if (event.event !== 'result') continue
-          if (event.result?.status !== 'SUCCESS') {
-            const reason = typeof event.result?.error === 'string' ? event.result.error : event.result?.error?.message
+          const event = parseJsonLine(line)
+          if (!event || event.event !== 'result') continue
+          const result = event.result as Record<string, unknown> | undefined
+          if (result?.status !== 'SUCCESS') {
+            const errorObj = result?.error as Record<string, unknown> | string | undefined
+            const reason = typeof errorObj === 'string' ? errorObj : (typeof errorObj?.message === 'string' ? errorObj.message : '')
             throw Error(reason || detail || 'Antigravity 执行失败')
           }
-          const text = extract(line, config.field, true)
+          const text = extract(line.trim(), config.field, true) || streamState.streamedText
           if (!text.trim() && detail) throw Error(config.name + ' 未返回结果：' + detail)
           return text
         }
+        if (streamState.streamedText.trim()) return streamState.streamedText
         throw Error(detail ? config.name + ' 未返回最终结果：' + detail : 'Antigravity 未返回最终结果')
       }
-      const text = raw.split(/\r?\n/).filter(s => s.trim()).map(s => extract(s, config.field, true)).join('')
+      if (config.id === 'claude' || config.id === 'workbuddy') {
+        let finalResult = ''
+        let assistantFallback = ''
+        for (const line of raw.split(/\r?\n/)) {
+          const event = parseJsonLine(line)
+          if (!event) continue
+          if (event.type === 'result') {
+            if (event.is_error === true) {
+              const reason = typeof event.result === 'string' && event.result.trim() ? event.result.trim() : ''
+              throw Error(reason || detail || config.name + ' 执行失败')
+            }
+            if (typeof event.result === 'string') finalResult = event.result
+          } else if (event.type === 'assistant') {
+            const msg = event.message as Record<string, unknown> | undefined
+            const text = extractTextFromContent(msg?.content ?? event.content)
+            if (text) assistantFallback = text
+          }
+        }
+        const text = finalResult.trim() ? finalResult : (streamState.streamedText.trim() ? streamState.streamedText : assistantFallback)
+        if (!text.trim() && detail) throw Error(config.name + ' 未返回结果：' + detail)
+        return text
+      }
+      if (config.id === 'gemini') {
+        let messageText = ''
+        let lastSnapshot = ''
+        let responseFallback = ''
+        let errorMessage = ''
+        for (const line of raw.split(/\r?\n/)) {
+          const event = parseJsonLine(line)
+          if (!event) continue
+          if (event.type === 'message' && event.role === 'assistant') {
+            const chunk = typeof event.content === 'string' ? event.content : extractTextFromContent(event.content)
+            if (!chunk) continue
+            if (event.delta === true) messageText += chunk
+            else {
+              messageText += diffSnapshot(lastSnapshot, chunk)
+              lastSnapshot = chunk
+            }
+          } else if (event.type === 'result') {
+            if (event.status === 'error') {
+              const errObj = event.error as Record<string, unknown> | string | undefined
+              const msg = typeof errObj === 'string' ? errObj : (typeof errObj?.message === 'string' ? errObj.message : '')
+              throw Error(msg || detail || 'Gemini CLI 执行失败')
+            }
+            if (typeof event.response === 'string') responseFallback = event.response
+          } else if (event.type === 'error') {
+            const msg = typeof event.message === 'string'
+              ? event.message
+              : (typeof (event.error as Record<string, unknown> | undefined)?.message === 'string'
+                ? (event.error as Record<string, unknown>).message as string
+                : '')
+            if (msg) errorMessage = msg
+          }
+        }
+        const text = messageText.trim() ? messageText : (streamState.streamedText.trim() ? streamState.streamedText : responseFallback)
+        if (!text.trim() && (errorMessage || detail)) throw Error(config.name + ' 未返回结果：' + (errorMessage || detail))
+        return text
+      }
+      const text = raw.split(/\r?\n/).filter(s => s.trim().startsWith('{')).map(s => {
+        try { return extract(s.trim(), config.field, true) } catch { return '' }
+      }).join('')
       if (!text.trim() && detail) throw Error(config.name + ' 未返回结果：' + detail)
       return text
     }

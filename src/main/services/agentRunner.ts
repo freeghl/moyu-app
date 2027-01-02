@@ -29,7 +29,7 @@ export function engineById(id: string, engines: AgentEngine[]): AgentEngine {
 
 export async function runAgent(config: AgentEngine, prompt: string, signal: AbortSignal,
   emit: (text: string) => void, project?: string, observe?: (data: unknown) => void, activity?: () => void,
-  choice?: ModelChoice, thread?: string, images: AgentImage[] = [], mobileStream = false) {
+  choice?: ModelChoice, thread?: string, images: AgentImage[] = [], _mobileStream = false) {
   signal.throwIfAborted()
   const uploadRootPath = join(app.getPath('userData'), 'mobile-uploads')
   const imageFiles = images.map(image => {
@@ -58,9 +58,10 @@ export async function runAgent(config: AgentEngine, prompt: string, signal: Abor
   }
   if (config.kind === 'cli') {
     if (project && realpathSync.native(project) !== project) throw Error('项目路径已发生变化')
-    const direct = project && templates.some(t => t.id === config.id)
+    const builtin = templates.some(t => t.id === config.id)
+    const direct = project && builtin
     const args = withModel(config.id, direct ? projectArgs(config.id) : [...config.args], choice)
-    if (mobileStream && project && config.id === 'codex') {
+    if (builtin && config.id === 'codex') {
       return streamDirectCodex(config, project, prompt, signal, emitChunk, observe, activity, choice, thread, imageFiles)
     }
     // Keep sandbox and tool restrictions on the parent exec command.

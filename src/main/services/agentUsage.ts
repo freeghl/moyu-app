@@ -16,22 +16,34 @@ export function recordUsage(call: Usage, payload: unknown) {
     event?: string; result?: { usage?: Counters }
     type?: string; usage?: Counters; message?: { usage?: Counters }
     part?: { tokens?: Counters & { cache?: Counters } }
-    stats?: { models?: Record<string, { tokens?: Counters }> }
+    stats?: Counters & { models?: Record<string, { tokens?: Counters } & Counters> }
   }
-  const models = event.stats?.models
-  if (models && typeof models === 'object') {
-    const tokens = Object.values(models).map(m => m?.tokens)
-    const sum = (key: string) => tokens.length && tokens.every(t => count(t?.[key]) != null)
-      ? tokens.reduce((n,t) => n + Number(t?.[key]), 0) : undefined
-    const input = sum('input') ?? sum('prompt')
-    const total = sum('total')
-    const output = total != null && input != null ? count(total - input) : sum('candidates')
-    if (input != null || total != null || output != null) {
-      call.input = input
-      call.output = output
-      call.total = total ?? (input != null && output != null ? input + output : undefined)
+  const stats = event.stats
+  if (stats && typeof stats === 'object') {
+    const directInput = count(stats.input_tokens ?? stats.input)
+    const directOutput = count(stats.output_tokens)
+    const directTotal = count(stats.total_tokens)
+    if (directInput != null || directOutput != null || directTotal != null) {
+      call.input = directInput
+      call.output = directOutput
+      call.total = directTotal ?? (directInput != null && directOutput != null ? directInput + directOutput : undefined)
+      return
     }
-    return
+    const models = stats.models
+    if (models && typeof models === 'object') {
+      const tokens = Object.values(models).map(m => m?.tokens ?? m)
+      const sum = (key: string) => tokens.length && tokens.every(t => count(t?.[key]) != null)
+        ? tokens.reduce((n, t) => n + Number(t?.[key]), 0) : undefined
+      const input = sum('input_tokens') ?? sum('input') ?? sum('prompt')
+      const total = sum('total_tokens') ?? sum('total')
+      const output = sum('output_tokens') ?? (total != null && input != null ? count(total - input) : sum('candidates'))
+      if (input != null || total != null || output != null) {
+        call.input = input
+        call.output = output
+        call.total = total ?? (input != null && output != null ? input + output : undefined)
+      }
+      return
+    }
   }
   const step = event.type === 'step_finish' ? event.part?.tokens : undefined
   const usage = step ?? event.usage ?? event.message?.usage ?? (event.event === 'result' ? event.result?.usage : undefined)
