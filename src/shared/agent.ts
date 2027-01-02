@@ -241,7 +241,7 @@ export interface AgentTurn {
 }
 
 export interface Job extends Mission {
-  pendingChats?: { role: number; text: string }[]
+  pendingChats?: { role: number; text: string; images?: AgentImage[] }[]
   groups?: TeamGroup[]
   dispatch?: (Step & { workers?: Step[] })[]
   turns?: AgentTurn[]

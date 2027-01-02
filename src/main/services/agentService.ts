@@ -535,7 +535,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
         active.delete(job.id)
         const next = job.pendingChats?.shift()
         if (next) {
-          beginChat(job, next.role, next.text)
+          beginChat(job, next.role, next.text, undefined, next.images)
           return
         }
         persist()
@@ -836,7 +836,7 @@ export async function openWorkbench(notify: (state: AgentState) => void,
       if (running(job)) {
         const queue = job.pendingChats ??= []
         if (queue.length >= 20) throw Error('排队消息已满，请等待回复')
-        queue.push({ role, text: note.trim() })
+        queue.push({ role, text: note.trim(), ...(images?.length ? { images } : {}) })
         persist()
       } else {
         const previous: Job['phase'] = job.chatRole != null && (job.phase === 'done' || job.phase === 'cancelled')

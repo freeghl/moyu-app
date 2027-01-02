@@ -47,6 +47,7 @@ const project = ref(hasSavedProject ? savedPrefs.project! : -1)
 const selected = ref('')
 const team = ref(typeof savedPrefs.team === 'string' ? savedPrefs.team : '')
 const role = ref(typeof savedPrefs.role === 'number' && savedPrefs.role >= 0 ? savedPrefs.role : 0)
+const roleManuallyPicked = ref(false)
 const engine = ref(typeof savedPrefs.engine === 'string' ? savedPrefs.engine : '')
 const task = ref(Boolean(savedPrefs.task))
 const setupChoices = ref<Record<string, ModelChoice | null>>(
@@ -64,6 +65,7 @@ interface PendingUpload {
   name: string
   size: number
   mime: string
+  file: File
   previewUrl?: string
   status: 'uploading' | 'ready' | 'error'
   error?: string
@@ -71,6 +73,22 @@ interface PendingUpload {
 }
 const MAX_ATTACHMENTS = 5
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+const IMAGE_EXT_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  avif: 'image/avif'
+}
+function inferFileMime(file: File): string {
+  if (file.type && file.type !== 'application/octet-stream') return file.type
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
+  return IMAGE_EXT_MIME[ext] || file.type || 'application/octet-stream'
+}
 const fileInput = ref<HTMLInputElement>()
 const pendingUploadsMap = ref<Record<string, PendingUpload[]>>({})
 const currentUploads = computed(() => pendingUploadsMap.value[draftKey.value] ?? [])
@@ -113,6 +131,17 @@ function removeUpload(localId: string) {
   else delete pendingUploadsMap.value[key]
 }
 
+function retryUpload(localId: string) {
+  if (!online.value || sending.value) return
+  const key = draftKey.value
+  const target = pendingUploadsMap.value[key]?.find(item => item.localId === localId)
+  if (!target || target.status === 'uploading') return
+  target.status = 'uploading'
+  target.error = undefined
+  error.value = ''
+  void uploadSingleFile(key, target, target.file)
+}
+
 function pickFiles() {
   if (!online.value || sending.value) return
   fileInput.value?.click()
@@ -121,12 +150,13 @@ function pickFiles() {
 async function uploadSingleFile(key: string, entry: PendingUpload, file: File) {
   try {
     if (!token) throw Error('设备未授权，请重新配对')
+    const fileName = entry.name || 'image.png'
     const res = await fetch('/api/upload', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
-        'X-File-Name': encodeURIComponent(file.name),
-        'Content-Type': file.type || 'application/octet-stream'
+        'X-File-Name': encodeURIComponent(fileName),
+        'Content-Type': entry.mime || 'application/octet-stream'
       },
       body: file
     })
@@ -146,14 +176,11 @@ async function uploadSingleFile(key: string, entry: PendingUpload, file: File) {
     if (!target) return
     target.status = 'error'
     target.error = e instanceof Error ? e.message : '上传失败'
-    error.value = `${file.name}：${target.error}`
+    error.value = `${entry.name}：${target.error}`
   }
 }
 
-function onFilesSelected(event: Event) {
-  const input = event.target as HTMLInputElement
-  const files = Array.from(input.files ?? [])
-  input.value = ''
+function enqueueFiles(files: File[]) {
   if (!files.length) return
   const key = draftKey.value
   const list = pendingUploadsMap.value[key] ?? []
@@ -169,26 +196,49 @@ function onFilesSelected(event: Event) {
   }
   const nextList = [...list]
   for (const file of accepted) {
+    const mime = inferFileMime(file)
+    const fallbackExt = mime.startsWith('image/') ? mime.split('/')[1]?.replace('jpeg', 'jpg') || 'png' : 'bin'
+    const name = file.name || `upload-${Date.now()}.${fallbackExt}`
     if (file.size === 0) {
-      error.value = `${file.name} 为空文件，已跳过`
+      error.value = `${name} 为空文件，已跳过`
       continue
     }
     if (file.size > MAX_UPLOAD_BYTES) {
-      error.value = `${file.name} 超过 20 MB 限制，已跳过`
+      error.value = `${name} 超过 20 MB 限制，已跳过`
       continue
     }
     const entry: PendingUpload = {
       localId: `up-${Date.now()}-${++uploadSeq}`,
-      name: file.name,
+      name,
       size: file.size,
-      mime: file.type || 'application/octet-stream',
-      previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined,
+      mime,
+      file,
+      previewUrl: mime.startsWith('image/') ? URL.createObjectURL(file) : undefined,
       status: 'uploading'
     }
     nextList.push(entry)
     void uploadSingleFile(key, entry, file)
   }
   pendingUploadsMap.value[key] = nextList
+}
+
+function onFilesSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  enqueueFiles(files)
+}
+
+function onComposePaste(event: ClipboardEvent) {
+  if (!online.value || sending.value) return
+  const items = Array.from(event.clipboardData?.items ?? [])
+  const files = items
+    .filter(item => item.kind === 'file')
+    .map(item => item.getAsFile())
+    .filter((f): f is File => Boolean(f))
+  if (!files.length) return
+  event.preventDefault()
+  enqueueFiles(files)
 }
 interface MobileNotifyItem {
   id?: string
@@ -286,8 +336,16 @@ function engineLabel(engineId?: string) {
 function modelDisplayName(engineId?: string, modelId?: string) {
   if (!modelId) return ''
   if (engineId) {
-    const found = catalogs.value[engineId]?.find(m => m.id === modelId)
+    const list = catalogs.value[engineId]
+    const found = list?.find(m => m.id === modelId)
     if (found?.name) return found.name
+    if (engineId === 'agy') {
+      const stripped = modelId.replace(/-(low|medium|high|xhigh|max|ultra)$/i, '')
+      if (stripped !== modelId) {
+        const base = list?.find(m => m.id === stripped)
+        if (base?.name) return base.name
+      }
+    }
   }
   return modelId
 }
@@ -375,25 +433,43 @@ function normalizeQuotaToken(text?: string) {
     .toLowerCase()
     .replace(/\((low|medium|high|xhigh|max|ultra)\)/gi, '')
     .replace(/[-_\s]+(low|medium|high|xhigh|max|ultra)$/i, '')
+    .replace(/[-_./()]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }
 
-function resolveLastTurnModel(engineId: string) {
+function resolveLastTurnModel(engineId: string, roleIdx = activeDetailRole.value) {
   const turns = detail.value?.turns
   if (!turns?.length || !engineId) return ''
   for (let i = turns.length - 1; i >= 0; i--) {
     const t = turns[i]
-    if (t.role === activeDetailRole.value && t.engine === engineId && t.model) return t.model
+    if (t.role === roleIdx && t.engine === engineId && t.model) return t.model
   }
   return ''
 }
 
+const activeQuotaRole = computed(() => {
+  if (job.value?.chatRole != null) return job.value.chatRole
+  if (roleManuallyPicked.value) return role.value
+  const firstRunning = runningStepItems.value[0]
+  if (firstRunning) {
+    const stepRole = detail.value?.steps[firstRunning.index]?.role
+    if (typeof stepRole === 'number') return stepRole
+  }
+  const lastTurn = detail.value?.turns[detail.value.turns.length - 1]
+  if (lastTurn && typeof lastTurn.role === 'number') return lastTurn.role
+  return role.value
+})
+
 const activeQuotaContext = computed(() => {
-  if (selected.value && detail.value) {
-    const engineId = detailRoleEngine.value
-    const modelId = detailRoleChoice.value?.model
-      || resolveLastTurnModel(engineId)
+  if (selected.value) {
+    if (!detail.value) {
+      return { engineId: '', modelId: '', modelName: '' }
+    }
+    const roleIdx = activeQuotaRole.value
+    const engineId = detail.value.roleEngines?.[roleIdx] ?? ''
+    const modelId = detail.value.roleChoices?.[roleIdx]?.model
+      || resolveLastTurnModel(engineId, roleIdx)
       || catalogs.value[engineId]?.find(m => m.default)?.id
       || ''
     return {
@@ -435,12 +511,13 @@ function windowMatchesModel(subId: string, win: MobileQuotaWindow, modelId: stri
     for (const candidate of win.models) {
       const normCandidate = normalizeQuotaToken(candidate)
       if (!normCandidate) continue
-      if ((normName && (normCandidate === normName || normName.startsWith(normCandidate) || normCandidate.startsWith(normName)))
-        || (normId && normCandidate === normId)) {
+      if (
+        (normName && (normCandidate === normName || normName.includes(normCandidate) || normCandidate.includes(normName)))
+        || (normId && (normCandidate === normId || normId.includes(normCandidate) || normCandidate.includes(normId)))
+      ) {
         return true
       }
     }
-    return false
   }
 
   const groupText = normalizeQuotaToken(win.group || win.label)
@@ -452,6 +529,15 @@ function windowMatchesModel(subId: string, win: MobileQuotaWindow, modelId: stri
     return groupText.includes('gemini')
   }
   return false
+}
+
+function shortEnginePillLabel(engineId: string) {
+  if (engineId === 'claude') return 'Claude'
+  if (engineId === 'workbuddy') return 'CodeBuddy'
+  if (engineId === 'opencode') return 'OpenCode'
+  if (engineId === 'gemini') return 'Gemini'
+  const cleaned = engineLabel(engineId).replace(/\s*·\s*CLI$/i, '').trim() || engineId
+  return cleaned.length > 10 ? cleaned.slice(0, 10) : cleaned
 }
 
 function shortQuotaPillLabel(sub: MobileSubscriptionQuota, matchedWin: MobileQuotaWindow | undefined, modelId: string, modelName: string) {
@@ -517,16 +603,27 @@ const headerQuota = computed(() => {
       loading: Boolean(matchedSub.loading),
       low: remaining !== null && remaining < 20,
       matchedCurrent: true,
+      unsupported: false,
       title
     }
   }
 
+  if (engineId) {
+    const engineText = engineLabel(engineId)
+    return {
+      label: shortEnginePillLabel(engineId),
+      remaining: null,
+      loading: false,
+      low: false,
+      matchedCurrent: false,
+      unsupported: true,
+      title: `当前使用的 ${engineText} 暂无订阅额度统计，点击查看全部订阅额度`
+    }
+  }
+
   const remaining = lowestQuota.value
-  const engineText = engineId ? engineLabel(engineId) : ''
   const title = remaining !== null
-    ? (engineText
-        ? `当前引擎（${engineText}）无订阅额度统计，显示全部订阅最低剩余 ${formatPercent(remaining)}%`
-        : `订阅剩余额度最低 ${formatPercent(remaining)}%，点击查看详情`)
+    ? `订阅剩余额度最低 ${formatPercent(remaining)}%，点击查看详情`
     : '查看订阅剩余额度'
   return {
     label: '额度',
@@ -534,8 +631,20 @@ const headerQuota = computed(() => {
     loading: quotaRefreshing.value,
     low: remaining !== null && remaining < 20,
     matchedCurrent: false,
+    unsupported: false,
     title
   }
+})
+
+const quotaDialogContextText = computed(() => {
+  const { engineId, modelName } = activeQuotaContext.value
+  if (!engineId) return ''
+  const engineText = engineLabel(engineId)
+  const matched = subscriptions.value.some(s => s.id === engineId)
+  if (matched) {
+    return modelName ? `当前使用：${engineText} · ${modelName}` : `当前使用：${engineText}`
+  }
+  return `当前使用：${engineText}（该 Agent 暂无订阅额度统计）`
 })
 const modelDialogSupportsModel = computed(() => supportsModelChoice(modelDialogEngine.value))
 const modelDialogModels = computed(() => catalogs.value[modelDialogEngine.value] ?? [])
@@ -1003,6 +1112,7 @@ function select(id = '') {
   if (sending.value) return
   drawer.value?.close()
   selected.value = id
+  roleManuallyPicked.value = false
   const target = historyList.value.find(j => j.id === id)
   if (id) {
     role.value = target?.chatRole ?? 0
@@ -1263,6 +1373,11 @@ watch([setupEffectiveEngine, online, selected, task], ([eng, isOnline, sel, isTa
     requestCatalog(eng, false)
   }
 })
+watch([() => activeQuotaContext.value.engineId, online, selected], ([eng, isOnline, sel]) => {
+  if (isOnline && sel && eng && supportsModelChoice(eng)) {
+    requestCatalog(eng, false)
+  }
+})
 watch([space, project, team, role, engine, task, setupChoices], () => {
   if (!prefsHydrated) return
   saveMobilePrefs({
@@ -1342,29 +1457,52 @@ onBeforeUnmount(() => {
 
 <template>
   <section v-if="!state" class="splash">
-    <b class="mark">M</b><h1>Agent 工作台</h1><p role="status">{{ notice }}</p>
+    <div class="splash-card">
+      <b class="mark">M</b>
+      <h1>Agent 工作台</h1>
+      <p class="splash-status" role="status">{{ notice }}</p>
+    </div>
   </section>
   <template v-else>
-    <header>
-      <button aria-label="历史会话" @click="drawer?.showModal()">☰</button>
+    <header class="app-header">
+      <button type="button" class="icon-btn" aria-label="历史会话" @click="drawer?.showModal()">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+          <path d="M4 7h16M4 12h16M4 17h11" />
+        </svg>
+      </button>
       <div class="header-title">
         <strong>{{ title || '未选择空间' }}</strong>
-        <small :class="{ 'status-live': online && running, 'status-warn': !online || failedJob }">{{ headerStatus }}</small>
+        <small class="header-status" :class="{ 'status-live': online && running, 'status-warn': !online || failedJob }">
+          <span class="status-dot" :class="{ 'is-live': online && running, 'is-online': online && !running && !failedJob, 'is-warn': !online || failedJob }"></span>
+          <span class="header-status-text">{{ headerStatus }}</span>
+        </small>
       </div>
       <div class="header-actions">
         <button
           type="button"
-          class="notify-toggle-btn"
+          class="icon-btn notify-toggle-btn"
           :class="{ 'is-muted': !notifySoundEnabled }"
           :aria-label="notifySoundEnabled ? '已开启完成提醒提示音，点击静音' : '已静音，点击开启完成提醒提示音'"
           :title="notifySoundEnabled ? '完成提醒音：开启' : '完成提醒音：静音'"
           @click="toggleNotifySound"
-        >{{ notifySoundEnabled ? '🔔' : '🔕' }}</button>
+        >
+          <svg v-if="notifySoundEnabled" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+          </svg>
+          <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+            <path d="M18.63 13A17.89 17.89 0 0 1 18 8" />
+            <path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14" />
+            <path d="M18 8a6 6 0 0 0-9.33-5" />
+            <line x1="2" y1="2" x2="22" y2="22" />
+          </svg>
+        </button>
         <button
           v-if="subscriptions.length"
           type="button"
           class="quota-pill"
-          :class="{ 'is-current': headerQuota.matchedCurrent, 'is-low': headerQuota.low, 'is-loading': headerQuota.loading }"
+          :class="{ 'is-current': headerQuota.matchedCurrent, 'is-low': headerQuota.low, 'is-loading': headerQuota.loading, 'is-unsupported': headerQuota.unsupported }"
           :title="headerQuota.title"
           :aria-label="headerQuota.title"
           @click="quotaDialog?.showModal()"
@@ -1372,9 +1510,14 @@ onBeforeUnmount(() => {
           <span>{{ headerQuota.label }}</span>
           <strong v-if="headerQuota.remaining !== null">{{ formatPercent(headerQuota.remaining) }}%</strong>
           <strong v-else-if="headerQuota.loading">…</strong>
+          <strong v-else-if="headerQuota.unsupported">无统计</strong>
           <strong v-else>--</strong>
         </button>
-        <button aria-label="新建会话" :disabled="sending" @click="select()">＋</button>
+        <button type="button" class="icon-btn icon-btn-accent" aria-label="新建会话" :disabled="sending" @click="select()">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+        </button>
       </div>
     </header>
     <div v-if="visibleQuotaAlerts.length" class="quota-alert-banner" role="alert">
@@ -1404,18 +1547,40 @@ onBeforeUnmount(() => {
       </div>
       <button type="button" class="notify-banner-close" aria-label="关闭通知" @click.stop="dismissToastNotify">×</button>
     </div>
-    <dialog ref="drawer" aria-label="工作空间和历史会话">
-      <header><strong>工作空间</strong><button aria-label="关闭" @click="drawer?.close()">×</button></header>
-      <select aria-label="工作空间" v-model="space" :disabled="sending" @change="onSpaceChange">
-        <option v-for="s in state.spaces" :key="s.id" :value="s.id">{{ s.name }}</option>
-      </select>
-      <button class="new" :disabled="sending" @click="select()">＋ 新建会话</button>
-      <small>历史会话 · {{ historyList.length }}</small>
-      <button v-for="j in historyList" :key="j.id" class="history" :aria-pressed="j.id === selected"
-        :disabled="sending" @click="select(j.id)">
-        <strong>{{ j.goal }}</strong>
-        <small>{{ historyMeta(j) }}</small>
-      </button>
+    <dialog ref="drawer" class="drawer-dialog" aria-label="工作空间和历史会话" @click="event => { if (event.target === drawer) drawer?.close() }">
+      <div class="drawer-sheet">
+        <header class="drawer-header">
+          <strong>工作空间</strong>
+          <button type="button" class="icon-btn" aria-label="关闭" @click="drawer?.close()">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </header>
+        <div class="drawer-controls">
+          <select aria-label="工作空间" v-model="space" :disabled="sending" @change="onSpaceChange">
+            <option v-for="s in state.spaces" :key="s.id" :value="s.id">{{ s.name }}</option>
+          </select>
+          <button type="button" class="new" :disabled="sending" @click="select()">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            <span>新建会话</span>
+          </button>
+        </div>
+        <div class="drawer-list-head">
+          <small>历史会话</small>
+          <span class="drawer-count">{{ historyList.length }}</span>
+        </div>
+        <div class="drawer-list">
+          <p v-if="!historyList.length" class="drawer-empty">当前工作空间暂无历史记录</p>
+          <button v-for="j in historyList" :key="j.id" type="button" class="history" :aria-pressed="j.id === selected"
+            :disabled="sending" @click="select(j.id)">
+            <strong>{{ j.goal }}</strong>
+            <small>{{ historyMeta(j) }}</small>
+          </button>
+        </div>
+      </div>
     </dialog>
     <dialog ref="quotaDialog" class="quota-dialog" aria-label="订阅剩余额度" @click="onQuotaDialogClick">
       <div class="quota-dialog-sheet">
@@ -1429,6 +1594,7 @@ onBeforeUnmount(() => {
           </div>
         </header>
         <div class="quota-dialog-body">
+          <p v-if="quotaDialogContextText" class="quota-context-note">{{ quotaDialogContextText }}</p>
           <p v-if="!orderedSubscriptions.length" class="quota-empty">暂无订阅额度信息</p>
           <section v-for="item in orderedSubscriptions" :key="item.id" class="quota-card" :class="{ 'is-current': isCurrentQuotaSub(item) }">
             <div class="quota-card-head">
@@ -1626,74 +1792,105 @@ onBeforeUnmount(() => {
     </section>
     <main ref="thread" @scroll="onScroll" @click="progressOpen = false">
       <section v-if="!selected" class="setup">
-        <b class="mark">M</b><h1>今天想做什么？</h1>
-        <nav>
-          <button :aria-pressed="!task" @click="task = false" :disabled="sending">快速对话</button>
-          <button :aria-pressed="task" @click="task = true" :disabled="sending">新建任务</button>
+        <div class="setup-hero">
+          <b class="mark">M</b>
+          <h1>今天想做什么？</h1>
+          <p class="setup-subtitle">随时随地与桌面端 Agent 团队协作</p>
+        </div>
+        <nav class="mode-switch">
+          <button type="button" :aria-pressed="!task" @click="task = false" :disabled="sending">快速对话</button>
+          <button type="button" :aria-pressed="task" @click="task = true" :disabled="sending">新建任务</button>
         </nav>
-        <p v-if="!state.teams.length">请先在电脑上创建团队。</p>
-        <label>工作空间<select v-model="space" :disabled="sending" @change="onSpaceChange">
-          <option v-for="s in state.spaces" :key="s.id" :value="s.id">{{ s.name }}</option>
-        </select></label>
-        <label v-if="projects.length">项目目录<select v-model.number="project" :disabled="sending">
-          <option v-for="(p, i) in projects" :key="p" :value="i">直连 · {{ p }}</option>
-          <option :value="-1">仅纯对话（只读）</option>
-        </select></label>
-        <label>团队<select v-model="team" :disabled="sending">
-          <option v-for="t in state.teams" :key="t.id" :value="t.id">{{ t.name }}</option>
-        </select></label>
-        <template v-if="!task">
-          <label>角色<select v-model="role" :disabled="sending">
-            <option v-for="(r,i) in roles" :key="i" :value="i">{{ r }}</option>
-          </select></label>
-          <label>Agent<select v-model="engine" :disabled="sending">
-            <option value="">跟随角色配置{{ roster?.roleEngines?.[role] ? `（${engineLabel(roster.roleEngines[role])}）` : '' }}</option>
-            <option v-for="e in state.engines" :key="e.id" :value="e.id" :disabled="project >= 0 && e.cli === false">{{ e.name }}{{ project >= 0 && e.cli === false ? '（仅纯对话）' : '' }}</option>
-          </select></label>
-          <template v-if="setupSupportsModel">
-            <div class="setup-model-row">
-              <label class="setup-model-field">模型
-                <select :value="setupActiveChoice?.model ?? ''" :disabled="sending" @change="onSetupModelChange">
-                  <option value="">使用 CLI 默认模型</option>
-                  <option v-if="setupActiveChoice?.model && !setupSelectedModel" :value="setupActiveChoice.model">{{ setupActiveChoice.model }}（已保存）</option>
-                  <option v-for="m in setupModels" :key="m.id" :value="m.id">{{ m.name }}</option>
-                </select>
-              </label>
-              <button
-                type="button"
-                class="model-refresh-btn"
-                :disabled="!online || sending || setupCatalogLoading"
-                :title="setupCatalogLoading ? '正在读取模型…' : '刷新模型列表'"
-                @click="requestCatalog(setupEffectiveEngine, true)"
-              >{{ setupCatalogLoading ? '…' : '刷新' }}</button>
-            </div>
-            <label v-if="setupActiveChoice?.model && setupSelectedModel?.efforts.length">推理强度
-              <select :value="setupActiveChoice.effort ?? ''" :disabled="sending" @change="onSetupEffortChange">
-                <option v-if="setupEffectiveEngine !== 'agy'" value="">使用 CLI 默认强度</option>
-                <option v-for="level in setupSelectedModel.efforts" :key="level" :value="level">{{ level }}</option>
+        <p v-if="!state.teams.length" class="setup-empty">请先在电脑上创建团队。</p>
+        <div class="setup-card">
+          <label class="field-group">
+            <span class="field-label">工作空间</span>
+            <select v-model="space" :disabled="sending" @change="onSpaceChange">
+              <option v-for="s in state.spaces" :key="s.id" :value="s.id">{{ s.name }}</option>
+            </select>
+          </label>
+          <label v-if="projects.length" class="field-group">
+            <span class="field-label">项目目录</span>
+            <select v-model.number="project" :disabled="sending">
+              <option v-for="(p, i) in projects" :key="p" :value="i">直连 · {{ p }}</option>
+              <option :value="-1">仅纯对话（只读）</option>
+            </select>
+          </label>
+          <label class="field-group">
+            <span class="field-label">团队</span>
+            <select v-model="team" :disabled="sending">
+              <option v-for="t in state.teams" :key="t.id" :value="t.id">{{ t.name }}</option>
+            </select>
+          </label>
+          <template v-if="!task">
+            <label class="field-group">
+              <span class="field-label">角色</span>
+              <select v-model="role" :disabled="sending">
+                <option v-for="(r,i) in roles" :key="i" :value="i">{{ r }}</option>
               </select>
             </label>
-            <small v-if="setupCatalogLoading" role="status">正在读取 {{ engineLabel(setupEffectiveEngine) }} 可用模型…</small>
-            <small v-else-if="!setupModels.length" role="status">未读取到模型列表，点击右侧「刷新」获取，或直接使用 CLI 默认模型。</small>
+            <label class="field-group">
+              <span class="field-label">Agent 引擎</span>
+              <select v-model="engine" :disabled="sending">
+                <option value="">跟随角色配置{{ roster?.roleEngines?.[role] ? `（${engineLabel(roster.roleEngines[role])}）` : '' }}</option>
+                <option v-for="e in state.engines" :key="e.id" :value="e.id" :disabled="project >= 0 && e.cli === false">{{ e.name }}{{ project >= 0 && e.cli === false ? '（仅纯对话）' : '' }}</option>
+              </select>
+            </label>
+            <template v-if="setupSupportsModel">
+              <div class="setup-model-row">
+                <label class="field-group setup-model-field">
+                  <span class="field-label">模型</span>
+                  <select :value="setupActiveChoice?.model ?? ''" :disabled="sending" @change="onSetupModelChange">
+                    <option value="">使用 CLI 默认模型</option>
+                    <option v-if="setupActiveChoice?.model && !setupSelectedModel" :value="setupActiveChoice.model">{{ setupActiveChoice.model }}（已保存）</option>
+                    <option v-for="m in setupModels" :key="m.id" :value="m.id">{{ m.name }}</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  class="model-refresh-btn"
+                  :disabled="!online || sending || setupCatalogLoading"
+                  :title="setupCatalogLoading ? '正在读取模型…' : '刷新模型列表'"
+                  @click="requestCatalog(setupEffectiveEngine, true)"
+                >{{ setupCatalogLoading ? '…' : '刷新' }}</button>
+              </div>
+              <label v-if="setupActiveChoice?.model && setupSelectedModel?.efforts.length" class="field-group">
+                <span class="field-label">推理强度</span>
+                <select :value="setupActiveChoice.effort ?? ''" :disabled="sending" @change="onSetupEffortChange">
+                  <option v-if="setupEffectiveEngine !== 'agy'" value="">使用 CLI 默认强度</option>
+                  <option v-for="level in setupSelectedModel.efforts" :key="level" :value="level">{{ level }}</option>
+                </select>
+              </label>
+              <small v-if="setupCatalogLoading" class="field-hint" role="status">正在读取 {{ engineLabel(setupEffectiveEngine) }} 可用模型…</small>
+              <small v-else-if="!setupModels.length" class="field-hint" role="status">未读取到模型列表，点击右侧「刷新」获取，或直接使用 CLI 默认模型。</small>
+            </template>
+            <div v-if="setupEffectiveSummary" class="setup-model-pill">
+              <span class="setup-pill-dot"></span>
+              <span>当前生效：{{ setupEffectiveSummary }}</span>
+            </div>
           </template>
-          <small v-if="setupEffectiveSummary" class="setup-model-hint">当前生效：{{ setupEffectiveSummary }}</small>
-        </template>
-        <small v-else>{{ project >= 0 ? '将在所选项目目录全自动执行（可修改代码与部署）。' : '按团队配置发起只读任务，审批请回电脑操作。' }}</small>
+          <small v-else class="setup-task-hint">{{ project >= 0 ? '将在所选项目目录全自动执行（可修改代码与部署）。' : '按团队配置发起只读任务，审批请回电脑操作。' }}</small>
+        </div>
       </section>
 
       <div v-else-if="!detail" class="loading-state" role="status">正在加载会话…</div>
 
       <template v-else-if="detail && job">
-        <div v-if="detail.projectPath" class="project-chip">项目直连 · {{ detail.projectPath }}</div>
-
-        <div v-if="detailRoleEngine" class="session-model-bar">
-          <div class="session-model-info">
-            <span class="session-model-label">{{ detailRoleName || '当前模型' }}</span>
-            <strong class="session-model-value">
-              {{ detailRoleEngineName }}<template v-if="detailRoleModelText"> · {{ detailRoleModelText }}</template>
-            </strong>
+        <div v-if="detail.projectPath || detailRoleEngine" class="session-context-bar">
+          <div class="session-context-main">
+            <div v-if="detailRoleEngine" class="session-model-line">
+              <span class="session-model-label">{{ detailRoleName || '当前模型' }}</span>
+              <strong class="session-model-value">
+                {{ detailRoleEngineName }}<template v-if="detailRoleModelText"> · {{ detailRoleModelText }}</template>
+              </strong>
+            </div>
+            <div v-if="detail.projectPath" class="project-chip" :title="detail.projectPath">
+              <span class="project-chip-tag">直连</span>
+              <span class="project-chip-path">{{ detail.projectPath }}</span>
+            </div>
           </div>
           <button
+            v-if="detailRoleEngine"
             type="button"
             class="session-model-btn"
             :disabled="!online || running || sending"
@@ -1720,44 +1917,46 @@ onBeforeUnmount(() => {
         </details>
 
         <div class="timeline">
-          <article v-for="(t, i) in detail.turns" :key="i" class="turn-card" :class="{ 'is-streaming': i === streamingTurnIndex }">
+          <div v-for="(t, i) in detail.turns" :key="i" class="turn-group">
             <div v-if="t.question" class="bubble me">
-              <div class="bubble-label">提问 · 给「{{ detail.roles[t.role] ?? `角色 ${t.role + 1}` }}」</div>
+              <div class="bubble-label">给「{{ detail.roles[t.role] ?? `角色 ${t.role + 1}` }}」</div>
               <div class="md" v-html="renderMarkdown(t.question)"></div>
             </div>
 
-            <div class="turn-head">
-              <span class="role-badge">{{ detail.roles[t.role] ?? `角色 ${t.role + 1}` }}</span>
-              <span class="turn-meta">{{ t.name }}</span>
-              <span v-if="t.model" class="model-chip">{{ modelDisplayName(t.engine, t.model) }}</span>
-              <span v-if="t.stepIndex != null" class="step-chip">步骤 #{{ t.stepIndex + 1 }}</span>
-              <template v-if="i === streamingTurnIndex">
-                <span class="streaming-badge"><span class="pulse-dot"></span>正在回复…</span>
-                <button
-                  type="button"
-                  class="stop-inline-btn"
-                  :disabled="!online || deciding"
-                  @click="abortReply"
-                >{{ deciding ? '中断中…' : '停止回复' }}</button>
-              </template>
-              <span v-else-if="t.at" class="turn-time">{{ formatTime(t.at) }}</span>
-            </div>
-
-            <details v-if="!t.question && t.request" class="turn-req">
-              <summary>查看派发指令</summary>
-              <div class="req-text">{{ t.request }}</div>
-            </details>
-
-            <template v-if="i === streamingTurnIndex">
-              <div v-if="detail.output" class="turn-body md streaming-body">
-                <div v-html="renderMarkdown(detail.output)"></div>
-                <span class="stream-cursor" aria-hidden="true"></span>
+            <article class="turn-card" :class="{ 'is-streaming': i === streamingTurnIndex }">
+              <div class="turn-head">
+                <span class="role-badge">{{ detail.roles[t.role] ?? `角色 ${t.role + 1}` }}</span>
+                <span class="turn-meta">{{ t.name }}</span>
+                <span v-if="t.model" class="model-chip">{{ modelDisplayName(t.engine, t.model) }}</span>
+                <span v-if="t.stepIndex != null" class="step-chip">步骤 #{{ t.stepIndex + 1 }}</span>
+                <template v-if="i === streamingTurnIndex">
+                  <span class="streaming-badge"><span class="pulse-dot"></span>正在回复…</span>
+                  <button
+                    type="button"
+                    class="stop-inline-btn"
+                    :disabled="!online || deciding"
+                    @click="abortReply"
+                  >{{ deciding ? '中断中…' : '停止' }}</button>
+                </template>
+                <span v-else-if="t.at" class="turn-time">{{ formatTime(t.at) }}</span>
               </div>
-              <div v-else class="streaming-placeholder">正在思考并生成回复…</div>
-            </template>
-            <div v-else-if="t.answer" class="turn-body md" v-html="renderMarkdown(t.answer)"></div>
-            <div v-if="t.error" class="turn-error" role="alert">{{ t.error }}</div>
-          </article>
+
+              <details v-if="!t.question && t.request" class="turn-req">
+                <summary>查看派发指令</summary>
+                <div class="req-text">{{ t.request }}</div>
+              </details>
+
+              <template v-if="i === streamingTurnIndex">
+                <div v-if="detail.output" class="turn-body md streaming-body">
+                  <div v-html="renderMarkdown(detail.output)"></div>
+                  <span class="stream-cursor" aria-hidden="true"></span>
+                </div>
+                <div v-else class="streaming-placeholder">正在思考并生成回复…</div>
+              </template>
+              <div v-else-if="t.answer" class="turn-body md" v-html="renderMarkdown(t.answer)"></div>
+              <div v-if="t.error" class="turn-error" role="alert">{{ t.error }}</div>
+            </article>
+          </div>
         </div>
 
         <section v-if="running && (hasSplitOutputs || streamingTurnIndex < 0)" class="live-section" aria-live="off">
@@ -1816,7 +2015,7 @@ onBeforeUnmount(() => {
         <small v-if="finished">会话已结束，发送消息可继续提问</small>
         <form @submit.prevent="submit">
           <label v-if="job && job.chatRole == null">单独提问，不推进任务
-            <select v-model="role" aria-label="提问角色" :disabled="sending">
+            <select v-model="role" aria-label="提问角色" :disabled="sending" @change="roleManuallyPicked = true">
               <option v-for="(r,i) in roles" :key="i" :value="i">{{ r }}</option>
             </select>
           </label>
@@ -1828,13 +2027,27 @@ onBeforeUnmount(() => {
               :class="{ 'is-uploading': item.status === 'uploading', 'is-error': item.status === 'error' }"
             >
               <img v-if="item.previewUrl" :src="item.previewUrl" :alt="item.name" class="attachment-thumb" />
-              <span v-else class="attachment-icon" aria-hidden="true">📄</span>
+              <span v-else class="attachment-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                </svg>
+              </span>
               <div class="attachment-meta">
                 <strong class="attachment-name">{{ item.name }}</strong>
                 <small v-if="item.status === 'uploading'">上传中…</small>
                 <small v-else-if="item.status === 'error'">{{ item.error || '上传失败' }}</small>
                 <small v-else>{{ formatFileSize(item.size) }}</small>
               </div>
+              <button
+                v-if="item.status === 'error'"
+                type="button"
+                class="attachment-retry"
+                aria-label="重试上传"
+                title="重试上传"
+                :disabled="!online || sending"
+                @click="retryUpload(item.localId)"
+              >↻</button>
               <button
                 type="button"
                 class="attachment-remove"
@@ -1855,20 +2068,30 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="attach-btn"
-              aria-label="上传文件"
-              title="上传文件（最多 5 个，单文件不超过 20 MB）"
+              aria-label="上传图片或文件"
+              title="上传图片或文件（最多 5 个，单文件不超过 20 MB）"
               :disabled="!online || sending || currentUploads.length >= MAX_ATTACHMENTS"
               @click="pickFiles"
-            >📎</button>
+            >
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+              </svg>
+            </button>
             <textarea v-model="message" rows="2" maxlength="8000" :readonly="sending" aria-label="消息"
-              :placeholder="running ? '输入消息排队发送，或点击右侧停止回复…' : task && !job ? '描述任务目标，可附带文件…' : '输入消息，或点击左侧上传文件…'"></textarea>
+              :placeholder="running ? '输入消息排队发送，或点击右侧停止…' : task && !job ? '描述任务目标，支持上传图片或文件…' : '输入消息，支持上传或粘贴图片…'"
+              @paste="onComposePaste"></textarea>
             <button
               v-if="running && !hasComposeContent"
               type="button"
               class="stop-compose-btn"
               :disabled="!online || deciding"
               @click="abortReply"
-            >{{ deciding ? '中断中…' : '■ 停止' }}</button>
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+                <rect x="5" y="5" width="14" height="14" rx="2.5" />
+              </svg>
+              <span>{{ deciding ? '中断中' : '停止' }}</span>
+            </button>
             <template v-else>
               <button
                 v-if="running"
@@ -1878,9 +2101,17 @@ onBeforeUnmount(() => {
                 title="中断当前回复"
                 :disabled="!online || deciding"
                 @click="abortReply"
-              >■</button>
-              <button type="submit" :disabled="!canSubmitMessage">
-                {{ hasUploading ? '上传中…' : running ? '排队' : '发送' }}
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+                  <rect x="5" y="5" width="14" height="14" rx="2.5" />
+                </svg>
+              </button>
+              <button type="submit" class="send-btn" :disabled="!canSubmitMessage" :aria-label="hasUploading ? '上传中' : running ? '排队发送' : '发送消息'">
+                <span v-if="hasUploading" class="send-btn-text">上传中</span>
+                <span v-else-if="running" class="send-btn-text">排队</span>
+                <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 19V5M5 12l7-7 7 7" />
+                </svg>
               </button>
             </template>
           </div>

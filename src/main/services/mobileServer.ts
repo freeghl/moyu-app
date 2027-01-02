@@ -174,12 +174,41 @@ const sanitizeText = (value: unknown, max: number, fallback: string) => {
   const trimmed = value.trim().slice(0, max)
   return trimmed || fallback
 }
+const IMAGE_EXT_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+  '.avif': 'image/avif'
+}
+
+function resolveUploadMime(fileName: string, rawMime: string): string {
+  const cleaned = sanitizeText(rawMime, 100, '')
+  if (cleaned && cleaned !== 'application/octet-stream') return cleaned
+  const inferred = IMAGE_EXT_MIME[extname(fileName).toLowerCase()]
+  return inferred || cleaned || 'application/octet-stream'
+}
+
+function normalizeOrigin(url: string): string {
+  if (!url) return ''
+  try {
+    return new URL(url).origin
+  } catch {
+    return url.replace(/\/+$/, '')
+  }
+}
+
 const allowedOrigin = (origin: string | undefined, serverUrl: string, publicUrl: string) => {
   if (!origin) return true
-  if (origin === serverUrl) return true
-  if (publicUrl && origin === publicUrl) return true
-  if (/^(capacitor|ionic):\/\/localhost$/i.test(origin)) return true
-  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+  const norm = normalizeOrigin(origin)
+  if (serverUrl && norm === normalizeOrigin(serverUrl)) return true
+  if (publicUrl && norm === normalizeOrigin(publicUrl)) return true
+  if (/^(capacitor|ionic):\/\/localhost$/i.test(norm)) return true
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(norm)
 }
 
 const isLoopbackAddress = (addr: string | undefined) =>
@@ -668,7 +697,8 @@ export class MobileServer {
         res.writeHead(404).end()
         return
       }
-      if (req.url === '/api/ping') {
+      const reqPath = (req.url ?? '').split('?')[0]
+      if (reqPath === '/api/ping') {
         const corsHeaders = {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, OPTIONS',
@@ -697,11 +727,11 @@ export class MobileServer {
           return
         }
       }
-      if (req.url === '/api/upload') {
+      if (reqPath === '/api/upload') {
         void this.handleHttpUpload(req, res)
         return
       }
-      const asset = assets.get(req.url ?? '')
+      const asset = assets.get(reqPath)
       if (req.method !== 'GET' || !asset) {
         res.writeHead(404).end()
         return
@@ -1140,7 +1170,7 @@ export class MobileServer {
     const rawName = typeof req.headers['x-file-name'] === 'string' ? req.headers['x-file-name'] : 'upload.bin'
     const fileName = sanitizeUploadFileName(rawName)
     const rawMime = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'].split(';')[0].trim() : ''
-    const mime = sanitizeText(rawMime, 100, 'application/octet-stream')
+    const mime = resolveUploadMime(fileName, rawMime)
     try {
       const buf = await new Promise<Buffer>((resolve, reject) => {
         const chunks: Buffer[] = []
@@ -1655,6 +1685,7 @@ export class MobileServer {
     const job = this.workbench.state.jobs.find(j => j.id === payload.taskId)
     const spaceId = payload.spaceId ?? job?.space.id
     if (spaceId && !this.canAccess(spaceId)) return
+    void refreshAllSubscriptions(false, 15_000)
     const message: MobileNotifyMessage = {
       type: 'notify',
       id: randomBytes(6).toString('hex'),
