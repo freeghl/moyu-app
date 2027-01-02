@@ -1,5 +1,11 @@
 # AGENTS.md
 
+## 项目区分与术语约定
+
+- **桌面端 / PC 端**：指当前仓库 `D:\front\moyu-app`（Electron 桌面应用）。其中 `src/main/services/mobileServer.ts` 仅作为手机端后端通信服务（`/api/ping`、`/api/upload`、`/ws`），**不再内置手机网页版（H5）前端**。
+- **手机 App / app / 移动端**：指独立仓库 `D:\front\moyu-mobile`（Capacitor 7 + Vue 3 + Vite + TypeScript，Android 客户端）。
+- 涉及手机 App 的页面、交互与打包开发时，应在「摸鱼手机App」工作空间（`D:\front\moyu-mobile`）中进行；涉及桌面端功能或手机连接服务端协议时，在当前仓库（`D:\front\moyu-app`）中进行。
+
 ## 项目目录规范
 
 ```text

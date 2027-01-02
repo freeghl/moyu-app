@@ -493,7 +493,7 @@ onUnmounted(() => clearInterval(timer))
     </div>
 
     <div v-if="!isTipDismissed('mobile.intro')" class="tip-banner">
-      <p>可通过 <strong>Moyu Agent 手机 App</strong>（扫码或输入地址 + 6 位配对码）或手机浏览器连接。已配对设备会自动记录，后续无需重新配对即可直接连接，直到手动撤销。</p>
+      <p>可通过 <strong>Moyu Agent 手机 App</strong>（扫码或输入地址 + 6 位配对码）连接。已配对设备会自动记录，后续无需重新配对即可直接连接，直到手动撤销。</p>
       <button type="button" class="tip-close" aria-label="关闭说明" @click="dismissTip('mobile.intro')">✕</button>
     </div>
 

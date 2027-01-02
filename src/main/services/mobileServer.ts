@@ -214,11 +214,6 @@ const allowedOrigin = (origin: string | undefined, serverUrl: string, publicUrl:
 const isLoopbackAddress = (addr: string | undefined) =>
   addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
 
-const page = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<title>Agent 工作台</title><link rel="stylesheet" href="/mobile.css"></head>
-<body><div id="app"></div><script type="module" src="/mobile.js"></script></body></html>`
-
 function hosts() {
   return Object.entries(networkInterfaces()).flatMap(([label, entries]) =>
     (entries ?? []).filter(({ family, address }) => family === 'IPv4' &&
@@ -235,10 +230,8 @@ function send(socket: WebSocket | undefined, data: unknown) {
 
 export class MobileServer {
   private readonly addresses: typeof hosts
-  private readonly assetsDir?: string
-  constructor(addresses = hosts, assetsDir?: string) {
+  constructor(addresses = hosts) {
     this.addresses = addresses
-    this.assetsDir = assetsDir
   }
   private server?: Server
   private loopbackServer?: Server
@@ -686,11 +679,6 @@ export class MobileServer {
 
   private async start(host: string) {
     this.loadDevices()
-    const assets = new Map([
-      ['/', ['text/html', page]],
-      ['/mobile.js', ['text/javascript', readFileSync(join(this.assetsDir ?? __dirname, 'mobile.js'), 'utf8')]],
-      ['/mobile.css', ['text/css', readFileSync(join(this.assetsDir ?? __dirname, 'mobile.css'), 'utf8')]]
-    ])
     const address = host + ':9527'
     const handleHttp = (req: IncomingMessage, res: ServerResponse, isLoopback: boolean) => {
       if (!this.isAllowedHost(req.headers.host, address, isLoopback, req.url)) {
@@ -731,24 +719,7 @@ export class MobileServer {
         void this.handleHttpUpload(req, res)
         return
       }
-      const asset = assets.get(reqPath)
-      if (req.method !== 'GET' || !asset) {
-        res.writeHead(404).end()
-        return
-      }
-      const publicUrl = this.getPublicUrl()
-      const connectSources = ["'self'", `ws://${address}`]
-      if (publicUrl) {
-        connectSources.push(publicUrl.replace(/^http/i, 'ws'))
-      }
-      if (isLoopback) {
-        connectSources.push('ws://127.0.0.1:9527', 'ws://localhost:9527')
-      }
-      res.writeHead(200, {
-        'Content-Type': asset[0] + '; charset=utf-8', 'Cache-Control': 'no-store',
-        'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src " + connectSources.join(' ') + "; frame-ancestors 'none'; base-uri 'none'"
-      }).end(asset[1])
+      res.writeHead(404).end()
     }
     const ws = this.ws = new WebSocketServer({ noServer: true, maxPayload: 512000 })
     const handleUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer, isLoopback: boolean) => {
