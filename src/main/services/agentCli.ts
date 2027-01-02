@@ -77,6 +77,89 @@ export function stopCli(child: ChildProcess) {
   } else child.kill()
 }
 
+interface CliStreamState {
+  lastSnapshot: string
+  itemSnapshots: Map<string, string>
+}
+
+function extractTextFromContent(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map(block => {
+        if (typeof block === 'string') return block
+        if (block && typeof block === 'object') {
+          const item = block as Record<string, unknown>
+          if (typeof item.text === 'string') return item.text
+          if (typeof item.content === 'string') return item.content
+        }
+        return ''
+      })
+      .join('')
+  }
+  return ''
+}
+
+function diffSnapshot(prev: string, next: string): string {
+  if (!next || next === prev) return ''
+  if (prev && next.startsWith(prev)) return next.slice(prev.length)
+  return next
+}
+
+function extractStreamDelta(config: AgentEngine, line: string, state: CliStreamState): string {
+  const trimmed = line.trim()
+  if (!trimmed || !trimmed.startsWith('{')) return ''
+  try {
+    if (config.id === 'opencode' && config.field) {
+      return extract(trimmed, config.field, true)
+    }
+    const event = JSON.parse(trimmed) as Record<string, unknown>
+    if (config.id === 'codex') {
+      const type = typeof event.type === 'string' ? event.type : ''
+      if ((type === 'response.output_text.delta' || type === 'agent_message_delta') && typeof event.delta === 'string') {
+        return event.delta
+      }
+      if ((type === 'item.updated' || type === 'item.completed') && event.item && typeof event.item === 'object') {
+        const item = event.item as Record<string, unknown>
+        if (item.type === 'agent_message' || item.type === 'message') {
+          const text = typeof item.text === 'string' ? item.text : extractTextFromContent(item.content)
+          if (!text) return ''
+          const key = typeof item.id === 'string' ? item.id : '__default__'
+          const prev = state.itemSnapshots.get(key) ?? ''
+          state.itemSnapshots.set(key, text)
+          const delta = diffSnapshot(prev, text)
+          return prev || !state.lastSnapshot ? delta : (delta ? '\n' + delta : '')
+        }
+      }
+      return ''
+    }
+    if (config.input === 'agy') {
+      const kind = typeof event.event === 'string' ? event.event : (typeof event.type === 'string' ? event.type : '')
+      if (kind === 'result') return ''
+      if (kind === 'delta' || kind === 'text' || kind === 'content_block_delta') {
+        const delta = event.delta
+        if (typeof delta === 'string') return delta
+        if (delta && typeof delta === 'object' && typeof (delta as Record<string, unknown>).text === 'string') {
+          return (delta as Record<string, unknown>).text as string
+        }
+        if (typeof event.text === 'string') return event.text
+      }
+      if (kind === 'assistant' || kind === 'message' || kind === 'model') {
+        const msg = event.message as Record<string, unknown> | undefined
+        const text = extractTextFromContent(msg?.content ?? event.content ?? event.text)
+        if (!text) return ''
+        const delta = diffSnapshot(state.lastSnapshot, text)
+        state.lastSnapshot = text
+        return delta
+      }
+      return ''
+    }
+  } catch {
+    // 忽略非 JSON 或不完整诊断行
+  }
+  return ''
+}
+
 export async function callCli(config: AgentEngine, prompt: string, signal: AbortSignal,
   emit: (text: string) => void, project?: string, observe?: (data: unknown) => void, activity?: () => void) {
   const [exe, ...prefix] = resolveAgentCommand(config.command, templates.some(t => t.id === config.id))
@@ -85,14 +168,18 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
   const cwd = project ?? temp
   const output = join(temp, 'result.txt')
   const args = prefix.concat(expandArgs(config.args, prompt, cwd, output))
+  const isStructuredCli = config.input === 'agy' || ['claude', 'gemini', 'codex', 'workbuddy', 'opencode'].includes(config.id)
+  const parseJsonlStream = config.input === 'agy' || config.id === 'codex' || config.id === 'opencode'
   try {
     signal.throwIfAborted()
     const { raw, err } = await new Promise<{ raw: string; err: string }>((resolve, reject) => {
       const child = spawn(exe, args, { env, cwd, windowsHide: true, shell: false })
       let out = ''
       let observed = 0
+      let parsedCursor = 0
       let err = ''
       let failure: Error | undefined
+      const streamState: CliStreamState = { lastSnapshot: '', itemSnapshots: new Map() }
       const stop = () => stopCli(child)
       signal.addEventListener('abort', stop, { once: true })
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
@@ -106,14 +193,23 @@ export async function callCli(config: AgentEngine, prompt: string, signal: Abort
             observed = end + 1
           }
         }
+        if (parseJsonlStream) {
+          let end: number
+          while ((end = out.indexOf('\n', parsedCursor)) !== -1) {
+            const line = out.slice(parsedCursor, end)
+            parsedCursor = end + 1
+            const delta = extractStreamDelta(config, line, streamState)
+            if (delta) emit(delta)
+          }
+        }
         if (out.length > 1000000) {
           failure = Error('CLI 输出超过 100 万字符')
           stop()
-        } else if (config.input !== 'agy' && !['claude', 'gemini', 'codex', 'workbuddy'].includes(config.id)) emit(chunk)
+        } else if (!isStructuredCli) emit(chunk)
       })
       child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
         err = (err + chunk).slice(-1200)
-        emit(chunk)
+        if (!isStructuredCli) emit(chunk)
       })
       child.on('error', e => { failure = e })
       child.on('close', code => {

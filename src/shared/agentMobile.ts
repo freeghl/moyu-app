@@ -186,6 +186,13 @@ export interface MobileDetail
   steps: MobileStep[]
   turns: Pick<AgentTurn, 'role' | 'name' | 'question' | 'answer' | 'error' | 'request' | 'at' | 'stepIndex'>[]
 }
+export interface MobileAttachment {
+  id: string
+  name: string
+  size: number
+  mime: string
+  isText?: boolean
+}
 export interface MobileSend {
   type: 'send'
   job: string
@@ -197,6 +204,7 @@ export interface MobileSend {
   text: string
   directProject?: number
   mode?: 'review' | 'auto'
+  attachments?: MobileAttachment[]
 }
 export type MobileDecideAction = 'continue' | 'revise' | 'pause' | 'cancel' | 'accept'
 export interface MobileDecide {

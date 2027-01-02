@@ -683,3 +683,162 @@ p { white-space: pre-wrap; margin: .4rem 0 }
   transition: width .25s ease;
 }
 .quota-bar-fill.is-low { background: var(--warn) }
+
+/* 流式回复与中断控制 */
+.turn-card.is-streaming {
+  border-color: var(--run);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--run) 25%, transparent);
+}
+.streaming-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  font-size: .74rem;
+  font-weight: 600;
+  color: var(--run);
+  background: var(--run-soft);
+  padding: .15rem .5rem;
+  border-radius: 999px;
+}
+.stop-inline-btn {
+  margin-left: auto;
+  min-height: 28px;
+  min-width: auto;
+  padding: .15rem .55rem;
+  font-size: .74rem;
+  font-weight: 600;
+  color: var(--warn);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn);
+  border-radius: 999px;
+}
+.streaming-body {
+  position: relative;
+}
+.streaming-placeholder {
+  font-size: .86rem;
+  color: var(--muted);
+  padding: .2rem 0;
+}
+.stream-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--run);
+  border-radius: 1px;
+  animation: stream-blink 1s steps(1, end) infinite;
+}
+@keyframes stream-blink {
+  0%, 49% { opacity: 1 }
+  50%, 100% { opacity: 0 }
+}
+
+/* 附件上传栏与底部输入按钮 */
+.file-input-hidden {
+  display: none;
+}
+.attachment-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: .45rem;
+  overflow-x: auto;
+  padding: .35rem 0 .2rem;
+  -webkit-overflow-scrolling: touch;
+}
+.attachment-chip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  max-width: 14rem;
+  padding: .3rem .45rem;
+  border-radius: .7rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+}
+.attachment-chip.is-uploading {
+  border-color: var(--run);
+  background: var(--run-soft);
+}
+.attachment-chip.is-error {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+.attachment-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: .45rem;
+  object-fit: cover;
+  flex: none;
+  border: 1px solid var(--line);
+}
+.attachment-icon {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.05rem;
+  border-radius: .45rem;
+  background: var(--soft);
+  flex: none;
+}
+.attachment-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: .05rem;
+}
+.attachment-name {
+  display: block;
+  font-size: .78rem;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.attachment-meta small {
+  font-size: .7rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.attachment-chip.is-error .attachment-meta small {
+  color: var(--warn);
+}
+.attachment-remove {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  font-size: .95rem;
+  color: var(--muted);
+  border-radius: 999px;
+}
+.compose .attach-btn {
+  background: var(--soft);
+  color: var(--ink);
+  min-width: 38px;
+  min-height: 38px;
+  padding: .35rem;
+  font-size: 1.05rem;
+  border-radius: .85rem;
+}
+.compose .stop-compose-btn {
+  background: var(--warn);
+  color: #fff;
+  padding-inline: .85rem;
+  min-height: 40px;
+  font-weight: 600;
+}
+.compose .stop-compose-icon-btn {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border: 1px solid var(--warn);
+  min-width: 38px;
+  min-height: 40px;
+  padding: .35rem;
+  font-size: .9rem;
+}

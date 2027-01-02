@@ -48,8 +48,19 @@ export async function openWorkbench(notify: (state: AgentState) => void,
     for (const step of job.steps ?? []) {
       if (step.status === 'running' && !step.result) step.status = 'pending'
     }
-    for (const turn of job.turns ?? []) {
-      if (turn.answer == null && !turn.error) turn.error = '调用中断'
+    const partialOutput = job.chat && job.output?.trim() ? job.output.trim() : ''
+    let attachedPartial = false
+    for (let i = (job.turns?.length ?? 0) - 1; i >= 0; i--) {
+      const turn = job.turns![i]
+      if (turn.answer == null && !turn.error) {
+        if (partialOutput && !attachedPartial) {
+          turn.answer = partialOutput
+          turn.error = '已中断回复'
+          attachedPartial = true
+        } else {
+          turn.error = job.chat ? '已中断回复' : '调用中断'
+        }
+      }
     }
     if (job.chat) endChat(job)
     else job.phase = 'paused'
@@ -376,6 +387,20 @@ export async function openWorkbench(notify: (state: AgentState) => void,
             if (!stepControl.signal.aborted) timer.refresh()
           }
           let stepBuf = ''
+          let flushTimer: ReturnType<typeof setTimeout> | undefined
+          const pushOutput = () => {
+            if (flushTimer) {
+              clearTimeout(flushTimer)
+              flushTimer = undefined
+            }
+            if (active.get(job.id) !== control) return
+            output({
+              id: job.id,
+              output: job.output ?? '',
+              stepIndex: executing && index >= 0 ? index : undefined,
+              stepOutput: executing && index >= 0 ? stepBuf : undefined
+            })
+          }
           try {
             let last = 0
             const raw = await runAgent(config, turn.prompt, stepControl.signal, chunk => {
@@ -387,14 +412,15 @@ export async function openWorkbench(notify: (state: AgentState) => void,
                 outputs[index] = stepBuf
               }
               job.output = executing ? formatJobOutput(job, batch) : (job.output + chunk).slice(-16000)
-              if (Date.now() - last >= 120) {
-                last = Date.now()
-                output({
-                  id: job.id,
-                  output: job.output,
-                  stepIndex: executing && index >= 0 ? index : undefined,
-                  stepOutput: executing && index >= 0 ? stepBuf : undefined
-                })
+              const now = Date.now()
+              if (now - last >= 60) {
+                last = now
+                pushOutput()
+              } else if (!flushTimer) {
+                flushTimer = setTimeout(() => {
+                  last = Date.now()
+                  pushOutput()
+                }, 60 - (now - last))
               }
             }, direct ? job.space.projects[job.directProject!] : undefined, data => {
               if (active.get(job.id) !== control) return
@@ -430,6 +456,10 @@ export async function openWorkbench(notify: (state: AgentState) => void,
             }
             throw timedOutError(stepControl.signal.aborted && !control.signal.aborted, error)
           } finally {
+            if (flushTimer) {
+              clearTimeout(flushTimer)
+              flushTimer = undefined
+            }
             clearTimeout(timer)
             control.signal.removeEventListener('abort', onJobAbort)
           }

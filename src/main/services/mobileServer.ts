@@ -3,8 +3,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Duplex } from 'node:stream'
 import type { Socket as NetSocket } from 'node:net'
 import { hostname, networkInterfaces } from 'node:os'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { basename, extname, join } from 'node:path'
 import { app, powerSaveBlocker } from 'electron'
 import { WebSocketServer, WebSocket } from 'ws'
 import type { openWorkbench } from './agentService'
@@ -21,6 +21,7 @@ import {
 import { templates } from '../../shared/agentEngines'
 import type { TaskNotifyPayload } from '../../shared/agent'
 import type {
+  MobileAttachment,
   MobileCommand,
   MobileDecideAction,
   MobileDetail,
@@ -89,6 +90,69 @@ interface PersistedMobileStore {
     devtunnelId?: string
   }
   devices: PersistedDevice[]
+}
+
+type UploadedFileRecord = {
+  id: string
+  deviceId: string
+  name: string
+  size: number
+  mime: string
+  path: string
+  isText: boolean
+  uploadedAt: number
+}
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+const MAX_ATTACHMENTS_PER_MSG = 5
+const MAX_TEXT_INLINE_BYTES = 64 * 1024
+const MAX_TOTAL_INLINE_CHARS = 40_000
+const UPLOAD_RECORD_TTL_MS = 24 * 60 * 60 * 1000
+const TEXT_FILE_EXTS = new Set([
+  '.txt', '.md', '.markdown', '.json', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.vue', '.svelte',
+  '.html', '.htm', '.css', '.scss', '.less', '.xml', '.svg', '.yaml', '.yml', '.toml', '.ini', '.conf',
+  '.env', '.properties', '.csv', '.tsv', '.sql', '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd',
+  '.py', '.java', '.kt', '.go', '.rs', '.c', '.h', '.cpp', '.hpp', '.cs', '.php', '.rb', '.swift',
+  '.log', '.diff', '.patch', '.dockerfile', '.gitignore'
+])
+const MOBILE_CAPABILITIES = [
+  'agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel',
+  'direct-workspace', 'task-notify', 'quota-sync', 'streaming-output', 'file-upload', 'abort-reply'
+]
+
+function sanitizeUploadFileName(raw: string): string {
+  let decoded = raw
+  try {
+    decoded = decodeURIComponent(raw)
+  } catch {
+    // 保留原始字符串
+  }
+  const base = basename(decoded.replace(/\\/g, '/')).replace(/[\0-\x1f<>:"/\\|?*]+/g, '_').trim()
+  if (!base || base === '.' || base === '..') return 'upload.bin'
+  return base.slice(0, 120)
+}
+
+function isTextUpload(fileName: string, mime: string, buf: Buffer): boolean {
+  if (buf.length > MAX_TEXT_INLINE_BYTES) return false
+  if (buf.includes(0)) return false
+  const lowerMime = mime.toLowerCase()
+  if (
+    lowerMime.startsWith('text/') ||
+    lowerMime.includes('json') ||
+    lowerMime.includes('xml') ||
+    lowerMime.includes('javascript') ||
+    lowerMime.includes('typescript') ||
+    lowerMime.includes('yaml') ||
+    lowerMime.includes('x-sh')
+  ) {
+    return true
+  }
+  return TEXT_FILE_EXTS.has(extname(fileName).toLowerCase())
+}
+
+function formatUploadSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 const secret = () => randomBytes(32).toString('hex')
@@ -168,6 +232,7 @@ export class MobileServer {
   private subscriptionUnsub?: () => void
   private lastQuotaManualRefresh = 0
   private ideaAiRequests = new Map<string, Set<string>>()
+  private uploadedFiles = new Map<string, UploadedFileRecord>()
   private readonly tunnel = new MobileTunnelService({
     onStateChange: () => {
       this.changed()
@@ -569,6 +634,7 @@ export class MobileServer {
       for (const reqId of reqIds) aiClientService.abort(reqId)
     }
     this.ideaAiRequests.clear()
+    this.uploadedFiles.clear()
     for (const [id, device] of this.devices) {
       device.socket?.close(1001)
       device.socket = undefined
@@ -622,10 +688,14 @@ export class MobileServer {
             hostName: hostname(),
             url: publicUrl || this.url,
             urls: this.getActiveUrls(),
-            capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel', 'direct-workspace', 'task-notify', 'quota-sync']
+            capabilities: MOBILE_CAPABILITIES
           }))
           return
         }
+      }
+      if (req.url === '/api/upload') {
+        void this.handleHttpUpload(req, res)
+        return
       }
       const asset = assets.get(req.url ?? '')
       if (req.method !== 'GET' || !asset) {
@@ -633,7 +703,7 @@ export class MobileServer {
         return
       }
       const publicUrl = this.getPublicUrl()
-      const connectSources = [`ws://${address}`]
+      const connectSources = ["'self'", `ws://${address}`]
       if (publicUrl) {
         connectSources.push(publicUrl.replace(/^http/i, 'ws'))
       }
@@ -643,7 +713,7 @@ export class MobileServer {
       res.writeHead(200, {
         'Content-Type': asset[0] + '; charset=utf-8', 'Cache-Control': 'no-store',
         'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src " + connectSources.join(' ') + "; frame-ancestors 'none'; base-uri 'none'"
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src " + connectSources.join(' ') + "; frame-ancestors 'none'; base-uri 'none'"
       }).end(asset[1])
     }
     const ws = this.ws = new WebSocketServer({ noServer: true, maxPayload: 512000 })
@@ -879,7 +949,8 @@ export class MobileServer {
         } else if (msg.type === 'send' && !busy) {
           busy = true
           try {
-            const id = await this.submit(msg)
+            const id = await this.submit(msg, device)
+            device.job = id
             send(socket, { type: 'sent', id })
           } finally { busy = false }
         } else if (msg.type === 'decide' && !busy) {
@@ -891,9 +962,11 @@ export class MobileServer {
             const job = this.workbench.state.jobs.find(j => j.id === msg.job && this.canAccess(j.space.id))
             if (!job) throw Error('会话不存在或无访问权限')
             const note = typeof msg.note === 'string' ? msg.note.trim().slice(0, 8000) : undefined
+            const isRunningJob = ['planning', 'executing', 'reviewing', 'chatting'].includes(job.phase)
+            const targetVersion = msg.action === 'pause' && isRunningJob ? job.version : msg.version
             await this.workbench.decide({
               id: job.id,
-              version: msg.version,
+              version: targetVersion,
               action: msg.action,
               note: note || undefined
             })
@@ -950,12 +1023,154 @@ export class MobileServer {
     return out
   }
 
-  private async submit(msg: MobileSend) {
+  private pruneUploadedFiles() {
+    const cutoff = Date.now() - UPLOAD_RECORD_TTL_MS
+    for (const [id, rec] of this.uploadedFiles) {
+      if (rec.uploadedAt < cutoff) this.uploadedFiles.delete(id)
+    }
+  }
+
+  private async handleHttpUpload(req: IncomingMessage, res: ServerResponse) {
+    const origin = req.headers.origin
+    const corsHeaders: Record<string, string> = {
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Token, X-File-Name, X-Tunnel-Skip-AntiPhishing-Page, ngrok-skip-browser-warning'
+    }
+    if (origin && allowedOrigin(origin, this.url, this.getPublicUrl())) {
+      corsHeaders['Access-Control-Allow-Origin'] = origin
+      corsHeaders['Vary'] = 'Origin'
+    }
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, corsHeaders).end()
+      return
+    }
+    const sendJson = (status: number, body: unknown) => {
+      if (res.writableEnded) return
+      res.writeHead(status, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' })
+        .end(JSON.stringify(body))
+    }
+    if (req.method !== 'POST') {
+      sendJson(405, { ok: false, error: '不支持的请求方法' })
+      return
+    }
+    if (!allowedOrigin(origin, this.url, this.getPublicUrl())) {
+      sendJson(403, { ok: false, error: '非法来源' })
+      return
+    }
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : ''
+    const headerToken = authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : (typeof req.headers['x-device-token'] === 'string' ? req.headers['x-device-token'].trim() : '')
+    const device = headerToken
+      ? Array.from(this.devices.values()).find(d => d.token && d.token === headerToken)
+      : undefined
+    if (!device) {
+      sendJson(401, { ok: false, error: '设备未授权或授权已失效' })
+      return
+    }
+    const contentLength = Number(req.headers['content-length'] ?? 0)
+    if (Number.isFinite(contentLength) && contentLength > MAX_UPLOAD_BYTES) {
+      sendJson(413, { ok: false, error: `单个文件不能超过 ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB` })
+      return
+    }
+    const rawName = typeof req.headers['x-file-name'] === 'string' ? req.headers['x-file-name'] : 'upload.bin'
+    const fileName = sanitizeUploadFileName(rawName)
+    const rawMime = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'].split(';')[0].trim() : ''
+    const mime = sanitizeText(rawMime, 100, 'application/octet-stream')
+    try {
+      const buf = await new Promise<Buffer>((resolve, reject) => {
+        const chunks: Buffer[] = []
+        let total = 0
+        let aborted = false
+        req.on('data', (chunk: Buffer) => {
+          if (aborted) return
+          total += chunk.length
+          if (total > MAX_UPLOAD_BYTES) {
+            aborted = true
+            reject(Object.assign(Error(`单个文件不能超过 ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB`), { status: 413 }))
+            req.resume()
+            return
+          }
+          chunks.push(chunk)
+        })
+        req.on('end', () => { if (!aborted) resolve(Buffer.concat(chunks, total)) })
+        req.on('error', reject)
+      })
+      if (!buf.length) {
+        sendJson(400, { ok: false, error: '不能上传空文件' })
+        return
+      }
+      this.pruneUploadedFiles()
+      const id = randomBytes(6).toString('hex')
+      const day = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+      const dir = join(app.getPath('userData'), 'mobile-uploads', day)
+      mkdirSync(dir, { recursive: true })
+      const destPath = join(dir, `${id}-${fileName}`)
+      writeFileSync(destPath, buf)
+      const isText = isTextUpload(fileName, mime, buf)
+      const record: UploadedFileRecord = {
+        id,
+        deviceId: device.id,
+        name: fileName,
+        size: buf.length,
+        mime,
+        path: destPath,
+        isText,
+        uploadedAt: Date.now()
+      }
+      this.uploadedFiles.set(id, record)
+      const file: MobileAttachment = { id, name: fileName, size: buf.length, mime, isText }
+      sendJson(200, { ok: true, file })
+    } catch (e) {
+      const status = typeof (e as { status?: unknown })?.status === 'number' ? (e as { status: number }).status : 500
+      sendJson(status, { ok: false, error: e instanceof Error ? e.message : '文件上传失败' })
+    }
+  }
+
+  private resolveAttachmentsText(attachments: MobileAttachment[] | undefined, device: Device): string {
+    if (!Array.isArray(attachments) || !attachments.length) return ''
+    if (attachments.length > MAX_ATTACHMENTS_PER_MSG) {
+      throw Error(`单条消息最多附带 ${MAX_ATTACHMENTS_PER_MSG} 个文件`)
+    }
+    this.pruneUploadedFiles()
+    const summaryLines: string[] = []
+    const inlineSections: string[] = []
+    let inlineBudget = MAX_TOTAL_INLINE_CHARS
+    for (const item of attachments) {
+      const id = typeof item?.id === 'string' ? item.id.trim() : ''
+      const record = id ? this.uploadedFiles.get(id) : undefined
+      if (!record || record.deviceId !== device.id || !existsSync(record.path)) {
+        throw Error(`附件「${sanitizeText(item?.name, 40, '未知文件')}」已失效，请重新上传`)
+      }
+      summaryLines.push(`- ${record.name}（${formatUploadSize(record.size)}，${record.mime}）路径：${record.path}`)
+      if (record.isText && inlineBudget > 200) {
+        try {
+          let text = readFileSync(record.path, 'utf8')
+          let truncated = false
+          if (text.length > inlineBudget) {
+            text = text.slice(0, inlineBudget)
+            truncated = true
+          }
+          inlineBudget -= text.length
+          inlineSections.push(`\`\`\`text\n// 文件: ${record.name}${truncated ? '（内容已截断）' : ''}\n${text}\n\`\`\``)
+        } catch {
+          // 读取失败时仍保留本地路径供工具读取
+        }
+      }
+    }
+    return ['[上传文件]', ...summaryLines, ...inlineSections].join('\n')
+  }
+
+  private async submit(msg: MobileSend, device: Device) {
     const { space, team, role, engine, task } = msg
-    const goal = typeof msg.text === 'string' ? msg.text.trim() : ''
+    const rawText = typeof msg.text === 'string' ? msg.text.trim() : ''
+    if (rawText.length > 8000) throw Error('消息内容过长，请精简后再发送')
+    const attachmentBlock = this.resolveAttachmentsText(msg.attachments, device)
+    const goal = [rawText || (attachmentBlock ? '请查看上传的文件' : ''), attachmentBlock].filter(Boolean).join('\n\n')
     const { state, start, decide } = this.workbench
     const target = state.spaces.find(s => s.id === space && this.canAccess(s.id))
-    if (!target || !goal || goal.length > 8000 || !Number.isInteger(role)) throw Error('请检查空间和消息内容')
+    if (!target || !goal || !Number.isInteger(role)) throw Error('请检查空间和消息内容')
     if (msg.job) {
       const job = state.jobs.find(j => j.id === msg.job && j.space.id === space)
       if (!job) throw Error('会话不存在')
@@ -1066,7 +1281,7 @@ export class MobileServer {
       hostName: hostname(),
       urls: this.getActiveUrls(),
       deviceId: device.id,
-      capabilities: ['agent-workbench', 'task-decide', 'ping', 'idea-vault', 'public-tunnel', 'direct-workspace', 'task-notify', 'quota-sync'],
+      capabilities: MOBILE_CAPABILITIES,
       state,
       detail,
       token: authenticate ? device.token : undefined

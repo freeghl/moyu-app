@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { MobileDecide, MobileDecideAction, MobileDetail, MobileJob, MobileSend, MobileState, MobileStep, MobileSubscriptionQuota } from '../../../../../../shared/agentMobile'
+import type { MobileAttachment, MobileDecide, MobileDecideAction, MobileDetail, MobileJob, MobileSend, MobileState, MobileStep, MobileSubscriptionQuota } from '../../../../../../shared/agentMobile'
 import { labels } from '../labels'
 
 const MOBILE_PREFS_KEY = 'mobile-chat-prefs-v1'
@@ -52,6 +52,138 @@ const message = computed({
   get: () => drafts.value[draftKey.value] ?? '',
   set: value => { drafts.value[draftKey.value] = value }
 })
+
+interface PendingUpload {
+  localId: string
+  name: string
+  size: number
+  mime: string
+  previewUrl?: string
+  status: 'uploading' | 'ready' | 'error'
+  error?: string
+  attachment?: MobileAttachment
+}
+const MAX_ATTACHMENTS = 5
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+const fileInput = ref<HTMLInputElement>()
+const pendingUploadsMap = ref<Record<string, PendingUpload[]>>({})
+const currentUploads = computed(() => pendingUploadsMap.value[draftKey.value] ?? [])
+const hasUploading = computed(() => currentUploads.value.some(item => item.status === 'uploading'))
+const readyAttachments = computed(() =>
+  currentUploads.value
+    .filter((item): item is PendingUpload & { attachment: MobileAttachment } => item.status === 'ready' && Boolean(item.attachment))
+    .map(item => item.attachment)
+)
+let pendingSendDraftKey = ''
+let uploadSeq = 0
+
+function formatFileSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function revokePreview(item: PendingUpload) {
+  if (item.previewUrl) {
+    try { URL.revokeObjectURL(item.previewUrl) } catch { /* ignore */ }
+  }
+}
+
+function clearDraftUploads(key: string) {
+  const list = pendingUploadsMap.value[key]
+  if (!list?.length) return
+  list.forEach(revokePreview)
+  delete pendingUploadsMap.value[key]
+}
+
+function removeUpload(localId: string) {
+  const key = draftKey.value
+  const list = pendingUploadsMap.value[key]
+  if (!list) return
+  const target = list.find(item => item.localId === localId)
+  if (target) revokePreview(target)
+  const next = list.filter(item => item.localId !== localId)
+  if (next.length) pendingUploadsMap.value[key] = next
+  else delete pendingUploadsMap.value[key]
+}
+
+function pickFiles() {
+  if (!online.value || sending.value) return
+  fileInput.value?.click()
+}
+
+async function uploadSingleFile(key: string, entry: PendingUpload, file: File) {
+  try {
+    if (!token) throw Error('设备未授权，请重新配对')
+    const res = await fetch('/api/upload', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-File-Name': encodeURIComponent(file.name),
+        'Content-Type': file.type || 'application/octet-stream'
+      },
+      body: file
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || !data?.ok || !data?.file) {
+      throw Error(typeof data?.error === 'string' ? data.error : `上传失败（${res.status}）`)
+    }
+    const list = pendingUploadsMap.value[key]
+    const target = list?.find(item => item.localId === entry.localId)
+    if (!target) return
+    target.status = 'ready'
+    target.attachment = data.file as MobileAttachment
+    target.error = undefined
+  } catch (e) {
+    const list = pendingUploadsMap.value[key]
+    const target = list?.find(item => item.localId === entry.localId)
+    if (!target) return
+    target.status = 'error'
+    target.error = e instanceof Error ? e.message : '上传失败'
+    error.value = `${file.name}：${target.error}`
+  }
+}
+
+function onFilesSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  if (!files.length) return
+  const key = draftKey.value
+  const list = pendingUploadsMap.value[key] ?? []
+  const remain = MAX_ATTACHMENTS - list.length
+  if (remain <= 0) {
+    error.value = `单条消息最多上传 ${MAX_ATTACHMENTS} 个文件`
+    return
+  }
+  error.value = ''
+  const accepted = files.slice(0, remain)
+  if (files.length > remain) {
+    error.value = `最多附带 ${MAX_ATTACHMENTS} 个文件，已忽略超出部分`
+  }
+  const nextList = [...list]
+  for (const file of accepted) {
+    if (file.size === 0) {
+      error.value = `${file.name} 为空文件，已跳过`
+      continue
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      error.value = `${file.name} 超过 20 MB 限制，已跳过`
+      continue
+    }
+    const entry: PendingUpload = {
+      localId: `up-${Date.now()}-${++uploadSeq}`,
+      name: file.name,
+      size: file.size,
+      mime: file.type || 'application/octet-stream',
+      previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined,
+      status: 'uploading'
+    }
+    nextList.push(entry)
+    void uploadSingleFile(key, entry, file)
+  }
+  pendingUploadsMap.value[key] = nextList
+}
 interface MobileNotifyItem {
   id?: string
   title: string
@@ -198,6 +330,25 @@ const runningStepItems = computed(() => {
 
 const hasSplitOutputs = computed(() => runningStepItems.value.some(item => item.output.length > 0))
 
+const streamingTurnIndex = computed(() => {
+  if (!running.value || hasSplitOutputs.value) return -1
+  const turns = detail.value?.turns
+  if (!turns?.length) return -1
+  const lastIndex = turns.length - 1
+  const last = turns[lastIndex]
+  return last.answer == null && !last.error ? lastIndex : -1
+})
+
+const hasComposeContent = computed(() => Boolean(message.value.trim() || readyAttachments.value.length))
+const canSubmitMessage = computed(() =>
+  online.value &&
+  Boolean(space.value) &&
+  !sending.value &&
+  !hasUploading.value &&
+  hasComposeContent.value &&
+  (selected.value ? Boolean(detail.value) : Boolean(roles.value.length))
+)
+
 const hasProgressDock = computed(() =>
   Boolean(
     selected.value &&
@@ -328,6 +479,11 @@ function decide(action: MobileDecideAction) {
   deciding.value = true
   error.value = ''
   socket.send(JSON.stringify(payload))
+}
+
+function abortReply() {
+  if (!running.value) return
+  decide('pause')
 }
 
 const HEARTBEAT_INTERVAL = 20_000
@@ -603,7 +759,14 @@ function connect() {
       bottom()
     } else if (msg.type === 'sent') {
       sending.value = false
-      message.value = ''
+      if (pendingSendDraftKey) {
+        drafts.value[pendingSendDraftKey] = ''
+        clearDraftUploads(pendingSendDraftKey)
+        pendingSendDraftKey = ''
+      } else {
+        message.value = ''
+        clearDraftUploads(draftKey.value)
+      }
       if (msg.id !== selected.value) select(msg.id)
       bottom(true)
     } else if (msg.type === 'decided') {
@@ -735,7 +898,8 @@ watch([space, project, team, role, engine, task], () => {
   })
 })
 function submit() {
-  if (!online.value || sending.value || !message.value.trim() || socket?.readyState !== WebSocket.OPEN) return
+  if (!canSubmitMessage.value || socket?.readyState !== WebSocket.OPEN) return
+  const attachments = readyAttachments.value
   const request: MobileSend = {
     type: 'send',
     job: selected.value,
@@ -746,8 +910,10 @@ function submit() {
     task: task.value,
     text: message.value.trim(),
     directProject: project.value >= 0 ? project.value : undefined,
-    mode: task.value && project.value >= 0 ? 'auto' : 'review'
+    mode: task.value && project.value >= 0 ? 'auto' : 'review',
+    ...(attachments.length ? { attachments } : {})
   }
+  pendingSendDraftKey = draftKey.value
   pinned.value = true
   sending.value = true
   error.value = ''
@@ -782,6 +948,7 @@ onBeforeUnmount(() => {
   window.clearInterval(nowTimer)
   window.clearTimeout(retry)
   window.clearTimeout(toastNotifyTimer)
+  Object.keys(pendingUploadsMap.value).forEach(clearDraftUploads)
   stopHeartbeat()
   socket?.close()
   if (audioCtx) {
@@ -1055,7 +1222,7 @@ onBeforeUnmount(() => {
         </details>
 
         <div class="timeline">
-          <article v-for="(t, i) in detail.turns" :key="i" class="turn-card">
+          <article v-for="(t, i) in detail.turns" :key="i" class="turn-card" :class="{ 'is-streaming': i === streamingTurnIndex }">
             <div v-if="t.question" class="bubble me">
               <div class="bubble-label">提问 · 给「{{ detail.roles[t.role] ?? `角色 ${t.role + 1}` }}」</div>
               <div class="md" v-html="renderMarkdown(t.question)"></div>
@@ -1065,7 +1232,16 @@ onBeforeUnmount(() => {
               <span class="role-badge">{{ detail.roles[t.role] ?? `角色 ${t.role + 1}` }}</span>
               <span class="turn-meta">{{ t.name }}</span>
               <span v-if="t.stepIndex != null" class="step-chip">步骤 #{{ t.stepIndex + 1 }}</span>
-              <span v-if="t.at" class="turn-time">{{ formatTime(t.at) }}</span>
+              <template v-if="i === streamingTurnIndex">
+                <span class="streaming-badge"><span class="pulse-dot"></span>正在回复…</span>
+                <button
+                  type="button"
+                  class="stop-inline-btn"
+                  :disabled="!online || deciding"
+                  @click="abortReply"
+                >{{ deciding ? '中断中…' : '停止回复' }}</button>
+              </template>
+              <span v-else-if="t.at" class="turn-time">{{ formatTime(t.at) }}</span>
             </div>
 
             <details v-if="!t.question && t.request" class="turn-req">
@@ -1073,18 +1249,31 @@ onBeforeUnmount(() => {
               <div class="req-text">{{ t.request }}</div>
             </details>
 
-            <div v-if="t.answer" class="turn-body md" v-html="renderMarkdown(t.answer)"></div>
+            <template v-if="i === streamingTurnIndex">
+              <div v-if="detail.output" class="turn-body md streaming-body">
+                <div v-html="renderMarkdown(detail.output)"></div>
+                <span class="stream-cursor" aria-hidden="true"></span>
+              </div>
+              <div v-else class="streaming-placeholder">正在思考并生成回复…</div>
+            </template>
+            <div v-else-if="t.answer" class="turn-body md" v-html="renderMarkdown(t.answer)"></div>
             <div v-if="t.error" class="turn-error" role="alert">{{ t.error }}</div>
           </article>
         </div>
 
-        <section v-if="running" class="live-section" aria-live="off">
+        <section v-if="running && (hasSplitOutputs || streamingTurnIndex < 0)" class="live-section" aria-live="off">
           <template v-if="hasSplitOutputs">
             <div v-for="item in runningStepItems" :key="item.index" class="live-card">
               <div class="live-head">
                 <span class="pulse-dot"></span>
                 <span>步骤 #{{ item.index + 1 }} · {{ item.roleName }}</span>
                 <span class="live-tag">运行中</span>
+                <button
+                  type="button"
+                  class="stop-inline-btn"
+                  :disabled="!online || deciding"
+                  @click="abortReply"
+                >{{ deciding ? '中断中…' : '停止' }}</button>
               </div>
               <div class="live-output">{{ item.output || '正在处理…' }}</div>
             </div>
@@ -1094,6 +1283,12 @@ onBeforeUnmount(() => {
               <span class="pulse-dot"></span>
               <span>实时输出</span>
               <span v-if="stepStats.running > 1" class="live-tag">并行 {{ stepStats.running }}</span>
+              <button
+                type="button"
+                class="stop-inline-btn"
+                :disabled="!online || deciding"
+                @click="abortReply"
+              >{{ deciding ? '中断中…' : '停止回复' }}</button>
             </div>
             <div class="live-output">{{ detail.output || '正在处理…' }}</div>
           </div>
@@ -1126,12 +1321,69 @@ onBeforeUnmount(() => {
               <option v-for="(r,i) in roles" :key="i" :value="i">{{ r }}</option>
             </select>
           </label>
+          <div v-if="currentUploads.length" class="attachment-bar" aria-label="待发送文件">
+            <div
+              v-for="item in currentUploads"
+              :key="item.localId"
+              class="attachment-chip"
+              :class="{ 'is-uploading': item.status === 'uploading', 'is-error': item.status === 'error' }"
+            >
+              <img v-if="item.previewUrl" :src="item.previewUrl" :alt="item.name" class="attachment-thumb" />
+              <span v-else class="attachment-icon" aria-hidden="true">📄</span>
+              <div class="attachment-meta">
+                <strong class="attachment-name">{{ item.name }}</strong>
+                <small v-if="item.status === 'uploading'">上传中…</small>
+                <small v-else-if="item.status === 'error'">{{ item.error || '上传失败' }}</small>
+                <small v-else>{{ formatFileSize(item.size) }}</small>
+              </div>
+              <button
+                type="button"
+                class="attachment-remove"
+                aria-label="移除文件"
+                :disabled="sending"
+                @click="removeUpload(item.localId)"
+              >×</button>
+            </div>
+          </div>
+          <input
+            ref="fileInput"
+            type="file"
+            class="file-input-hidden"
+            multiple
+            @change="onFilesSelected"
+          />
           <div class="compose">
+            <button
+              type="button"
+              class="attach-btn"
+              aria-label="上传文件"
+              title="上传文件（最多 5 个，单文件不超过 20 MB）"
+              :disabled="!online || sending || currentUploads.length >= MAX_ATTACHMENTS"
+              @click="pickFiles"
+            >📎</button>
             <textarea v-model="message" rows="2" maxlength="8000" :readonly="sending" aria-label="消息"
-              :placeholder="running ? '回复结束后自动发送…' : task && !job ? '描述任务目标…' : '输入消息…'"></textarea>
-            <button :disabled="!online || !space || sending || !message.trim() || (selected ? !detail : !roles.length)">
-              {{ running ? '排队' : '发送' }}
-            </button>
+              :placeholder="running ? '输入消息排队发送，或点击右侧停止回复…' : task && !job ? '描述任务目标，可附带文件…' : '输入消息，或点击左侧上传文件…'"></textarea>
+            <button
+              v-if="running && !hasComposeContent"
+              type="button"
+              class="stop-compose-btn"
+              :disabled="!online || deciding"
+              @click="abortReply"
+            >{{ deciding ? '中断中…' : '■ 停止' }}</button>
+            <template v-else>
+              <button
+                v-if="running"
+                type="button"
+                class="stop-compose-icon-btn"
+                aria-label="中断当前回复"
+                title="中断当前回复"
+                :disabled="!online || deciding"
+                @click="abortReply"
+              >■</button>
+              <button type="submit" :disabled="!canSubmitMessage">
+                {{ hasUploading ? '上传中…' : running ? '排队' : '发送' }}
+              </button>
+            </template>
           </div>
         </form>
       </template>

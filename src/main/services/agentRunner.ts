@@ -16,7 +16,7 @@ export function availableAgents(custom: AgentEngine[]) {
 
 export function engineById(id: string, engines: AgentEngine[]): AgentEngine {
   if (id.startsWith('api:') && id.length > 4) {
-    return { ...blankEngine(), kind: 'api', id, profile: id.slice(4), name: '全局 AI' }
+    return { ...blankEngine(), kind: 'api', id, profile: id.slice(4), name: '全局 AI', output: 'stream' }
   }
   const config = [...templates, ...engines].find(e => e.id === id)
   if (!config) throw Error('运行配置已失效，请重新选择 Agent')
@@ -28,13 +28,19 @@ export async function runAgent(config: AgentEngine, prompt: string, signal: Abor
   choice?: ModelChoice, thread?: string) {
   signal.throwIfAborted()
   let result = ''
+  let emitted = false
+  const emitChunk = (text: string) => {
+    if (!text) return
+    emitted = true
+    emit(text)
+  }
   if (config.kind === 'cli') {
     if (project && realpathSync.native(project) !== project) throw Error('项目路径已发生变化')
     const direct = project && templates.some(t => t.id === config.id)
     const args = withModel(config.id, direct ? projectArgs(config.id) : [...config.args], choice)
     // Keep sandbox and tool restrictions on the parent exec command.
     if (config.id === 'codex' && thread) args.splice(-1, 0, 'resume', thread)
-    result = await callCli({ ...config, args }, prompt, signal, emit, project, observe, activity)
+    result = await callCli({ ...config, args }, prompt, signal, emitChunk, project, observe, activity)
   } else if (config.kind === 'http') {
     const stream = config.output === 'stream'
     const text = await aiClientService.agentHttp(config.profile, httpBody(config.body, prompt), signal,
@@ -43,7 +49,7 @@ export async function runAgent(config: AgentEngine, prompt: string, signal: Abor
         observe?.(event)
         const part = extract(event, config.field, true)
         result += part
-        emit(part)
+        emitChunk(part)
       } : undefined)
     if (!stream) {
       if (config.output === 'json') observe?.(text)
@@ -60,7 +66,7 @@ export async function runAgent(config: AgentEngine, prompt: string, signal: Abor
         let error = ''
         await aiClientService.chatStream(request, chunk => {
           if (chunk.error) error = chunk.error
-          if (chunk.delta) { result += chunk.delta; emit(chunk.delta) }
+          if (chunk.delta) { result += chunk.delta; emitChunk(chunk.delta) }
         }, observe)
         if (error) throw Error(error)
       } else result = (await aiClientService.chat(request, observe)).content
@@ -70,6 +76,8 @@ export async function runAgent(config: AgentEngine, prompt: string, signal: Abor
   }
   if (!result.trim()) throw Error('未收到有效输出，请检查输入方式、输出协议和结果字段')
   const answer = config.output === 'json' ? extract(result, config.field) : result
-  if (config.input === 'agy' || ['claude', 'gemini', 'codex', 'workbuddy'].includes(config.id)) emit(answer)
+  if (!emitted && (config.input === 'agy' || ['claude', 'gemini', 'codex', 'workbuddy'].includes(config.id))) {
+    emitChunk(answer)
+  }
   return answer
 }
